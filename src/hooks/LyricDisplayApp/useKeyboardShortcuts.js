@@ -8,6 +8,7 @@ import { movePreviewSelection } from '../../utils/previewSafety.js';
 import { DEFAULT_BINDINGS } from '../../constants/hotkeyBindings';
 import { cycleTranslation, getSearchTargetForContentType } from '../../utils/shortcutHelpers';
 import { dispatchOpenBibleChapterEditor } from '../../components/Bible/BibleChapterEditorModal';
+import { dispatchBibleNavigate } from '../../components/Bible/bibleNavigationEvents';
 
 const log = createLogger('KeyboardShortcuts');
 
@@ -239,6 +240,43 @@ export const useKeyboardShortcuts = ({
       e.preventDefault();
       window.dispatchEvent(new Event('show-keyboard-shortcuts'));
     });
+    // Verse stepping: the panel owns "what is next" (split slides before the
+    // following verse), so dispatch and let the mounted panel decide.
+    //
+    // The registration options matter as much as the guards: TanStack applies
+    // preventDefault/stopPropagation from them *before* the callback runs, so
+    // leaving the defaults on would swallow the keystroke (and Ctrl/Cmd+Shift
+    // word selection in a text field) even on the paths that return early.
+    // Cancellation therefore happens here, once the guards have passed — a
+    // press on the last verse is still consumed, because the panel that knows
+    // there is nowhere to go is the thing doing the guessing otherwise.
+    const canStepVerse = (e) => {
+      const ctx = l();
+      // Holding the key repeats at the OS rate. On a live display one press must
+      // mean one verse, so a repeat is swallowed rather than fired again.
+      if (e.repeat) return false;
+      if (ctx.contentType !== 'bible') return false;
+      if (isTyping()) return false;
+      // A blocking dialog is a decision in progress: stepping behind it fires a
+      // verse at the congregation, and in the chapter editor it also resets the
+      // unsaved draft. Drop the key instead of acting under it. This covers the
+      // app's blocking surfaces (ModalProvider, onboarding, the chapter editor);
+      // the older standalone modals that never set aria-modal are a separate
+      // cleanup, not a reason to widen this shortcut.
+      if (document.querySelector('[aria-modal="true"]')) return false;
+      e.preventDefault();
+      // Handled here, so the search hook's Shift+Arrow listener must not also
+      // treat it as a result jump.
+      e.stopPropagation();
+      return true;
+    };
+    const verseStepOptions = { ignoreInputs: false, preventDefault: false, stopPropagation: false };
+    register(bindings.prevBibleVerse || DEFAULT_BINDINGS.prevBibleVerse, (e) => {
+      if (canStepVerse(e)) dispatchBibleNavigate('previous');
+    }, verseStepOptions);
+    register(bindings.nextBibleVerse || DEFAULT_BINDINGS.nextBibleVerse, (e) => {
+      if (canStepVerse(e)) dispatchBibleNavigate('next');
+    }, verseStepOptions);
     register(bindings.prevSetlistSong || DEFAULT_BINDINGS.prevSetlistSong, (e) => {
       e.preventDefault();
       l().handleNavigateSetlistPrevious?.();

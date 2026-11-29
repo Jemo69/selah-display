@@ -24,6 +24,13 @@ export const DEFAULT_BINDINGS = {
   focusBibleSearch: 'Mod+Shift+F',
   cycleTranslation: 'Mod+Shift+B',
   openBibleChapterEditor: 'Alt+Shift+Enter',
+  // Bible verse stepping. Mirrors the prev/next setlist pair (Left/Right) but
+  // on Up/Down, because in Bible mode the arrows already mean "move through
+  // the passage" and the operator's hand is on the same cluster either way.
+  // These step through split slides first, then verses, exactly like the two
+  // skip buttons in the live tray.
+  prevBibleVerse: 'Mod+Shift+ArrowUp',
+  nextBibleVerse: 'Mod+Shift+ArrowDown',
   showShortcuts: 'Mod+/',
   prevSetlistSong: 'Mod+Shift+ArrowLeft',
   nextSetlistSong: 'Mod+Shift+ArrowRight',
@@ -108,6 +115,8 @@ export const SHORTCUT_GROUPS = [
       { id: 'focusBibleSearch', label: 'Switch to Bible and Focus Search' },
       { id: 'cycleTranslation', label: 'Cycle Bible Translation' },
       { id: 'openBibleChapterEditor', label: 'Open Bible Verse Editor (editable)' },
+      { id: 'prevBibleVerse', label: 'Previous Bible Verse or Slide (send to display)' },
+      { id: 'nextBibleVerse', label: 'Next Bible Verse or Slide (send to display)' },
       { id: 'showShortcuts', label: 'Open Keyboard Shortcuts Menu' },
       { id: 'prevSetlistSong', label: 'Previous Setlist Song' },
       { id: 'nextSetlistSong', label: 'Next Setlist Song' },
