@@ -45,4 +45,18 @@ describe('SplittingBenchmarkButton', () => {
     expect(screen.getAllByText('In use').length).toBeGreaterThan(0);
     expect(screen.getByText(/measured now/)).toBeTruthy();
   }, 30000);
+
+  it('closes on Escape without closing the dialog behind it', async () => {
+    const outerEscape = vi.fn();
+    window.addEventListener('keydown', outerEscape);
+    render(<SplittingBenchmarkButton darkMode={false} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Benchmark split methods' }));
+    await screen.findByRole('dialog');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(outerEscape).not.toHaveBeenCalled();
+    window.removeEventListener('keydown', outerEscape);
+  });
 });

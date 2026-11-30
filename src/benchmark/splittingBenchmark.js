@@ -287,7 +287,7 @@ export const METHOD_LABELS = Object.fromEntries(
 
 export const BENCHMARK_METHODS = BIBLE_SPLIT_METHOD_OPTIONS.map((option) => option.id);
 
-export function isFitAware(method) {
+function isFitAware(method) {
   return method === M.GEOMETRY || method === M.GEOMETRY_PUNCTUATION || method === M.READER_PAUSES;
 }
 
@@ -381,7 +381,7 @@ function emptyStats(method) {
 }
 
 /** Split one verse with a method/config — the exact call the app makes. */
-export function splitVerse(text, method, config) {
+function splitVerse(text, method, config) {
   return splitBibleTextIntoSlides(text, {
     splitLongVerses: true,
     method,
@@ -414,10 +414,11 @@ function finishStats(stats) {
 }
 
 /** Score one method over one config's sample. */
-export async function runMethod(rows, method, config, idealFor, cleanFor, idealSample, isCancelled = () => false) {
+async function runMethod(rows, method, config, idealFor, cleanFor, idealSample, isCancelled = () => false) {
   const stats = emptyStats(method);
   // Warm the splitter/JIT; do not count it.
   for (let i = 0; i < Math.min(150, rows.length); i++) {
+    if (isCancelled()) throw new Error('benchmark cancelled');
     splitVerse(rows[i].text, method, config);
   }
   let splitTimeMs = 0;
@@ -560,7 +561,7 @@ export async function runBibleSplittingBenchmark({
     kind: 'splitting',
     sample: sampleSize,
     totalVerses,
-    configs: configs.map((c) => ({ id: c.id, label: c.label, short: c.short, geometry: c.lineBudget })),
+    configs: configs.map((c) => ({ id: c.id, label: c.label, short: c.short, geometry: c.geometry, lineBudget: c.lineBudget })),
     translations: {},
   };
 

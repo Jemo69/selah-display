@@ -21,6 +21,7 @@ import {
   METHOD_LABELS,
   previewSplits,
   runBibleSplittingBenchmark,
+  sampleRows,
 } from '../../benchmark/splittingBenchmark';
 
 const DASH = '—';
@@ -89,6 +90,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
   const handleClose = useCallback(() => {
     cancelRef.current.cancelled = true;
     runTokenRef.current += 1;
+    previewTokenRef.current += 1;
     onClose?.();
   }, [onClose]);
 
@@ -151,6 +153,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
     setStatus('running');
     setError(null);
     setResults(null);
+    previewTokenRef.current += 1;
     setOpenMethod(null);
     setPreview(null);
     setPreviewError(null);
@@ -181,6 +184,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
     cancelRef.current.cancelled = true;
     setStatus('idle');
     setProgress({ fraction: 0, label: '' });
+    previewTokenRef.current += 1;
     setOpenMethod(null);
     setPreview(null);
     setPreviewError(null);
@@ -194,6 +198,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
     setResults(null);
     setStatus('idle');
     setError(null);
+    previewTokenRef.current += 1;
     setOpenMethod(null);
     setPreview(null);
     setPreviewError(null);
@@ -214,12 +219,15 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
       const { rows } = await loadCorpus();
       if (token !== previewTokenRef.current) return;
       const activeConfig = BENCHMARK_CONFIGS.find((c) => c.id === configId);
-      setPreview(previewSplits(rows, method, activeConfig, 6));
+      // Preview the same sample the table measured, not the head of a 31k
+      // corpus the numbers never saw.
+      const size = sampleSize === 'all' ? rows.length : Math.min(sampleSize, rows.length);
+      setPreview(previewSplits(sampleRows(rows, size), method, activeConfig, 6));
     } catch (err) {
       if (token !== previewTokenRef.current) return;
       setPreviewError(err?.message || 'Could not read the corpus');
     }
-  }, [configId, loadCorpus, openMethod]);
+  }, [configId, loadCorpus, openMethod, sampleSize]);
 
   if (!isOpen) return null;
 
@@ -400,7 +408,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
                       <th className={headerCell}>Method</th>
                       <th className={`${headerCell} text-right`}>Slides / verse</th>
                       <th className={`${headerCell} text-right`}>Clean breaks</th>
-                      <th className={`${headerCell} text-right`}>Bare gaps</th>
+                      <th className={`${headerCell} text-right`}>Bare / name gaps</th>
                       <th className={`${headerCell} text-right`}>Fights</th>
                       <th className={`${headerCell} text-right`}>Fits screen</th>
                       <th className={`${headerCell} text-right`}>ms / 1k</th>
@@ -496,7 +504,8 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
 
               <p className={`text-[11px] leading-relaxed ${muted}`}>
                 <span className="font-semibold">Clean breaks</span> end a sentence or clause.{' '}
-                <span className="font-semibold">Bare gaps</span> fall between words with no punctuation.{' '}
+                <span className="font-semibold">Bare / name gaps</span> fall between words with no punctuation, or
+                inside a name like “Jesus Christ”.{' '}
                 <span className="font-semibold">Fights</span> are dangling words, orphaned quotes,
                 split brackets or mid-word cuts. <span className="font-semibold">Fits screen</span> counts
                 slides that fit the output at {(config.geometry || config.lineBudget)?.charsPerLine || 0} chars per line ×

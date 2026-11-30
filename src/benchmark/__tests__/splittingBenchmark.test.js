@@ -143,4 +143,17 @@ describe('versesFromBible', () => {
     expect(rows).toEqual([{ text: 'For God so loved the world.', reference: 'John 3:16' }]);
     expect(versesFromBible(null)).toEqual([]);
   });
+
+  it('strips inline markup and decodes entities, matching the CLI corpus', () => {
+    const rows = versesFromBible({
+      books: [{
+        name: 'John',
+        chapters: [{
+          number: 1,
+          verses: [{ number: 1, text: 'In the beginning <span class="wj">was</span> the Word &amp; more' }],
+        }],
+      }],
+    });
+    expect(rows[0].text).toBe('In the beginning was the Word & more');
+  });
 });

@@ -18,7 +18,19 @@ export function versesFromBible(bible) {
     for (const chapter of book.chapters) {
       if (!Array.isArray(chapter?.verses)) continue;
       for (const verse of chapter.verses) {
-        const text = String(verse?.text || '').replace(/\s+/g, ' ').trim();
+        // Gateway JSON can carry inline markup (red-letter spans). The CLI
+        // measures plain text, so strip tags here too or the same verse would
+        // measure differently in the app and split mid-tag.
+        const text = String(verse?.text || '')
+          .replace(/<[^>]*>/g, ' ')
+          .replace(/&nbsp;/gi, ' ')
+          .replace(/&amp;/gi, '&')
+          .replace(/&quot;/gi, '"')
+          .replace(/&apos;/gi, "'")
+          .replace(/&lt;/gi, '<')
+          .replace(/&gt;/gi, '>')
+          .replace(/\s+/g, ' ')
+          .trim();
         // Skip markup-only or empty rows; they measure nothing.
         if (!text || !/[A-Za-z]/.test(text)) continue;
         rows.push({
@@ -54,7 +66,8 @@ export const DEMO_VERSES = [
   { reference: '1 Corinthians 13:4', text: 'Charity suffereth long, and is kind; charity envieth not; charity vaunteth not itself, is not puffed up,' },
   { reference: 'Jeremiah 29:11', text: 'For I know the thoughts that I think toward you, saith the LORD, thoughts of peace, and not of evil, to give you an expected end.' },
   { reference: 'Mark 1:41', text: 'And Jesus, moved with compassion, put forth his hand, and touched him, and saith unto him, "I will; be thou clean."' },
-  { reference: 'John 1:3', text: 'All things were made by him [that is, by the Word]; and without him was not any thing made that was made.' },
+  { reference: 'John 1:3', text: 'All things were made by him; and without him was not any thing made that was made.' },
+  { reference: 'Bracketed sample', text: 'All things were made by him [that is, by the Word]; and without him was not any thing made that was made.' },
 ];
 
 export const DEMO_SOURCE = {

@@ -6,7 +6,7 @@
  * button into several surfaces (Bible panel, User Preferences) is fine — the
  * module behind it stays the single implementation.
  */
-import React, { Suspense, useState } from 'react';
+import React, { Suspense, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BarChart3 } from 'lucide-react';
 
@@ -16,7 +16,11 @@ const SplittingBenchmarkModal = React.lazy(() => import('./SplittingBenchmarkMod
 
 export const SPLITTING_BENCHMARK_LABEL = 'Benchmark split methods';
 
-/** A failed chunk load says so instead of leaving a dead button. */
+/**
+ * A failed chunk load says so, and can be dismissed. `React.lazy` caches a
+ * rejected import, so retrying in place cannot work — the honest instruction
+ * is a reload, not a button that fails again.
+ */
 class BenchmarkLoadBoundary extends React.Component {
   constructor(props) {
     super(props);
@@ -29,13 +33,23 @@ class BenchmarkLoadBoundary extends React.Component {
 
   render() {
     if (!this.state.failed) return this.props.children;
-    const { darkMode } = this.props;
+    const { darkMode, onDismiss } = this.props;
     return (
       <div
         role="alert"
-        className={`fixed bottom-6 left-1/2 z-[2000] -translate-x-1/2 rounded-lg border px-4 py-3 text-sm shadow-xl ${darkMode ? 'border-rose-500/40 bg-gray-900 text-rose-300' : 'border-rose-300 bg-white text-rose-700'}`}
+        className={`fixed bottom-6 left-1/2 z-[2000] flex max-w-md -translate-x-1/2 items-start gap-3 rounded-lg border px-4 py-3 text-sm shadow-xl ${darkMode ? 'border-rose-500/40 bg-gray-900 text-rose-300' : 'border-rose-300 bg-white text-rose-700'}`}
       >
-        Benchmark failed to load. Close this message and try again.
+        <span className="flex-1">
+          Benchmark failed to load. Reload the app to try again.
+        </span>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss benchmark load error"
+          className={`rounded px-2 py-0.5 text-xs font-semibold ${darkMode ? 'hover:bg-gray-800' : 'hover:bg-rose-50'}`}
+        >
+          Dismiss
+        </button>
       </div>
     );
   }
@@ -47,6 +61,7 @@ export default function SplittingBenchmarkButton({
   className = '',
 }) {
   const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
   const icon = <BarChart3 className={compact ? 'h-3.5 w-3.5' : 'h-4 w-4'} />;
 
   return (
@@ -67,9 +82,17 @@ export default function SplittingBenchmarkButton({
         {!compact && <span>{SPLITTING_BENCHMARK_LABEL}</span>}
       </button>
       {open && createPortal(
-        <BenchmarkLoadBoundary darkMode={darkMode}>
-          <Suspense fallback={null}>
-            <SplittingBenchmarkModal isOpen={open} onClose={() => setOpen(false)} darkMode={darkMode} />
+        <BenchmarkLoadBoundary darkMode={darkMode} onDismiss={close}>
+          <Suspense
+            fallback={(
+              <div
+                className={`fixed bottom-6 left-1/2 z-[2000] -translate-x-1/2 rounded-lg border px-4 py-2 text-sm shadow-xl ${darkMode ? 'border-gray-700 bg-gray-900 text-gray-300' : 'border-gray-200 bg-white text-gray-600'}`}
+              >
+                Loading benchmark…
+              </div>
+            )}
+          >
+            <SplittingBenchmarkModal isOpen={open} onClose={close} darkMode={darkMode} />
           </Suspense>
         </BenchmarkLoadBoundary>,
         document.body,
