@@ -26,6 +26,7 @@ import { outputTemplates, bibleTemplates, freeNoteTemplates, stageTemplates } fr
 import { useOutputTemplateSync } from '../hooks/useOutputTemplateSync';
 import { MidiOscSection } from './MidiOscSettings';
 import BibleImportButton from './Bible/BibleImportButton';
+import SplittingBenchmarkButton from './Benchmark/SplittingBenchmarkButton';
 import DiagnosticsSection from './DiagnosticsSection';
 import McpSettingsSection from './McpSettingsSection';
 import OnboardSection from './Onboarding/OnboardSection';
@@ -773,6 +774,14 @@ const BibleSection = ({ darkMode }) => {
             );
           })}
         </div>
+      </div>
+      <div className={`rounded-xl border p-4 ${darkMode ? 'bg-[#282946]/40 border-[#282946]' : 'bg-white border-gray-200'}`}>
+        <div className={`text-sm font-medium mb-1 ${darkMode ? 'text-white' : 'text-gray-900'}`}>Splitter benchmark</div>
+        <p className={`text-xs mb-3 leading-relaxed ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+          Run every method above over verses from your imported Bible and see where each one breaks.
+          Measured on this machine, in its own window — nothing runs until you ask.
+        </p>
+        <SplittingBenchmarkButton darkMode={darkMode} />
       </div>
       <ServiceLogCard darkMode={darkMode} />
     </div>

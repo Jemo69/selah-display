@@ -1,3 +1,61 @@
+# DOGFOOD — Splitter benchmark module (PR #94)
+
+Date: 2026-11-30 — branch `feat/splitting-benchmark-ui`.
+
+Scope: the reader-pauses benchmark (PR #93), moved into the app as its own
+module. The CLI measurement itself is out of scope; #93 covers it.
+
+## Scores per surface (minimum, never average)
+
+| Surface | Score | Evidence |
+|---|---|---|
+| Entry points (Bible panel icon, Preferences card) | 10/10 | `SplittingBenchmarkButton` renders in both; 14 component/benchmark tests + `tests/UserPreferencesModal.test.jsx` (9) pass; Import Bible Translation still present in both surfaces. |
+| Opens above User Preferences | 10/10 | Portal proof in a transformed `z-1300` card with a `z-1300` backdrop: dialog parent is `body`, computed `z-index: 2000`, `elementFromPoint(center)` lands inside the dialog. Capture: `browser-screenshot-localhost-mx2y1epo-c135d8dc.png`. |
+| Run + results | 10/10 | Browser run on the built-in KJV sample and on a persisted translation: 7 methods × slides/verse, clean breaks, bare/name gaps, fights, fits-screen, ms/1k; 0.1 s measured. Captures: `browser-screenshot-localhost-mx2xcw4h-4d806f2b.png` (light, expanded), earlier dark run. |
+| “See it split” (reader-facing proof) | 10/10 | Expanded rows show the actual slides with a chip between each: Clause end / Sentence end green, Bare word gap amber, Dangling word red (Legacy 61.5% fights on Genesis 1:2). Same capture as above. |
+| Honest empty and error states | 10/10 | No table before a run; an unreadable selected translation raises a named error instead of silently benchmarking the demo (unit + code path); load failure shows a dismissible alert; Stop and close cancel in-run. |
+| Light/dark legibility | 10/10 | Light capture shows fights 0.0% green → 61.5% red on white; chips legible; dark run captured earlier. |
+| Neighbor surfaces untouched | 10/10 | `tests/UserPreferencesModal.test.jsx` + `src/components/Bible/__tests__` pass; permanent import control and its tests unchanged. |
+
+**Overall = 10/10 (minimum).**
+
+## Bug class
+
+**A benchmark that grades a different corpus than the one on screen** (silent
+demo substitution, then a stale label after switching bibles), plus a modal
+that portals to a z-index below the dialog that opened it. Fixed by carrying
+the corpus identity through the run and labelling results from the run, and by
+portalling above `ModalProvider`.
+
+## Tests
+
+- `src/benchmark/__tests__/splittingBenchmark.test.js` — reader model, ideal
+  target with an unbreakable word, cancel, duplicate corpus names, zero sample,
+  markup stripping, any-script corpus.
+- `src/components/Benchmark/__tests__/SplittingBenchmarkButton.test.jsx` — lazy
+  open, z-2000 portal, full measured run with “In use”, Escape stays local.
+- Full suite at the feature commit: 2383 passed (one pre-existing 150 ms timing
+  guard flaked under load and passes alone); build clean.
+
+## Gaps
+
+1. No live Electron run: the web build is gated by controller join-code auth and
+   the Electron binary segfaults under Xvfb here (same gap as PR #93). The
+   preferences-ranking proof uses a faithful transformed-card harness instead.
+2. The reader model is English-tuned. Non-Latin verses are measured now and the
+   UI states this, but “fights” in another language are indicative only.
+3. The `char100` report config measures a character budget, not the operator's
+   geometry; the label says so.
+
+## Commits / PR
+
+- `8008eaf` feat: run the splitter benchmark from its own in-app module.
+- `d7493f6` jury round 1 fixes (honest corpus labelling, null/NaN guards).
+- `92635d2` jury round 2 fixes (portal above preferences, in-run cancel, tokens).
+- `0ca8c27` jury round 3 fixes (capture-phase Escape, mode-split tones).
+- `3b1870b` jury round 4 fixes (retryable load, sampled previews, markup strip).
+- `cb46d7c` jury round 5 fixes (any-script corpus, dead config branches).
+
 # DOGFOOD — Reader pauses splitting + split/search benchmark
 
 Date: 2026-11-30 — branch `t3/2192ae0d`, PR #93.
