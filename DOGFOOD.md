@@ -220,3 +220,47 @@ Date: 2026-11-16 — branch `feat/online-bible-search-import` (PR to be opened; 
 - `f8b3856` jury round 2 fixes (abortable close, parallel counts, shared id, failure states).
 - `49f2b44` jury round 3 fixes (conditional mount, Escape close, honest catalog state).
 - `7c8f5f5` jury round 4 fixes (drop dead exit machinery, house-consistent mount).
+
+---
+
+# DOGFOOD — Splitting benchmark + PauseFit
+
+Date: 2026-11-29 — branch `t3/benchmark-split-reading-pauses`, commits `c9a343f` + `019a5e3`, PR #92.
+
+## Scores per surface (minimum, never average)
+
+| Surface | Score | Evidence |
+|---|---|---|
+| Benchmark CLI + committed corpus | 10/10 | `bun run test:splitting-benchmark` 16/16; full KJV run 31,102 verses; deterministic repeat check passes |
+| Existing Bible splitters + config + Preferences regressions | 10/10 | `bunx vitest run` on five focused files: 65/65; `bun run build` green |
+| HTML report | 10/10 | Fresh Chromium `mishpat run` 10/10; still `shots/shot-1129-231043-007.png`; 5.5s MP4 `shots/pausefit-report.mp4` |
+| Preferences → Bible → PauseFit live pixels | 0/10 | Not captured: Electron segfaults in this WSL session; fallback Chromium is blocked by orphaned browser processes. Component/config tests pass, but this does not satisfy the live-pixel gate |
+
+**Overall = 0/10 — FAIL the strict dogfood gate.** The code and static report are proven; the real Preferences interaction is not. This PR must remain open and must not be treated as merge-ready until that capture is supplied.
+
+## Bug class
+
+**A user-visible claim without a fresh capture can be false even when component tests pass.** The live app path is unavailable here: Electron exits with `Segmentation fault` under boaz/Xvfb, and the fallback browser is starved by orphaned Chromium processes from other sessions. No application-code sibling was changed for this environment failure.
+
+## Tests
+
+- Baseline focused existing suites: 57/57 green.
+- After: 16 Node benchmark/PauseFit tests + 65 focused Vitest tests = 81/81 green; production build green.
+- Creative checks: deterministic benchmark repeat; 101-character nearest-punctuation leak reproduction; geometry unit overflow reproduction; nested red-letter HTML parity; no-geometry fallback; saying-pass bypass; full 31,102-verse comparison.
+- Static report live proof: 10/10 scripted Chromium steps, no console errors, fresh still + MP4.
+
+## Media
+
+<video src="https://pub-a14e3233c63f4fe79257ff018c886e81.r2.dev/pr-0/1796013586775-pausefit-report.mp4" width="100%" controls></video>
+
+## Gaps
+
+1. Live Electron capture of Preferences → Bible → PauseFit is missing; this blocks the strict 10/10 gate.
+2. Swarm-review quorum is incomplete: generalist (ernie line) approved 10/10 with no blockers/shoulds; three seats failed for model access/credits and one model was unavailable. No unrequested provider fallback was used.
+3. PauseFit treats wrapped-line overflow as a soft cost, not a hard geometry guarantee; the report states this explicitly.
+
+## Commits / PR
+
+- `c9a343f` feat(bible): add benchmark-driven PauseFit splitting.
+- `019a5e3` docs: record PauseFit staging evidence.
+- PR #92 https://github.com/Jemo69/selah-display/pull/92 — draft, OPEN, not merge-ready; do not merge until the live Preferences capture and review quorum are complete.

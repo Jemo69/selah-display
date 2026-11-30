@@ -34,7 +34,9 @@
     "speech-smoke": "node speech-engine/scripts/smoke.mjs",
     "speech-smoke:setup": "node speech-engine/scripts/prepare-smoke.mjs",
     "test:watch": "vitest",
-    "test:lyrics-race": "vitest run tests/searchTwoFolder.test.js tests/searchLyricsV3.test.js"
+    "test:lyrics-race": "vitest run tests/searchTwoFolder.test.js tests/searchLyricsV3.test.js",
+    "test:splitting-benchmark": "node --test --test-concurrency=1 tests/bibleSplittingBenchmark.test.mjs tests/pauseFitSplitter.test.mjs",
+    "bench:splitting": "node scripts/benchmark-bible-splitting.js --html out/bible-splitting-benchmark.html --json out/bible-splitting.json"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
