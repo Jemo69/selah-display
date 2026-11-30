@@ -1,3 +1,44 @@
+# DOGFOOD — Reader pauses splitting + split/search benchmark
+
+Date: 2026-11-30 — branch `t3/2192ae0d`, PR #93.
+
+## Scores per surface (minimum, never average)
+
+| Surface | Score | Evidence |
+|---|---|---|
+| Reader-pauses algorithm | 10/10 | 86 splitter/navigator tests pass; benchmark shows 96.8% logical / 0.3% fights / 3.05 slides per split verse / 0% line overflow at 72px/3 lines; content-preserving across KJV/ASV/NIV. |
+| Benchmark report | 10/10 | Fresh headless capture `shots/benchmark-report.png` (1280×7000) from the committed HTML; no console errors; every figure is read from `benchmarks/*.json`. |
+| Benchmark command | 10/10 | `node scripts/benchmark-splitting.mjs --sample 1500` and `node scripts/benchmark-search.mjs --verses 6000 --queries 60 --speech-verses 3000 --stress` completed and rewrote both JSON files; renderer completed. |
+| User Preferences option | 9/10 | Component test renders “Reader pauses (fits screen)” and asserts `splitMethod === 'reader-pauses'` persists; options list is data-driven. Live Electron capture unavailable: the Electron binary segfaults under Xvfb and the web build is gated by controller join-code auth. |
+
+**Overall = 9/10 (minimum), FAIL by the strict dogfood gate.** The only gap is the missing live app capture for the new radio option; the component/persistence path and the generated report are proven.
+
+## Bug class
+
+**A splitter can satisfy a character budget while breaking the sentence.** The benchmark found the same class across legacy (58.1% fights), balanced+punctuation (56.4%), geometry (21.1% at the tight default), and modern-translation quote handling (NIV nearest 12.1%). Reader pauses addresses the class with a punctuation-first DP and quote/bracket attachment; the remaining bare gaps at 48px are a budget constraint, not an algorithm choice.
+
+## Tests
+
+- 86/86 splitter + navigator tests pass (`--pool=threads --maxWorkers=1`).
+- 20/20 preferences/config/MCP tests pass.
+- `npm run build` passes.
+- Creative test: unbroken 250-character token and inline red-letter markup both go through the safe fallbacks; both are pinned in `bibleSplitterReaderPauses.test.js`.
+
+## Gaps
+
+1. Live app UI capture for the new radio option is missing (Electron segfault under Xvfb; web controller auth). Component test + store assertion cover the behavior.
+2. Round-3 security/simplifier re-seat was blocked by provider quotas; their round-1/2 findings were fixed and the final head was approved by the reasoner and generalist.
+3. The benchmark is a developer tool, not a runtime performance gate; timings are splitter-call-only after warmup and still vary with machine load.
+
+## Commits / PR
+
+- `4814b9f` feat(bible): add reader-pauses split method and benchmark report
+- `c114beb` refactor(benchmark): share navigator pipeline and trim benchmark noise
+- `4777edc` fix(benchmark): time only the splitter call
+- PR #93: https://github.com/Jemo69/selah-display/pull/93
+
+---
+
 # DOGFOOD — Live-stream lower-third that never crops the preacher
 
 Date: 2026-11-24 — branch `feat/stream-lower-third-band`, PR #88.
