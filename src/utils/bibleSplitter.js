@@ -833,7 +833,8 @@ function readerCandidates(text) {
     .filter((p) => p > 0 && p < text.length)
     .filter((p) => !bracketRanges.some((r) => p > r.start && p < r.end))
     .filter((p) => punctuationPoints.has(p) || !nameRanges.some((r) => p > r.start && p < r.end))
-    .sort((a, b) => a - b);}
+    .sort((a, b) => a - b);
+}
 
 export function splitByReaderPauses(text, maxChars = 100, tolerance = 0, geometry = null) {
   const src = normalizeVerseText(text);

@@ -448,10 +448,11 @@ function runMethod(rows, method, config, idealFor, cleanFor, idealSample) {
       tolerance: config.tolerance, geometry: config.geometry,
     });
   }
-  const t0 = performance.now();
+  let splitTimeMs = 0;
   for (const row of rows) {
     const text = row.text;
     stats.verses++;
+    const splitStart = performance.now();
     const slides = splitBibleTextIntoSlides(text, {
       splitLongVerses: true,
       method,
@@ -459,6 +460,7 @@ function runMethod(rows, method, config, idealFor, cleanFor, idealSample) {
       tolerance: config.tolerance,
       geometry: config.geometry,
     });
+    splitTimeMs += performance.now() - splitStart;
     const actual = slides.length;
     if (actual > 1) stats.splitVerses++;
     stats.slides += actual;
@@ -523,7 +525,9 @@ function runMethod(rows, method, config, idealFor, cleanFor, idealSample) {
     }
 
   }
-  stats.timeMs = performance.now() - t0;
+  // Splitter-call time only: the ideal/clean DP, boundary classification and
+  // estimateLines work are benchmark scaffolding, not algorithm cost.
+  stats.timeMs = splitTimeMs;
   stats.msPer1k = (stats.timeMs / stats.verses) * 1000;
   const pct = (a, b) => (b ? (100 * a) / b : 0);
   stats.logicalPct = pct(stats.logical, stats.boundaries);
