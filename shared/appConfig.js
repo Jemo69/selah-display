@@ -9,6 +9,7 @@
 export const VALID_DEFAULT_LAYOUTS = ['songs', 'bible', 'bible-sidebar'];
 export const VALID_BIBLE_SPLIT_METHODS = [
   'nearest-punctuation',
+  'pause-fit',
   'hybrid-legacy-punctuation',
   'geometry-punctuation',
   'legacy',
