@@ -207,7 +207,20 @@ export function idealLineSplit(text, charsPerLine, linesCount) {
   if (estimateLines(text, charsPerLine) <= linesCount) {
     return { slides: [text], positions: [], qualityCost: 0, clean: true };
   }
-  return solveDp(text, candidatePositions(text), (s) => estimateLines(s, charsPerLine) <= linesCount);
+  const points = candidatePositions(text);
+  // A word longer than the whole budget leaves no punctuation or space to
+  // break at. Fall back to character positions so the ideal target still
+  // exists, instead of returning null and aborting the benchmark.
+  let maxGap = 0;
+  let prev = 0;
+  for (const p of points) { maxGap = Math.max(maxGap, p - prev); prev = p; }
+  const canFit = (s) => estimateLines(s, charsPerLine) <= linesCount;
+  if (maxGap > Math.max(charsPerLine, linesCount * charsPerLine)) {
+    const all = new Set([0, text.length]);
+    for (let i = 1; i < text.length; i++) all.add(i);
+    return solveDp(text, [...all].sort((a, b) => a - b), canFit);
+  }
+  return solveDp(text, points, canFit);
 }
 
 export function idealCleanSplit(text, canFit) {
@@ -279,7 +292,7 @@ export function isFitAware(method) {
 export const BENCHMARK_CONFIGS = [
   {
     id: 'char100',
-    label: 'Character budget 100',
+    label: 'Report config · 100-char budget',
     short: '100 chars',
     maxChars: 100,
     tolerance: 0,
@@ -300,7 +313,7 @@ export const BENCHMARK_CONFIGS = [
   },
   {
     id: 'default-output',
-    label: 'Default output geometry',
+    label: 'Report config · default 48px output',
     short: '48px · 24×2',
     maxChars: 100,
     tolerance: 0,
@@ -313,7 +326,7 @@ export const BENCHMARK_CONFIGS = [
   },
   {
     id: 'big-output',
-    label: 'Big output geometry',
+    label: 'Report config · big 72px output',
     short: '72px · 36×3',
     maxChars: 100,
     tolerance: 0,
@@ -325,10 +338,6 @@ export const BENCHMARK_CONFIGS = [
     cleanFor: (_method, text) => idealCleanSplit(text, (s) => estimateLines(s, geom72m3.charsPerLine) <= geom72m3.linesCount),
   },
 ];
-
-export function configById(id) {
-  return BENCHMARK_CONFIGS.find((config) => config.id === id) || BENCHMARK_CONFIGS[1];
-}
 
 function emptyStats(method) {
   return {
@@ -381,7 +390,7 @@ export function splitVerse(text, method, config) {
 }
 
 function finishStats(stats) {
-  stats.msPer1k = (stats.timeMs / stats.verses) * 1000;
+  stats.msPer1k = stats.verses ? (stats.timeMs / stats.verses) * 1000 : 0;
   const pct = (a, b) => (b ? (100 * a) / b : 0);
   stats.logicalPct = pct(stats.logical, stats.boundaries);
   stats.barePct = pct(stats.bare, stats.boundaries);
@@ -403,14 +412,21 @@ function finishStats(stats) {
 }
 
 /** Score one method over one config's sample. */
-export function runMethod(rows, method, config, idealFor, cleanFor, idealSample) {
+export async function runMethod(rows, method, config, idealFor, cleanFor, idealSample) {
   const stats = emptyStats(method);
   // Warm the splitter/JIT; do not count it.
   for (let i = 0; i < Math.min(150, rows.length); i++) {
     splitVerse(rows[i].text, method, config);
   }
   let splitTimeMs = 0;
+  let sinceYield = 0;
   for (const row of rows) {
+    // Yield periodically so a large "every verse" sample never freezes the
+    // UI with a Stop button that cannot answer.
+    if (++sinceYield >= 250) {
+      sinceYield = 0;
+      await yieldToEventLoop();
+    }
     const text = row.text;
     stats.verses++;
     const splitStart = performance.now();
@@ -461,6 +477,11 @@ export function runMethod(rows, method, config, idealFor, cleanFor, idealSample)
     if (stats.verses <= idealSample) {
       const ideal = idealFor(method, text);
       const clean = cleanFor(method, text);
+      // An impossible fit has no ideal target. Skip the verse rather than
+      // dereference null, so one freak verse cannot abort a whole benchmark.
+      if (!ideal) {
+        continue;
+      }
       stats.idealVerses++;
       stats.actualSlidesOnIdeal += actual;
       stats.idealSlides += ideal.slides.length;
@@ -468,12 +489,14 @@ export function runMethod(rows, method, config, idealFor, cleanFor, idealSample)
       stats.idealMidSentence += ideal.positions.filter((p) => classifyBoundary(text, p).kind !== 'sentence').length;
       if (actual > ideal.slides.length) stats.overIdealVerses++;
       else if (actual < ideal.slides.length) stats.underIdealVerses++;
-      if (clean) {
+      if (clean && positions !== null) {
         stats.cleanAvailableVerses++;
         stats.cleanIdealSlides += clean.slides.length;
         stats.extraCleanSlides += actual - clean.slides.length;
-        const actualClean = positions !== null
-          && (positions.length === 0 || positions.every((p) => isLogical(classifyBoundary(text, p))));
+        // A verse whose breaks could not be mapped back is not evidence of a
+        // fight; counting it inflates the number the table reports.
+        const actualClean = positions.length === 0
+          || positions.every((p) => isLogical(classifyBoundary(text, p)));
         if (actualClean) stats.actualCleanVerses++;
         else stats.avoidableFightVerses++;
       }
@@ -535,7 +558,7 @@ export async function runBibleSplittingBenchmark({
     translations: {},
   };
 
-  for (const source of sources) {
+  for (const [index, source] of sources.entries()) {
     const rows = sampleRows(source.rows, sampleSize);
     const result = { label: source.label, totalVerses: source.rows.length, verses: rows.length, configs: {} };
 
@@ -568,7 +591,7 @@ export async function runBibleSplittingBenchmark({
         }
         // Let the UI paint progress between method runs.
         await yieldToEventLoop();
-        methods[method] = runMethod(rows, method, config, idealFor, cleanFor, idealSample);
+        methods[method] = await runMethod(rows, method, config, idealFor, cleanFor, idealSample);
         doneRuns++;
       }
       result.configs[config.id] = {
@@ -579,7 +602,10 @@ export async function runBibleSplittingBenchmark({
         methods,
       };
     }
-    data.translations[source.label] = result;
+    // Key by caller id when given, so two corpora that share a display name
+    // cannot overwrite each other. The label stays for display.
+    const key = source.id || source.label;
+    data.translations[data.translations[key] ? `${key}#${index}` : key] = result;
   }
 
   data.elapsedMs = performance.now() - started;
@@ -597,6 +623,6 @@ export function previewSplits(rows, method, config, limit = 8) {
     const slides = splitVerse(row.text, method, config);
     const positions = boundariesFromSlides(row.text, slides);
     const breaks = (positions || []).map((p) => classifyBoundary(row.text, p));
-    return { text: row.text, slides, breaks };
+    return { text: row.text, reference: row.reference || '', slides, breaks };
   });
 }

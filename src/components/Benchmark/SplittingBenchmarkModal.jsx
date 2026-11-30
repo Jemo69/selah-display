@@ -74,24 +74,13 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
   const [openMethod, setOpenMethod] = useState(null);
   const [preview, setPreview] = useState(null);
   const cancelRef = useRef({ cancelled: false });
+  const previewTokenRef = useRef(0);
 
   // Pick a Bible once metadata arrives. An explicit "" is the built-in
   // sample — never overwrite it with the first imported translation.
   useEffect(() => {
     if (sourceId === undefined && initialSource) setSourceId(initialSource);
   }, [initialSource, sourceId]);
-
-  useEffect(() => {
-    if (!isOpen) {
-      cancelRef.current.cancelled = true;
-      setStatus('idle');
-      setProgress({ fraction: 0, label: '' });
-      setError(null);
-      setResults(null);
-      setOpenMethod(null);
-      setPreview(null);
-    }
-  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -107,16 +96,26 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
     return bibleMetadata?.[sourceId]?.name || sourceId;
   }, [sourceId, bibleMetadata]);
 
-  const loadRows = useCallback(async () => {
-    if (!sourceId) return DEMO_SOURCE.rows;
+  /**
+   * Load the chosen corpus. Never substitutes the demo silently: numbers are
+   * only ever labelled with the corpus that produced them.
+   */
+  const loadCorpus = useCallback(async () => {
+    if (!sourceId) return { rows: DEMO_SOURCE.rows, label: DEMO_SOURCE.label };
     let bible = bibles[sourceId];
     if (!bible) {
       const loaded = await ensureBiblesLoaded?.([sourceId]);
       bible = loaded?.[sourceId];
     }
     const rows = versesFromBible(bible);
-    return rows.length ? rows : DEMO_SOURCE.rows;
-  }, [bibles, ensureBiblesLoaded, sourceId]);
+    if (!rows.length) {
+      throw new Error(
+        `Could not read any verses from ${sourceLabel}. The translation may be missing from disk, `
+        + 'or it may use a script this benchmark cannot measure. Pick the built-in sample instead.',
+      );
+    }
+    return { rows, label: sourceLabel };
+  }, [bibles, ensureBiblesLoaded, sourceId, sourceLabel]);
 
   const run = useCallback(async () => {
     cancelRef.current = { cancelled: false };
@@ -127,10 +126,10 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
     setPreview(null);
     setProgress({ fraction: 0, label: 'reading the corpus' });
     try {
-      const rows = await loadRows();
+      const { rows, label } = await loadCorpus();
       const size = sampleSize === 'all' ? rows.length : Math.min(sampleSize, rows.length);
       const data = await runBibleSplittingBenchmark({
-        translations: [{ label: sourceLabel, rows }],
+        translations: [{ id: sourceId || 'demo', label, rows }],
         sampleSize: size,
         idealSample: Math.min(200, size),
         configIds: [configId],
@@ -145,7 +144,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
       setError(err?.message || 'Benchmark failed');
       setStatus('error');
     }
-  }, [configId, loadRows, sampleSize, sourceLabel]);
+  }, [configId, loadCorpus, sampleSize, sourceId]);
 
   const cancel = useCallback(() => {
     cancelRef.current.cancelled = true;
@@ -156,18 +155,35 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
   const translationResult = results ? Object.values(results.translations)[0] : null;
   const config = translationResult?.configs?.[configId] || null;
 
+  /** Any change to the corpus or sample invalidates the table on screen. */
+  const clearResults = useCallback(() => {
+    setResults(null);
+    setStatus('idle');
+    setError(null);
+    setOpenMethod(null);
+    setPreview(null);
+  }, []);
+
   const togglePreview = useCallback(async (method) => {
     if (openMethod === method) {
       setOpenMethod(null);
       setPreview(null);
       return;
     }
+    const token = ++previewTokenRef.current;
     setOpenMethod(method);
     setPreview(null);
-    const rows = await loadRows();
-    const activeConfig = BENCHMARK_CONFIGS.find((c) => c.id === configId);
-    setPreview(previewSplits(rows, method, activeConfig, 6));
-  }, [configId, loadRows, openMethod]);
+    try {
+      const { rows } = await loadCorpus();
+      if (token !== previewTokenRef.current) return;
+      const activeConfig = BENCHMARK_CONFIGS.find((c) => c.id === configId);
+      setPreview(previewSplits(rows, method, activeConfig, 6));
+    } catch (err) {
+      if (token !== previewTokenRef.current) return;
+      setOpenMethod(null);
+      setError(err?.message || 'Could not read the corpus');
+    }
+  }, [configId, loadCorpus, openMethod]);
 
   if (!isOpen) return null;
 
@@ -197,8 +213,9 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
               </h2>
             </div>
             <p className={`mt-1 text-xs leading-relaxed ${muted}`}>
-              Runs every split method over verses from your Bible and counts the breaks a reader would
-              stumble on. Same measurement as <code>benchmark:display</code>, on this machine.
+              Runs the split methods for the chosen output geometry over verses from your Bible and
+              counts the breaks a reader would stumble on. Same measurement as{' '}
+              <code>benchmark:display</code>, on this machine.
             </p>
           </div>
           <button
@@ -215,7 +232,10 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
             <span className={`text-[11px] font-semibold uppercase tracking-wider ${muted}`}>Bible</span>
             <select
               value={sourceId || ''}
-              onChange={(event) => setSourceId(event.target.value || null)}
+              onChange={(event) => {
+                setSourceId(event.target.value || null);
+                clearResults();
+              }}
               disabled={status === 'running'}
               data-testid="splitting-benchmark-source"
               className={`rounded-lg border px-2.5 py-1.5 text-sm ${darkMode ? 'border-gray-700 bg-gray-800 text-gray-100' : 'border-gray-200 bg-white text-gray-900'}`}
@@ -234,6 +254,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
               onChange={(event) => {
                 const value = event.target.value;
                 setSampleSize(value === 'all' ? 'all' : Number(value));
+                clearResults();
               }}
               disabled={status === 'running'}
               data-testid="splitting-benchmark-sample"
@@ -251,10 +272,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
               value={configId}
               onChange={(event) => {
                 setConfigId(event.target.value);
-                setResults(null);
-                setStatus('idle');
-                setOpenMethod(null);
-                setPreview(null);
+                clearResults();
               }}
               disabled={status === 'running'}
               data-testid="splitting-benchmark-config"
@@ -329,7 +347,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
             <div className="space-y-4">
               <div className={`flex flex-wrap items-center gap-x-4 gap-y-1 text-xs ${muted}`}>
                 <span>
-                  <span className={darkMode ? 'text-gray-200' : 'text-gray-800'}>{sourceLabel}</span>
+                  <span className={darkMode ? 'text-gray-200' : 'text-gray-800'}>{translationResult.label}</span>
                   {' · '}{translationResult.verses} of {translationResult.totalVerses} verses
                   {' · '}{config.label}
                 </span>
@@ -343,6 +361,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
                       <th className={headerCell}>Method</th>
                       <th className={`${headerCell} text-right`}>Slides / verse</th>
                       <th className={`${headerCell} text-right`}>Clean breaks</th>
+                      <th className={`${headerCell} text-right`}>Bare gaps</th>
                       <th className={`${headerCell} text-right`}>Fights</th>
                       <th className={`${headerCell} text-right`}>Fits screen</th>
                       <th className={`${headerCell} text-right`}>ms / 1k</th>
@@ -370,6 +389,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
                             </td>
                             <td className="py-2 text-right tabular-nums">{fixed(stats.slidesPerVerse)}</td>
                             <td className="py-2 text-right tabular-nums">{stats.boundaries ? pct(stats.logicalPct) : DASH}</td>
+                            <td className="py-2 text-right tabular-nums">{stats.boundaries ? pct(stats.barePct) : DASH}</td>
                             <td className={`py-2 text-right tabular-nums font-medium ${stats.boundaries ? fightsTone(stats.fightingPct) : ''}`}>
                               {stats.boundaries ? pct(stats.fightingPct) : DASH}
                             </td>
@@ -387,7 +407,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
                           </tr>
                           {openMethod === method && (
                             <tr className={`border-b ${border}`}>
-                              <td colSpan={7} className={`px-1 pb-3 pt-1 ${darkMode ? 'bg-gray-800/40' : 'bg-gray-50'}`}>
+                              <td colSpan={8} className={`px-1 pb-3 pt-1 ${darkMode ? 'bg-gray-800/40' : 'bg-gray-50'}`}>
                                 {!preview ? (
                                   <div className={`flex items-center gap-2 px-2 py-2 text-xs ${muted}`}>
                                     <Loader2 className="h-3.5 w-3.5 animate-spin" /> splitting sample verses…
@@ -397,6 +417,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
                                     {preview.map((entry, index) => (
                                       <div key={index} className="space-y-1.5">
                                         <div className={`text-[11px] ${muted}`}>
+                                          {entry.reference ? `${entry.reference} · ` : ''}
                                           {entry.text.length} chars · {entry.slides.length} slide{entry.slides.length === 1 ? '' : 's'}
                                         </div>
                                         <div className="flex flex-wrap items-center gap-1.5">
@@ -431,10 +452,11 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
 
               <p className={`text-[11px] leading-relaxed ${muted}`}>
                 <span className="font-semibold">Clean breaks</span> end a sentence or clause.{' '}
+                <span className="font-semibold">Bare gaps</span> fall between words with no punctuation.{' '}
                 <span className="font-semibold">Fights</span> are dangling words, orphaned quotes,
                 split brackets or mid-word cuts. <span className="font-semibold">Fits screen</span> counts
-                slides that fit the output at {config.geometry?.charsPerLine || 0} chars per line ×
-                {' '}{config.geometry?.linesCount || 0} lines.
+                slides that fit the output at {(config.geometry || config.lineBudget)?.charsPerLine || 0} chars per line ×
+                {' '}{(config.geometry || config.lineBudget)?.linesCount || 0} lines.
               </p>
             </div>
           )}

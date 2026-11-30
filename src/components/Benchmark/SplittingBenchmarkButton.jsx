@@ -7,6 +7,7 @@
  * module behind it stays the single implementation.
  */
 import React, { Suspense, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { BarChart3 } from 'lucide-react';
 
 // Loaded on first open, so a panel that merely has this button does not pull
@@ -40,10 +41,11 @@ export default function SplittingBenchmarkButton({
         {icon}
         {!compact && <span>{SPLITTING_BENCHMARK_LABEL}</span>}
       </button>
-      {open && (
+      {open && createPortal(
         <Suspense fallback={null}>
           <SplittingBenchmarkModal isOpen={open} onClose={() => setOpen(false)} darkMode={darkMode} />
-        </Suspense>
+        </Suspense>,
+        document.body,
       )}
     </>
   );

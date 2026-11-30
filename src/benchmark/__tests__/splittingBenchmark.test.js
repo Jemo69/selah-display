@@ -3,6 +3,7 @@ import {
   BREAK_KIND_LABELS,
   boundariesFromSlides,
   classifyBoundary,
+  idealLineSplit,
   previewSplits,
   runBibleSplittingBenchmark,
   solveDp,
@@ -73,6 +74,41 @@ describe('runBibleSplittingBenchmark', () => {
       configIds: ['default-output'],
       isCancelled: () => true,
     })).rejects.toThrow(/cancelled/);
+  });
+
+  it('does not let two corpora with the same name overwrite each other', async () => {
+    const data = await runBibleSplittingBenchmark({
+      translations: [
+        { id: 'a', label: 'KJV', rows: DEMO_SOURCE.rows.slice(0, 4) },
+        { id: 'b', label: 'KJV', rows: DEMO_SOURCE.rows.slice(4, 8) },
+      ],
+      sampleSize: 4,
+      idealSample: 2,
+      configIds: ['default-output'],
+    });
+    expect(Object.keys(data.translations)).toEqual(['a', 'b']);
+    expect(data.translations.a.label).toBe('KJV');
+    expect(data.translations.a.verses).toBe(4);
+  });
+
+  it('reports 0 ms/1k for an empty sample instead of NaN', async () => {
+    const data = await runBibleSplittingBenchmark({
+      translations: [{ label: 'Demo', rows: DEMO_SOURCE.rows.slice(0, 1) }],
+      sampleSize: 0,
+      idealSample: 1,
+      configIds: ['char100'],
+      methods: ['nearest-punctuation'],
+    });
+    const stats = data.translations.Demo.configs.char100.methods['nearest-punctuation'];
+    expect(Number.isNaN(stats.msPer1k)).toBe(false);
+  });
+});
+
+describe('ideal targets', () => {
+  it('still finds a target when a single word cannot fit the slide', () => {
+    const ideal = idealLineSplit(`a ${'x'.repeat(200)} b`, 10, 2);
+    expect(ideal).not.toBeNull();
+    expect(ideal.slides.join('').replace(/\s/g, '')).toBe(`a${'x'.repeat(200)}b`);
   });
 });
 

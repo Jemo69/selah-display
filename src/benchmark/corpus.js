@@ -32,9 +32,9 @@ export function versesFromBible(bible) {
 }
 
 /**
- * Built-in KJV sample. Public-domain verses chosen because they exercise the
- * hard cases: long sentences with several clauses, translator brackets, quoted
- * speech, and names that must not be split.
+ * Built-in public-domain sample. Verses are chosen to exercise long clauses,
+ * quoted speech, translator brackets and names that must not be split — the
+ * paths the reader model grades.
  */
 export const DEMO_VERSES = [
   { reference: 'Genesis 1:1', text: 'In the beginning God created the heaven and the earth.' },
@@ -53,6 +53,8 @@ export const DEMO_VERSES = [
   { reference: 'Hebrews 11:1', text: 'Now faith is the substance of things hoped for, the evidence of things not seen.' },
   { reference: '1 Corinthians 13:4', text: 'Charity suffereth long, and is kind; charity envieth not; charity vaunteth not itself, is not puffed up,' },
   { reference: 'Jeremiah 29:11', text: 'For I know the thoughts that I think toward you, saith the LORD, thoughts of peace, and not of evil, to give you an expected end.' },
+  { reference: 'Mark 1:41', text: 'And Jesus, moved with compassion, put forth his hand, and touched him, and saith unto him, "I will; be thou clean."' },
+  { reference: 'John 1:3', text: 'All things were made by him [that is, by the Word]; and without him was not any thing made that was made.' },
 ];
 
 export const DEMO_SOURCE = {
