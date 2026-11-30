@@ -16,6 +16,31 @@ const SplittingBenchmarkModal = React.lazy(() => import('./SplittingBenchmarkMod
 
 export const SPLITTING_BENCHMARK_LABEL = 'Benchmark split methods';
 
+/** A failed chunk load says so instead of leaving a dead button. */
+class BenchmarkLoadBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { failed: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    const { darkMode } = this.props;
+    return (
+      <div
+        role="alert"
+        className={`fixed bottom-6 left-1/2 z-[2000] -translate-x-1/2 rounded-lg border px-4 py-3 text-sm shadow-xl ${darkMode ? 'border-rose-500/40 bg-gray-900 text-rose-300' : 'border-rose-300 bg-white text-rose-700'}`}
+      >
+        Benchmark failed to load. Close this message and try again.
+      </div>
+    );
+  }
+}
+
 export default function SplittingBenchmarkButton({
   darkMode = false,
   compact = false,
@@ -42,9 +67,11 @@ export default function SplittingBenchmarkButton({
         {!compact && <span>{SPLITTING_BENCHMARK_LABEL}</span>}
       </button>
       {open && createPortal(
-        <Suspense fallback={null}>
-          <SplittingBenchmarkModal isOpen={open} onClose={() => setOpen(false)} darkMode={darkMode} />
-        </Suspense>,
+        <BenchmarkLoadBoundary darkMode={darkMode}>
+          <Suspense fallback={null}>
+            <SplittingBenchmarkModal isOpen={open} onClose={() => setOpen(false)} darkMode={darkMode} />
+          </Suspense>
+        </BenchmarkLoadBoundary>,
         document.body,
       )}
     </>

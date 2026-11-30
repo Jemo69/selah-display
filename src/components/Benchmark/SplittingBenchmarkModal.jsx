@@ -35,18 +35,22 @@ const pct = (value) => (Number.isFinite(value) ? `${value.toFixed(1)}%` : DASH);
 const fixed = (value, digits = 2) => (Number.isFinite(value) ? value.toFixed(digits) : DASH);
 
 /** Fights are the rows that make a volunteer wince; colour them, don't hide them. */
-const fightsTone = (pctValue) => {
+const fightsTone = (pctValue, darkMode) => {
   if (!Number.isFinite(pctValue)) return '';
-  if (pctValue <= 2) return 'text-emerald-400';
-  if (pctValue <= 15) return 'text-amber-400';
-  return 'text-rose-400';
+  if (pctValue <= 2) return darkMode ? 'text-emerald-400' : 'text-emerald-600';
+  if (pctValue <= 15) return darkMode ? 'text-amber-400' : 'text-amber-600';
+  return darkMode ? 'text-rose-400' : 'text-rose-600';
 };
 
 /** Green: a reader would stop here. Amber: readable but not ideal. Rose: a fight. */
-const breakTone = (kind) => {
-  if (kind === 'sentence' || kind === 'clause') return 'bg-emerald-500/15 text-emerald-400';
-  if (kind === 'bare' || kind === 'nameGap') return 'bg-amber-500/15 text-amber-400';
-  return 'bg-rose-500/15 text-rose-400';
+const breakTone = (kind, darkMode) => {
+  if (kind === 'sentence' || kind === 'clause') {
+    return darkMode ? 'bg-emerald-500/15 text-emerald-400' : 'bg-emerald-100 text-emerald-700';
+  }
+  if (kind === 'bare' || kind === 'nameGap') {
+    return darkMode ? 'bg-amber-500/15 text-amber-400' : 'bg-amber-100 text-amber-700';
+  }
+  return darkMode ? 'bg-rose-500/15 text-rose-400' : 'bg-rose-100 text-rose-700';
 };
 
 export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = false }) {
@@ -73,6 +77,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
   const [configId, setConfigId] = useState('default-output');
   const [openMethod, setOpenMethod] = useState(null);
   const [preview, setPreview] = useState(null);
+  const [previewError, setPreviewError] = useState(null);
   const cancelRef = useRef({ cancelled: false });
   const runTokenRef = useRef(0);
   const previewTokenRef = useRef(0);
@@ -95,11 +100,15 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
 
   useEffect(() => {
     if (!isOpen) return undefined;
+    // Capture phase: ModalProvider (User Preferences) also listens for Escape
+    // on window. Without stopping it here, one Escape would close both.
     const onKey = (event) => {
-      if (event.key === 'Escape') handleClose();
+      if (event.key !== 'Escape') return;
+      event.stopPropagation();
+      handleClose();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [isOpen, handleClose]);
 
   useEffect(() => () => {
@@ -144,6 +153,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
     setResults(null);
     setOpenMethod(null);
     setPreview(null);
+    setPreviewError(null);
     setProgress({ fraction: 0, label: 'reading the corpus' });
     try {
       const { rows, label } = await loadCorpus();
@@ -173,6 +183,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
     setProgress({ fraction: 0, label: '' });
     setOpenMethod(null);
     setPreview(null);
+    setPreviewError(null);
   }, []);
 
   const translationResult = results ? Object.values(results.translations)[0] : null;
@@ -185,17 +196,20 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
     setError(null);
     setOpenMethod(null);
     setPreview(null);
+    setPreviewError(null);
   }, []);
 
   const togglePreview = useCallback(async (method) => {
     if (openMethod === method) {
       setOpenMethod(null);
       setPreview(null);
+      setPreviewError(null);
       return;
     }
     const token = ++previewTokenRef.current;
     setOpenMethod(method);
     setPreview(null);
+    setPreviewError(null);
     try {
       const { rows } = await loadCorpus();
       if (token !== previewTokenRef.current) return;
@@ -203,8 +217,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
       setPreview(previewSplits(rows, method, activeConfig, 6));
     } catch (err) {
       if (token !== previewTokenRef.current) return;
-      setOpenMethod(null);
-      setError(err?.message || 'Could not read the corpus');
+      setPreviewError(err?.message || 'Could not read the corpus');
     }
   }, [configId, loadCorpus, openMethod]);
 
@@ -351,7 +364,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
 
         <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {status === 'error' && (
-            <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-300">
+            <div className={`rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm ${darkMode ? 'text-rose-300' : 'text-rose-700'}`}>
               {error}
             </div>
           )}
@@ -416,7 +429,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
                             <td className="py-2 text-right tabular-nums">{fixed(stats.slidesPerVerse)}</td>
                             <td className="py-2 text-right tabular-nums">{stats.boundaries ? pct(stats.logicalPct) : DASH}</td>
                             <td className="py-2 text-right tabular-nums">{stats.boundaries ? pct(stats.barePct) : DASH}</td>
-                            <td className={`py-2 text-right tabular-nums font-medium ${stats.boundaries ? fightsTone(stats.fightingPct) : ''}`}>
+                            <td className={`py-2 text-right tabular-nums font-medium ${stats.boundaries ? fightsTone(stats.fightingPct, darkMode) : ''}`}>
                               {stats.boundaries ? pct(stats.fightingPct) : DASH}
                             </td>
                             <td className="py-2 text-right tabular-nums">{pct(100 - stats.lineOverflowPct)}</td>
@@ -434,7 +447,11 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
                           {openMethod === method && (
                             <tr className={`border-b ${border}`}>
                               <td colSpan={8} className={`px-1 pb-3 pt-1 ${darkMode ? 'bg-gray-800/40' : 'bg-gray-50'}`}>
-                                {!preview ? (
+                                {previewError ? (
+                                  <div className={`px-2 py-2 text-xs ${darkMode ? 'text-rose-300' : 'text-rose-700'}`}>
+                                    {previewError}
+                                  </div>
+                                ) : !preview ? (
                                   <div className={`flex items-center gap-2 px-2 py-2 text-xs ${muted}`}>
                                     <Loader2 className="h-3.5 w-3.5 animate-spin" /> splitting sample verses…
                                   </div>
@@ -452,7 +469,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
                                             <React.Fragment key={slideIndex}>
                                               {slideIndex > 0 && entry.breaks[slideIndex - 1] && (
                                                 <span
-                                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${breakTone(entry.breaks[slideIndex - 1].kind)}`}
+                                                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${breakTone(entry.breaks[slideIndex - 1].kind, darkMode)}`}
                                                 >
                                                   {BREAK_KIND_LABELS[entry.breaks[slideIndex - 1].kind]}
                                                 </span>
