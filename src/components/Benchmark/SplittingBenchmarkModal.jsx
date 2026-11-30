@@ -74,7 +74,18 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
   const [openMethod, setOpenMethod] = useState(null);
   const [preview, setPreview] = useState(null);
   const cancelRef = useRef({ cancelled: false });
+  const runTokenRef = useRef(0);
   const previewTokenRef = useRef(0);
+
+  /**
+   * Closing the module cancels the run. A detached benchmark must not keep
+   * splitting tens of thousands of verses after the dialog is gone.
+   */
+  const handleClose = useCallback(() => {
+    cancelRef.current.cancelled = true;
+    runTokenRef.current += 1;
+    onClose?.();
+  }, [onClose]);
 
   // Pick a Bible once metadata arrives. An explicit "" is the built-in
   // sample — never overwrite it with the first imported translation.
@@ -85,11 +96,15 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
   useEffect(() => {
     if (!isOpen) return undefined;
     const onKey = (event) => {
-      if (event.key === 'Escape') onClose?.();
+      if (event.key === 'Escape') handleClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
+  }, [isOpen, handleClose]);
+
+  useEffect(() => () => {
+    cancelRef.current.cancelled = true;
+  }, []);
 
   const sourceLabel = useMemo(() => {
     if (!sourceId) return DEMO_SOURCE.label;
@@ -118,7 +133,12 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
   }, [bibles, ensureBiblesLoaded, sourceId, sourceLabel]);
 
   const run = useCallback(async () => {
-    cancelRef.current = { cancelled: false };
+    const token = ++runTokenRef.current;
+    // A new run invalidates any older one via the token; its own flag only
+    // controls this session's Stop button.
+    const session = { cancelled: false };
+    cancelRef.current = session;
+    const current = () => token === runTokenRef.current && !session.cancelled;
     setStatus('running');
     setError(null);
     setResults(null);
@@ -127,20 +147,21 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
     setProgress({ fraction: 0, label: 'reading the corpus' });
     try {
       const { rows, label } = await loadCorpus();
+      if (!current()) return;
       const size = sampleSize === 'all' ? rows.length : Math.min(sampleSize, rows.length);
       const data = await runBibleSplittingBenchmark({
         translations: [{ id: sourceId || 'demo', label, rows }],
         sampleSize: size,
         idealSample: Math.min(200, size),
         configIds: [configId],
-        onProgress: (next) => setProgress(next),
-        isCancelled: () => cancelRef.current.cancelled,
+        onProgress: (next) => { if (current()) setProgress(next); },
+        isCancelled: () => !current(),
       });
-      if (cancelRef.current.cancelled) return;
+      if (!current()) return;
       setResults(data);
       setStatus('done');
     } catch (err) {
-      if (cancelRef.current.cancelled) return;
+      if (!current()) return;
       setError(err?.message || 'Benchmark failed');
       setStatus('error');
     }
@@ -150,6 +171,8 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
     cancelRef.current.cancelled = true;
     setStatus('idle');
     setProgress({ fraction: 0, label: '' });
+    setOpenMethod(null);
+    setPreview(null);
   }, []);
 
   const translationResult = results ? Object.values(results.translations)[0] : null;
@@ -196,13 +219,13 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
 
   return (
     <div
-      className="fixed inset-0 z-[1250] flex items-center justify-center p-4"
+      className="fixed inset-0 z-[2000] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="splitting-benchmark-title"
       data-testid="splitting-benchmark-modal"
     >
-      <div className="absolute inset-0 bg-black/60" onClick={onClose} aria-hidden="true" />
+      <div className="absolute inset-0 bg-black/60" onClick={handleClose} aria-hidden="true" />
       <div className={`relative flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border shadow-2xl ${panel}`}>
         <div className={`flex items-start justify-between gap-3 border-b px-5 py-4 ${border}`}>
           <div className="min-w-0">
@@ -215,11 +238,13 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
             <p className={`mt-1 text-xs leading-relaxed ${muted}`}>
               Runs the split methods for the chosen output geometry over verses from your Bible and
               counts the breaks a reader would stumble on. Same measurement as{' '}
-              <code>benchmark:display</code>, on this machine.
+              <code>benchmark:display</code>, on this machine. The reader model is tuned for English
+              text, so treat other languages as indicative only.
             </p>
           </div>
           <button
-            onClick={onClose}
+            onClick={handleClose}
+            aria-label="Close (Esc)"
             className={`rounded-md p-1.5 transition-colors ${darkMode ? 'text-gray-400 hover:bg-gray-800 hover:text-white' : 'text-gray-500 hover:bg-gray-100 hover:text-gray-800'}`}
             title="Close (Esc)"
           >
@@ -297,6 +322,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
               <button
                 type="button"
                 onClick={run}
+                autoFocus
                 data-testid="splitting-benchmark-run"
                 className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-1.5 text-sm font-medium transition-colors ${darkMode ? 'bg-[#7DDBD3] text-gray-900 hover:bg-[#9be7e0]' : 'bg-teal-600 text-white hover:bg-teal-700'}`}
               >
@@ -419,6 +445,7 @@ export default function SplittingBenchmarkModal({ isOpen, onClose, darkMode = fa
                                         <div className={`text-[11px] ${muted}`}>
                                           {entry.reference ? `${entry.reference} · ` : ''}
                                           {entry.text.length} chars · {entry.slides.length} slide{entry.slides.length === 1 ? '' : 's'}
+                                          {entry.mapped === false && ' · breaks could not be mapped for this verse'}
                                         </div>
                                         <div className="flex flex-wrap items-center gap-1.5">
                                           {entry.slides.map((slide, slideIndex) => (

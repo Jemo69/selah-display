@@ -10,8 +10,8 @@ import React, { Suspense, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BarChart3 } from 'lucide-react';
 
-// Loaded on first open, so a panel that merely has this button does not pull
-// the whole benchmark (or the splitter) into its module graph.
+// Loaded on first open: the corpus reader, runner and results table stay out
+// of any panel that merely renders this button.
 const SplittingBenchmarkModal = React.lazy(() => import('./SplittingBenchmarkModal'));
 
 export const SPLITTING_BENCHMARK_LABEL = 'Benchmark split methods';

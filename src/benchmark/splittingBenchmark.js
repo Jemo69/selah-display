@@ -263,6 +263,8 @@ export function countSpaceBeforeClose(slides) {
 // Deterministic corpus sampling
 // ---------------------------------------------------------------------------
 export function sampleRows(rows, count) {
+  if (!rows || !Array.isArray(rows)) return [];
+  if (!(count > 0)) return [];
   if (rows.length <= count) return rows;
   const out = [];
   const step = rows.length / count;
@@ -412,7 +414,7 @@ function finishStats(stats) {
 }
 
 /** Score one method over one config's sample. */
-export async function runMethod(rows, method, config, idealFor, cleanFor, idealSample) {
+export async function runMethod(rows, method, config, idealFor, cleanFor, idealSample, isCancelled = () => false) {
   const stats = emptyStats(method);
   // Warm the splitter/JIT; do not count it.
   for (let i = 0; i < Math.min(150, rows.length); i++) {
@@ -421,6 +423,9 @@ export async function runMethod(rows, method, config, idealFor, cleanFor, idealS
   let splitTimeMs = 0;
   let sinceYield = 0;
   for (const row of rows) {
+    // Cancel inside a run, not only between methods: "every verse" on a full
+    // canon is tens of thousands of splits and Stop must answer mid-method.
+    if (isCancelled()) throw new Error('benchmark cancelled');
     // Yield periodically so a large "every verse" sample never freezes the
     // UI with a Stop button that cannot answer.
     if (++sinceYield >= 250) {
@@ -476,12 +481,9 @@ export async function runMethod(rows, method, config, idealFor, cleanFor, idealS
 
     if (stats.verses <= idealSample) {
       const ideal = idealFor(method, text);
-      const clean = cleanFor(method, text);
       // An impossible fit has no ideal target. Skip the verse rather than
       // dereference null, so one freak verse cannot abort a whole benchmark.
-      if (!ideal) {
-        continue;
-      }
+      if (!ideal) continue;
       stats.idealVerses++;
       stats.actualSlidesOnIdeal += actual;
       stats.idealSlides += ideal.slides.length;
@@ -489,7 +491,11 @@ export async function runMethod(rows, method, config, idealFor, cleanFor, idealS
       stats.idealMidSentence += ideal.positions.filter((p) => classifyBoundary(text, p).kind !== 'sentence').length;
       if (actual > ideal.slides.length) stats.overIdealVerses++;
       else if (actual < ideal.slides.length) stats.underIdealVerses++;
-      if (clean && positions !== null) {
+      // Clean-availability can only be graded when the breaks mapped back;
+      // skip the (expensive) clean solve otherwise.
+      if (positions === null) continue;
+      const clean = cleanFor(method, text);
+      if (clean) {
         stats.cleanAvailableVerses++;
         stats.cleanIdealSlides += clean.slides.length;
         stats.extraCleanSlides += actual - clean.slides.length;
@@ -521,7 +527,7 @@ const yieldToEventLoop = () => new Promise((resolve) => setTimeout(resolve, 0));
  * @param {string[]} [options.methods] methods to include within each config
  * @param {(progress: {fraction: number, label: string}) => void} [options.onProgress]
  * @param {() => boolean} [options.isCancelled]
- * @returns {Promise<{generatedAt: string, sample: number, totalVerses: number,
+ * @returns {Promise<{generatedAt: string, sample: number | 'full', totalVerses: number,
  *   configs: object[], translations: Record<string, object>, elapsedMs: number}>}
  */
 export async function runBibleSplittingBenchmark({
@@ -591,7 +597,7 @@ export async function runBibleSplittingBenchmark({
         }
         // Let the UI paint progress between method runs.
         await yieldToEventLoop();
-        methods[method] = await runMethod(rows, method, config, idealFor, cleanFor, idealSample);
+        methods[method] = await runMethod(rows, method, config, idealFor, cleanFor, idealSample, isCancelled);
         doneRuns++;
       }
       result.configs[config.id] = {
@@ -623,6 +629,6 @@ export function previewSplits(rows, method, config, limit = 8) {
     const slides = splitVerse(row.text, method, config);
     const positions = boundariesFromSlides(row.text, slides);
     const breaks = (positions || []).map((p) => classifyBoundary(row.text, p));
-    return { text: row.text, reference: row.reference || '', slides, breaks };
+    return { text: row.text, reference: row.reference || '', slides, breaks, mapped: positions !== null };
   });
 }

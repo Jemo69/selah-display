@@ -23,7 +23,10 @@ describe('SplittingBenchmarkButton', () => {
 
     expect(screen.queryByTestId('splitting-benchmark-modal')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Benchmark split methods' }));
-    expect(await screen.findByRole('dialog')).toBeTruthy();
+    const dialog = await screen.findByRole('dialog');
+    // Portalled above the preferences ModalProvider stack (z-1300+).
+    expect(dialog.className).toContain('z-[2000]');
+    expect(screen.getByRole('button', { name: 'Close (Esc)' })).toBeTruthy();
     expect(screen.getByText('Splitter benchmark')).toBeTruthy();
     expect(screen.getByTestId('splitting-benchmark-run')).toBeTruthy();
     // No numbers before a run — the honest default is "nothing measured".
