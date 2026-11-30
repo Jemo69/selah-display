@@ -11,6 +11,7 @@ import { splitBibleTextIntoSlides, resolveBibleGeometry } from '../../utils/bibl
 import { dispatchOpenBibleChapterEditor } from './BibleChapterEditorModal';
 import ParallelBibleLinkControl from './ParallelBibleLinkControl';
 import BibleImportButton from './BibleImportButton';
+import { BIBLE_NAVIGATE_EVENT } from './bibleNavigationEvents';
 
 const logger = createLogger('BibleControlPanel');
 
@@ -498,6 +499,20 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
       }
     }
   }, [activeBibleId, currentBible?.name, currentBook, currentChapter, onSelectVerse, previousVerse, selectedSlideIndex, sendBibleSlideToDisplay, setReference, setSelectedVerses, splitLongVersesEnabled, splitLongVersesChars, splitLongVersesTolerance, splitMethod, bibleGeometry]);
+
+  // Keyboard stepping (Mod+Shift+ArrowUp/Down by default) runs through the exact
+  // same two callbacks as the skip buttons in the live tray. Both callbacks
+  // already do nothing when there is no other slide or verse, so the shortcut
+  // inherits the buttons' disabled edges for free.
+  useEffect(() => {
+    const onNavigate = (event) => {
+      const direction = event?.detail?.direction;
+      if (direction === 'next') sendNextBibleSlideToDisplay();
+      else if (direction === 'previous') sendPreviousBibleSlideToDisplay();
+    };
+    window.addEventListener(BIBLE_NAVIGATE_EVENT, onNavigate);
+    return () => window.removeEventListener(BIBLE_NAVIGATE_EVENT, onNavigate);
+  }, [sendNextBibleSlideToDisplay, sendPreviousBibleSlideToDisplay]);
 
   const [isResizing, setIsResizing] = useState(false);
   const containerRef = useRef(null);

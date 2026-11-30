@@ -21,6 +21,8 @@ export const SHORTCUTS = [
       { label: 'Focus Bible Search Bar', combo: 'Ctrl/Cmd + Shift + F' },
       { label: 'Cycle Bible Translation', combo: 'Ctrl/Cmd + Shift + B' },
       { label: 'Open Bible Verse Editor (editable)', combo: 'Alt + Shift + Enter' },
+      { label: 'Previous Bible Verse or Slide (send to display)', combo: 'Ctrl/Cmd + Shift + ↑' },
+      { label: 'Next Bible Verse or Slide (send to display)', combo: 'Ctrl/Cmd + Shift + ↓' },
       { label: 'Open Keyboard Shortcuts Menu', combo: 'Ctrl/Cmd + /' },
       { label: 'Navigate Previous Search Results', combo: 'Shift + ↑' },
       { label: 'Navigate Next Search Results', combo: 'Shift + ↓' },
