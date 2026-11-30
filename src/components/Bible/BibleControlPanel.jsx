@@ -11,6 +11,7 @@ import { splitBibleTextIntoSlides, resolveBibleGeometry } from '../../utils/bibl
 import { dispatchOpenBibleChapterEditor } from './BibleChapterEditorModal';
 import ParallelBibleLinkControl from './ParallelBibleLinkControl';
 import BibleImportButton from './BibleImportButton';
+import SplittingBenchmarkButton from '../Benchmark/SplittingBenchmarkButton';
 import { BIBLE_NAVIGATE_EVENT } from './bibleNavigationEvents';
 
 const logger = createLogger('BibleControlPanel');
@@ -591,6 +592,7 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                   </div>
                   <div className="flex items-center gap-1">
                     <BibleImportButton darkMode={darkMode} compact />
+                    <SplittingBenchmarkButton darkMode={darkMode} compact />
                     <button
                       onClick={() => setUIState({ libraryCollapsed: true })}
                       className={`p-1 rounded-md transition-colors ${darkMode ? 'hover:bg-gray-800 text-gray-500' : 'hover:bg-gray-100 text-gray-400'}`}
