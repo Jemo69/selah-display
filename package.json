@@ -34,7 +34,9 @@
     "speech-smoke": "node speech-engine/scripts/smoke.mjs",
     "speech-smoke:setup": "node speech-engine/scripts/prepare-smoke.mjs",
     "test:watch": "vitest",
-    "test:lyrics-race": "vitest run tests/searchTwoFolder.test.js tests/searchLyricsV3.test.js"
+    "test:lyrics-race": "vitest run tests/searchTwoFolder.test.js tests/searchLyricsV3.test.js",
+    "benchmark:display": "node scripts/benchmark-splitting.mjs --sample 1500 && node scripts/benchmark-search.mjs --verses 6000 --queries 60 --stress && node scripts/render-benchmark-report.mjs",
+    "benchmark:display:quick": "node scripts/benchmark-splitting.mjs --sample 600 && node scripts/benchmark-search.mjs --verses 2000 --queries 20 && node scripts/render-benchmark-report.mjs"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

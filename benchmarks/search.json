@@ -1,0 +1,554 @@
+{
+  "generatedAt": "2026-11-30T03:50:20.103Z",
+  "kind": "search",
+  "bible": {
+    "path": "/home/jemo/projects/video-psalm-reverse-eng-v-2/gpui-app/bibles/KJV.xml",
+    "verses": 6000,
+    "totalVerses": 31102,
+    "corpus": "6000 verses",
+    "indexBuildMs": 422.3,
+    "references": {
+      "old": {
+        "queries": 60,
+        "top1": 100,
+        "recall": 100,
+        "emptyPct": 0,
+        "medianMs": 0.027,
+        "p95Ms": 0.204,
+        "maxMs": 3.217,
+        "misses": []
+      },
+      "experimental": {
+        "queries": 60,
+        "top1": 100,
+        "recall": 100,
+        "emptyPct": 0,
+        "medianMs": 0.015,
+        "p95Ms": 0.077,
+        "maxMs": 0.391,
+        "misses": []
+      }
+    },
+    "quotes": {
+      "old": {
+        "queries": 60,
+        "top1": 28.333333333333332,
+        "recall": 28.333333333333332,
+        "emptyPct": 68.33333333333333,
+        "medianMs": 2.936,
+        "p95Ms": 15.107,
+        "maxMs": 23.548,
+        "misses": [
+          {
+            "query": "that seeth me seeth him",
+            "truth": "John 12:45",
+            "got": []
+          },
+          {
+            "query": "mine own sight: and of",
+            "truth": "2 Samuel 6:22",
+            "got": []
+          },
+          {
+            "query": "mercy upon her children; for",
+            "truth": "Hosea 2:4",
+            "got": []
+          },
+          {
+            "query": "uttered, and my mouth hath",
+            "truth": "Psalm 66:14",
+            "got": []
+          },
+          {
+            "query": "He shall give his angels",
+            "truth": "Luke 4:10",
+            "got": []
+          },
+          {
+            "query": "the spoil without price, and",
+            "truth": "Jeremiah 15:13",
+            "got": []
+          },
+          {
+            "query": "covenant, then ye shall be",
+            "truth": "Exodus 19:5",
+            "got": []
+          },
+          {
+            "query": "charge over the earth? or",
+            "truth": "Job 34:13",
+            "got": []
+          }
+        ]
+      },
+      "experimental": {
+        "queries": 60,
+        "top1": 95,
+        "recall": 100,
+        "emptyPct": 0,
+        "medianMs": 2.335,
+        "p95Ms": 13.087,
+        "maxMs": 14.226,
+        "misses": []
+      }
+    },
+    "typos": {
+      "old": {
+        "queries": 56,
+        "top1": 0,
+        "recall": 0,
+        "emptyPct": 100,
+        "medianMs": 4.071,
+        "p95Ms": 25.803,
+        "maxMs": 30.959,
+        "misses": [
+          {
+            "query": "and his angels fought aganst",
+            "truth": "Revelation 12:7",
+            "got": []
+          },
+          {
+            "query": "that seth me seeth him",
+            "truth": "John 12:45",
+            "got": []
+          },
+          {
+            "query": "mine own sigt: and of",
+            "truth": "2 Samuel 6:22",
+            "got": []
+          },
+          {
+            "query": "mercy upon her chilren; for",
+            "truth": "Hosea 2:4",
+            "got": []
+          },
+          {
+            "query": "utteed, and my mouth hath",
+            "truth": "Psalm 66:14",
+            "got": []
+          },
+          {
+            "query": "He shall give his angls",
+            "truth": "Luke 4:10",
+            "got": []
+          },
+          {
+            "query": "generation to genertion: neither shall",
+            "truth": "Isaiah 13:20",
+            "got": []
+          },
+          {
+            "query": "the spoil witout price, and",
+            "truth": "Jeremiah 15:13",
+            "got": []
+          }
+        ]
+      },
+      "experimental": {
+        "queries": 56,
+        "top1": 75,
+        "recall": 89.28571428571429,
+        "emptyPct": 0,
+        "medianMs": 5.02,
+        "p95Ms": 14.196,
+        "maxMs": 16.807,
+        "misses": [
+          {
+            "query": "coveant, then ye shall be",
+            "truth": "Exodus 19:5",
+            "got": [
+              "Numbers 25:12",
+              "Deuteronomy 29:14",
+              "Psalm 89:3",
+              "Psalm 89:34",
+              "Genesis 17:2"
+            ]
+          },
+          {
+            "query": "they which have belived in",
+            "truth": "Titus 3:8",
+            "got": [
+              "Romans 16:8",
+              "Song of Solomon 7:10",
+              "John 7:48",
+              "Song of Solomon 5:10",
+              "Acts 9:42"
+            ]
+          },
+          {
+            "query": "with you in the spiit,",
+            "truth": "Colossians 2:5",
+            "got": [
+              "Psalm 143:4",
+              "Proverbs 29:23",
+              "Matthew 10:20",
+              "Job 10:12",
+              "Psalm 77:3"
+            ]
+          },
+          {
+            "query": "and rest shll ye be",
+            "truth": "Isaiah 30:15",
+            "got": [
+              "Proverbs 3:2",
+              "Job 33:33",
+              "Ezekiel 7:25",
+              "Proverbs 29:17",
+              "Isaiah 25:10"
+            ]
+          },
+          {
+            "query": "of the chilren of Ammon,",
+            "truth": "Zephaniah 2:8",
+            "got": [
+              "2 Samuel 12:26",
+              "Judges 3:13",
+              "Genesis 19:38",
+              "2 Samuel 10:10",
+              "2 Samuel 8:12"
+            ]
+          },
+          {
+            "query": "Aaon and to his sons,",
+            "truth": "Numbers 3:51",
+            "got": [
+              "Leviticus 8:36",
+              "Exodus 29:19",
+              "Exodus 30:30",
+              "Leviticus 1:8",
+              "Leviticus 8:13"
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "navigator": {
+    "corpus": "306 hymns",
+    "indexBuildMs": 204.1,
+    "line": {
+      "old": {
+        "queries": 60,
+        "top1": 100,
+        "recall": 100,
+        "emptyPct": 0,
+        "medianMs": 3.668,
+        "p95Ms": 10.493,
+        "maxMs": 72.034,
+        "misses": []
+      },
+      "indexed": {
+        "queries": 60,
+        "top1": 100,
+        "recall": 100,
+        "emptyPct": 0,
+        "medianMs": 0.124,
+        "p95Ms": 2.317,
+        "maxMs": 12.484,
+        "misses": []
+      }
+    },
+    "stanza": {
+      "old": {
+        "queries": 51,
+        "top1": 100,
+        "recall": 100,
+        "emptyPct": 0,
+        "medianMs": 32.972,
+        "p95Ms": 89.993,
+        "maxMs": 399.041,
+        "misses": []
+      },
+      "indexed": {
+        "queries": 51,
+        "top1": 100,
+        "recall": 100,
+        "emptyPct": 0,
+        "medianMs": 0.608,
+        "p95Ms": 1.856,
+        "maxMs": 42.806,
+        "misses": []
+      }
+    },
+    "typo": {
+      "old": {
+        "queries": 58,
+        "top1": 8.620689655172415,
+        "recall": 8.620689655172415,
+        "emptyPct": 81.03448275862068,
+        "medianMs": 3.833,
+        "p95Ms": 6.475,
+        "maxMs": 7.705,
+        "misses": [
+          {
+            "query": "Lord holds convrse high and",
+            "truth": "/hymns/openhymnal:o-wondrous-type-o-vision-fair.txt",
+            "got": []
+          },
+          {
+            "query": "all the earth abrad The",
+            "truth": "/hymns/openhymnal:o-for-a-thousand-tongues.txt",
+            "got": []
+          },
+          {
+            "query": "of Christ procaim, Till all",
+            "truth": "/hymns/openhymnal:lift-high-the-cross.txt",
+            "got": []
+          },
+          {
+            "query": "the clay to its Makr,",
+            "truth": "/hymns/openhymnal:despair-not-o-heart.txt",
+            "got": []
+          },
+          {
+            "query": "sensless fear? He takes no",
+            "truth": "/hymns/openhymnal:the-star-proclaims-the-king-is-here.txt",
+            "got": []
+          },
+          {
+            "query": "First begoten from the dead,",
+            "truth": "/hymns/openhymnal:lord-enthroned-in-heavenly-splendor.txt",
+            "got": []
+          },
+          {
+            "query": "and, ared with cruel hate,",
+            "truth": "/hymns/openhymnal:a-mighty-fortress-is-our-god.txt",
+            "got": []
+          },
+          {
+            "query": "love and grce with Thee",
+            "truth": "/hymns/openhymnal:out-of-the-deep-i-cry-to-thee.txt",
+            "got": [
+              "/hymns/openhymnal:every-morning-mercies-new.txt"
+            ]
+          }
+        ]
+      },
+      "indexed": {
+        "queries": 58,
+        "top1": 87.93103448275862,
+        "recall": 98.27586206896552,
+        "emptyPct": 1.7241379310344827,
+        "medianMs": 0.779,
+        "p95Ms": 2.821,
+        "maxMs": 6.228,
+        "misses": [
+          {
+            "query": "let my head, or heat,",
+            "truth": "/hymns/openhymnal:o-that-the-lord-would-guide-my-ways.txt",
+            "got": []
+          }
+        ]
+      }
+    },
+    "title": {
+      "old": {
+        "queries": 60,
+        "top1": 93.33333333333333,
+        "recall": 100,
+        "emptyPct": 0,
+        "medianMs": 2.488,
+        "p95Ms": 4.394,
+        "maxMs": 5.208,
+        "misses": []
+      },
+      "indexed": {
+        "queries": 60,
+        "top1": 96.66666666666667,
+        "recall": 100,
+        "emptyPct": 0,
+        "medianMs": 0.057,
+        "p95Ms": 0.172,
+        "maxMs": 0.373,
+        "misses": []
+      }
+    }
+  },
+  "speech": {
+    "corpus": "3000 verses",
+    "indexBuildMs": 465.4,
+    "queries": 60,
+    "top1": 100,
+    "recall": 100,
+    "emptyPct": 0,
+    "medianMs": 5.488,
+    "p95Ms": 21.727,
+    "maxMs": 78.182,
+    "misses": []
+  },
+  "speechStress": {
+    "corpus": "31102 verses",
+    "queries": 3,
+    "results": [
+      {
+        "reference": "Jeremiah 33:11",
+        "query": "of the land, as at the first, saith the LORD.",
+        "ms": 166.5,
+        "got": "Jeremiah 33:11"
+      },
+      {
+        "reference": "Ezekiel 48:21",
+        "query": "sanctuary of the house shall be in the midst thereof.",
+        "ms": 191,
+        "got": "Ezekiel 48:21"
+      },
+      {
+        "reference": "Joshua 7:24",
+        "query": "had: and they brought them unto the valley of Achor.",
+        "ms": 254.6,
+        "got": "Joshua 7:24"
+      }
+    ],
+    "probes": [
+      {
+        "query": "from Caesar Augustus, that all the world should be taxed.",
+        "ms": 221.8,
+        "got": "Luke 2:1"
+      },
+      {
+        "query": "forth out of thine own bowels shall be thine heir.",
+        "ms": 276.9,
+        "got": "Genesis 15:4"
+      },
+      {
+        "query": "is in them, because of the blindness of their heart:",
+        "ms": 403.1,
+        "got": "Ephesians 4:18"
+      },
+      {
+        "query": "cheek bone; thou hast broken the teeth of the ungodly.",
+        "ms": 274,
+        "got": "Psalm 3:7"
+      }
+    ]
+  },
+  "nextLyric": {
+    "corpus": "40 hymns",
+    "queries": 40,
+    "top1": 85,
+    "matchRate": 92.5,
+    "medianMs": 4.103,
+    "p95Ms": 27.987,
+    "maxMs": 44.631
+  },
+  "online": {
+    "corpus": "306 titles",
+    "exact": {
+      "queries": 10,
+      "top1": 100,
+      "recall": 100,
+      "emptyPct": 0,
+      "medianMs": 60.006,
+      "p95Ms": 125.728,
+      "maxMs": 125.728,
+      "misses": []
+    },
+    "combined": {
+      "queries": 10,
+      "top1": 100,
+      "recall": 100,
+      "emptyPct": 0,
+      "medianMs": 33.23,
+      "p95Ms": 45.664,
+      "maxMs": 45.664,
+      "misses": []
+    },
+    "typo": {
+      "queries": 9,
+      "top1": 100,
+      "recall": 100,
+      "emptyPct": 0,
+      "medianMs": 38.987,
+      "p95Ms": 78.069,
+      "maxMs": 78.069,
+      "misses": []
+    },
+    "artist": {
+      "queries": 10,
+      "top3": 100,
+      "medianMs": 23.573,
+      "p95Ms": 50.602,
+      "maxMs": 50.602
+    }
+  },
+  "inventory": [
+    {
+      "surface": "Bible sidebar search",
+      "entry": "src/components/Bible/BibleSearchModal.jsx → src/utils/bibleSearch.worker.js",
+      "engine": "searchBibleExperimental: unigram/word-pair index, exact → variant → typo tiers, sentence-first re-rank",
+      "corpus": "active translation(s), optionally all translations",
+      "measured": "Bible reference / quote / typo table"
+    },
+    {
+      "surface": "Bible legacy ranker",
+      "entry": "server/bibleManager.js → shared/bible/index.js searchBible",
+      "engine": "Legacy per-word postings intersection, then phrase/position scoring",
+      "corpus": "active translation(s)",
+      "measured": "Bible reference / quote / typo table (control)"
+    },
+    {
+      "surface": "File navigator / lyrics library",
+      "entry": "main/fileNavigator.js → shared/fileNavigatorSearch.js + shared/navigatorTokenIndex.js",
+      "engine": "Navigator token index: rarest-unigram candidates, phrase pairs, typo variants, inflection pass",
+      "corpus": "lyric files and setlists",
+      "measured": "Lyrics line / stanza / typo / title table"
+    },
+    {
+      "surface": "Speech verse detector",
+      "entry": "src/workers/verseSearch.worker.js → src/speech/verseSearchEngine.js",
+      "engine": "Inverted index, IDF weights, phrase bonus, positional decay",
+      "corpus": "active Bible translation",
+      "measured": "Speech verse table"
+    },
+    {
+      "surface": "Speech next-lyric lane",
+      "entry": "src/hooks/useSpeechRuntime.js → src/speech/rankNextLyric.js",
+      "engine": "Fuse.js fuzzy search over the current song lines",
+      "corpus": "current song (dozens of lines)",
+      "measured": "Next-lyric table"
+    },
+    {
+      "surface": "Online lyrics provider results",
+      "entry": "main/lyricsProviders/index.js → main/lyricsProviders/searchAlgorithm.js",
+      "engine": "Known-artist inference + multi-tier fuzzy relevance + provider merge",
+      "corpus": "provider result chunks",
+      "measured": "Online metadata table"
+    },
+    {
+      "surface": "In-song quick find",
+      "entry": "src/hooks/useSearch.js",
+      "engine": "Case-insensitive substring scan over loaded lyric lines",
+      "corpus": "current song",
+      "measured": "Inventory only (UI filter, not a ranked engine)"
+    },
+    {
+      "surface": "Canvas find / replace",
+      "entry": "src/hooks/NewSongCanvas/useCanvasSearch.js",
+      "engine": "Textarea substring scan with next/previous navigation",
+      "corpus": "current draft",
+      "measured": "Inventory only (editor control)"
+    },
+    {
+      "surface": "Online Bible search",
+      "entry": "src/components/OnlineBibleSearchModal.jsx",
+      "engine": "Remote provider query",
+      "corpus": "network",
+      "measured": "Inventory only (network-dependent)"
+    },
+    {
+      "surface": "EasyWorship import song picker",
+      "entry": "src/components/EasyWorshipImportModal.jsx",
+      "engine": "Case-insensitive title/author substring filter",
+      "corpus": "imported song list",
+      "measured": "Inventory only (UI filter, not a ranked engine)"
+    },
+    {
+      "surface": "MCP configuration search",
+      "entry": "server/mcpCore.js",
+      "engine": "Config key lookup, not text search",
+      "corpus": "app config",
+      "measured": "Inventory only (not a user search surface)"
+    }
+  ],
+  "elapsedMs": 18507.4
+}

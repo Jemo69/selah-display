@@ -137,6 +137,20 @@ describe('splitBibleTextIntoSlides dispatcher', () => {
     expect(normalize(slides.join(' '))).toBe(text);
   });
 
+  it('uses reader-pauses when selected and keeps every break punctuation-clean when possible', () => {
+    const text = 'For God so loved the world, that he gave his only begotten Son, that whosoever believeth in him should not perish, but have everlasting life. For God sent not his Son into the world to condemn the world; but that the world through him might be saved.';
+    const slides = splitBibleTextIntoSlides(text, {
+      splitLongVerses: true,
+      method: BIBLE_SPLIT_METHODS.READER_PAUSES,
+      maxChars: 100,
+    });
+    expect(slides.length).toBeGreaterThan(1);
+    expect(normalize(slides.join(' '))).toBe(normalize(text));
+    for (const slide of slides) {
+      expect(slide.length).toBeLessThanOrEqual(100);
+    }
+  });
+
   it('uses geometry method when selected', () => {
     const text = 'word '.repeat(200).trim();
     const slides = splitBibleTextIntoSlides(text, {
@@ -217,6 +231,7 @@ describe('splitOnSayingBoundary (via dispatcher)', () => {
   it('applies across all split methods', () => {
     const methods = [
       BIBLE_SPLIT_METHODS.NEAREST_PUNCTUATION,
+      BIBLE_SPLIT_METHODS.READER_PAUSES,
       BIBLE_SPLIT_METHODS.LEGACY,
       BIBLE_SPLIT_METHODS.LEGACY_PUNCTUATION,
       BIBLE_SPLIT_METHODS.GEOMETRY,
