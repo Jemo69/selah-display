@@ -983,3 +983,102 @@ export function scoreNavigatorSearchRecordExperimental(record, parsedQuery) {
   const strongest = titleBonus > 0 && contentAllowed ? 'both' : (titleBonus > 0 ? 'name' : 'content');
   return { score: 700 + spanBonus + coverage * 200 + titleBonus + shortBonus + focusBonus, matchedField: strongest, sentence: true };
 }
+
+/**
+ * Shared candidate + scoring pipeline for the indexed file navigator.
+ *
+ * Both `main/fileNavigator.js` and the benchmark use this exact function so a
+ * benchmark number cannot drift from the path the operator actually runs.
+ * `records` is a Map<normalizedPath, preparedRecord>; `index` is the token
+ * index built by `createNavigatorTokenIndex()`.
+ *
+ * The caller owns the per-search parsed clone and the final sort/limit. This
+ * function only mutates `parsed.fuzzyVariants`, exactly as the previous inline
+ * main-process pipeline did.
+ */
+export function scoreNavigatorSearchCandidates(parsed, {
+  records,
+  index,
+  normalizePath = (value) => String(value || ''),
+} = {}) {
+  if (!parsed || !records || !index) return [];
+  const scored = [];
+
+  let candidateKeys = null;
+  let singleWeakStem = false;
+  if (parsed.terms.length === 1 && isWeakNavigatorTerm(parsed.terms[0])) {
+    singleWeakStem = true;
+    candidateKeys = index.findStemKeys(parsed.terms[0]);
+  }
+  if (!candidateKeys) {
+    if (parsed.terms.length >= 3 && !singleWeakStem) {
+      candidateKeys = index.findRarestUnigramKeys(parsed.terms, 12);
+    }
+    if ((!candidateKeys || candidateKeys.size === 0) && parsed.terms.length >= 3) {
+      candidateKeys = index.findPhraseCandidateKeys(parsed.terms);
+    }
+  }
+  if ((!candidateKeys || candidateKeys.size === 0) && !singleWeakStem) {
+    const withVariants = index.findCandidatesWithVariants(parsed.terms);
+    candidateKeys = withVariants.keys;
+    if (withVariants.variants && Object.keys(withVariants.variants).length > 0) {
+      parsed.fuzzyVariants = withVariants.variants;
+    }
+  }
+
+  const scoreCandidates = (keys) => {
+    const out = [];
+    for (const key of keys) {
+      const record = records.get(key);
+      if (!record) continue;
+      const match = scoreNavigatorSearchRecordExperimental(record, parsed);
+      if (!match) continue;
+      out.push({ record, ...match });
+    }
+    return out;
+  };
+
+  if (candidateKeys && candidateKeys.size > 0) {
+    scored.push(...scoreCandidates(candidateKeys));
+  }
+
+  // Inflection second pass: when nothing scored a phrase-tier hit, give
+  // inflection holders their chance. Skipped on phrase hits so the common
+  // exact-paste case keeps its fast path.
+  if (parsed.terms.length >= 2 && !singleWeakStem) {
+    const hasPhraseHit = scored.some((s) => s.phrase === true);
+    if (!hasPhraseHit) {
+      const seenPaths = new Set(scored.map((s) => normalizePath(s.record.filePath)));
+      const substantive = extractSubstantiveFlatTerms(parsed);
+      const { keys: inflectionKeys, variants: inflectionVariants } =
+        index.findInflectionExpandedKeys(substantive, { exclude: seenPaths });
+      if (inflectionVariants && Object.keys(inflectionVariants).length > 0) {
+        const merged = { ...(parsed.fuzzyVariants || {}) };
+        for (const term of Object.keys(inflectionVariants)) {
+          const incoming = inflectionVariants[term] || [];
+          const existing = merged[term];
+          if (incoming.length > 0) {
+            merged[term] = [...new Set([...(existing || []), ...incoming])];
+          } else if (!(term in merged)) {
+            merged[term] = [];
+          }
+        }
+        parsed.fuzzyVariants = merged;
+      }
+      if (inflectionKeys && inflectionKeys.size > 0) {
+        scored.push(...scoreCandidates(inflectionKeys));
+      }
+    }
+  }
+
+  // R1 fallback: empty candidates or zero scores (typo/fuzzy/edit distance).
+  if (scored.length === 0) {
+    for (const record of records.values()) {
+      const match = scoreNavigatorSearchRecordExperimental(record, parsed);
+      if (!match) continue;
+      scored.push({ record, ...match });
+    }
+  }
+
+  return scored;
+}

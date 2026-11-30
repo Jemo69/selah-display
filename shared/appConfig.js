@@ -9,9 +9,15 @@
 export const VALID_DEFAULT_LAYOUTS = ['songs', 'bible', 'bible-sidebar'];
 export const VALID_BIBLE_SPLIT_METHODS = [
   'nearest-punctuation',
-  'hybrid-legacy-punctuation',
-  'geometry-punctuation',
+  'reader-pauses',
+  'geometry',
   'legacy',
+  'legacy-punctuation',
+  'geometry-punctuation',
+  'tag-safe',
+  // Historical alias kept so older MCP configs keep validating. The
+  // dispatcher maps it to legacy-punctuation.
+  'hybrid-legacy-punctuation',
 ];
 export const VALID_SPEECH_WHERE = ['local', 'network', 'cloud'];
 export const VALID_SPEECH_ENGINE_MODES = ['prod', 'test'];

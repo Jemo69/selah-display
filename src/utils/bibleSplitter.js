@@ -1,6 +1,7 @@
 export const BIBLE_SPLIT_METHODS = {
   LEGACY: 'legacy',
   NEAREST_PUNCTUATION: 'nearest-punctuation',
+  READER_PAUSES: 'reader-pauses',
   GEOMETRY: 'geometry',
   LEGACY_PUNCTUATION: 'legacy-punctuation',
   GEOMETRY_PUNCTUATION: 'geometry-punctuation',
@@ -12,6 +13,11 @@ export const BIBLE_SPLIT_METHOD_OPTIONS = [
     id: BIBLE_SPLIT_METHODS.NEAREST_PUNCTUATION,
     label: 'Nearest punctuation',
     desc: 'Fast O(n) splitter that never cuts mid-word, honouring the character budget.',
+  },
+  {
+    id: BIBLE_SPLIT_METHODS.READER_PAUSES,
+    label: 'Reader pauses (fits screen)',
+    desc: 'Chooses the fewest punctuation-clean breaks that fit both the character budget and the output slide, keeps closing quotes and brackets with their sentence, and only falls back to a word gap when a clause is too long.',
   },
   {
     id: BIBLE_SPLIT_METHODS.GEOMETRY,
@@ -730,6 +736,162 @@ export function resolveBibleGeometry(outputSettings = {}) {
 }
 
 /**
+ * Reader-pauses splitter — the benchmark-derived method.
+ *
+ * WHY IT EXISTS. The measured weak point of every shipped splitter is the
+ * moment it chooses a bare word gap while a punctuation pause was available:
+ * that is where a reader hears the sentence stop in the middle of a thought.
+ * This splitter treats the reader's pauses as the primary data. It runs a
+ * small dynamic program over punctuation ends (sentence > clause) and word
+ * gaps, and pays for slide count, weak breaks, dangling function words and
+ * orphaned closing marks. A bare word gap costs more than a whole extra
+ * slide, so the clean punctuation-only segmentation wins whenever one exists.
+ *
+ * Closing quotes/brackets are part of the punctuation candidate (`life.”`),
+ * so they never start the next slide. Short translator brackets are removed
+ * from the candidate set outright. If even the DP cannot fit a slide (a
+ * single unbroken token wider than the budget), it falls back to the existing
+ * nearest-punctuation splitter so the result is never worse than today.
+ */
+const READER_DANGLING_LEFT = new Set([
+  'the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'your', 'his', 'her', 'its', 'our', 'their',
+  'thy', 'thine', 'whose', 'which', 'every', 'each', 'any', 'no', 'some', 'all', 'both', 'either', 'neither',
+  'another', 'such', 'of', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'to', 'into', 'upon', 'through',
+  'over', 'under', 'before', 'after', 'among', 'against', 'unto', 'without', 'within', 'between', 'concerning',
+  'according', 'because', 'shall', 'will', 'would', 'should', 'can', 'could', 'may', 'might', 'must', 'have',
+  'has', 'had', 'do', 'does', 'did', 'is', 'are', 'was', 'were', 'be', 'being', 'been', 'am', 'and', 'but',
+  'or', 'nor', 'yet', 'so', 'if', 'when', 'while', 'as', 'since', 'though', 'although', 'than', 'lest',
+  'whether', 'not', 'never', 'very', 'more', 'most', 'also', 'then', 'therefore', 'wherefore', 'behold',
+]);
+const READER_DEPENDENT_RIGHT = new Set([
+  'not', 'never', 'to', 'of', 'and', 'but', 'or', 'nor', 'that', 'which', 'who', 'whom', 'whose', 'is', 'are',
+  'was', 'were', 'be', 'been', 'being', 'shall', 'will', 'would', 'should', 'may', 'might', 'must', 'can',
+  'could', 'have', 'has', 'had', 'do', 'does', 'did', 'in', 'on', 'at', 'by', 'for', 'with', 'from', 'unto',
+  'upon', 'through', 'into', 'as', 'than', 'because', 'if', 'when', 'while', 'though', 'although',
+]);
+const READER_NAME_PAIR_RE = /\b[A-Z][a-z]+\s+[A-Z][a-z]+\b/g;
+const READER_PUNCTUATION_RE = /([.!?\u2026]+|[,;:\u2014\u2013])["'\u201d\u2019)\]]*(?=\s|$)/g;
+
+function readerWordAtEnd(text, index) {
+  const left = text.slice(0, index).trimEnd();
+  const right = text.slice(index).trimStart();
+  const leftRaw = left.split(/\s+/).filter(Boolean).at(-1) || '';
+  const rightRaw = right.split(/\s+/).filter(Boolean)[0] || '';
+  return {
+    left,
+    right,
+    leftWord: leftRaw.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9']+$/g, ''),
+    rightWord: rightRaw.toLowerCase().replace(/^[^a-z0-9]+|[^a-z0-9']+$/g, ''),
+  };
+}
+
+function readerPauseCost(text, index) {
+  const w = readerWordAtEnd(text, index);
+  const sentence = /[.!?\u2026]["'\u201d\u2019)\]]*$/.test(w.left);
+  const clause = !sentence && /[,;:\u2014\u2013]["'\u201d\u2019)\]]*$/.test(w.left);
+  if (sentence) return 0;
+  if (clause) return 2;
+  if (/^["'\u201d\u2019)\]]/.test(w.right)) return 200;
+  if (/["'\u201c\u2018([{]$/.test(w.left)) return 200;
+  if (READER_DANGLING_LEFT.has(w.leftWord) || READER_DEPENDENT_RIGHT.has(w.rightWord)) return 160;
+  return 60;
+}
+
+function readerCandidates(text) {
+  const points = new Set();
+  const punctuationPoints = new Set();
+  let match;
+  READER_PUNCTUATION_RE.lastIndex = 0;
+  while ((match = READER_PUNCTUATION_RE.exec(text)) !== null) {
+    const p = match.index + match[0].length;
+    points.add(p);
+    punctuationPoints.add(p);
+  }
+
+  // Word gaps are fallback points only; punctuation points above are the
+  // points a reader actually hears.
+  const gapRe = /\s+/g;
+  while ((match = gapRe.exec(text)) !== null) points.add(match.index);
+
+  // Never split inside a short translator bracket; move the whole bracket.
+  const bracketRanges = [];
+  const bracketRe = /\[[^\]]+\]/g;
+  while ((match = bracketRe.exec(text)) !== null) {
+    const content = match[0].replace(/^\[|\]$/g, '').trim();
+    const words = content.split(/\s+/).filter(Boolean).length;
+    if (words > 0 && words < 4) bracketRanges.push({ start: match.index, end: match.index + match[0].length });
+  }
+
+  // Keep multi-word proper names ("Jesus Christ", "Holy Ghost") whole.
+  const nameRanges = [];
+  READER_NAME_PAIR_RE.lastIndex = 0;
+  while ((match = READER_NAME_PAIR_RE.exec(text)) !== null) {
+    nameRanges.push({ start: match.index, end: match.index + match[0].length });
+  }
+
+  return [...points]
+    .filter((p) => p > 0 && p < text.length)
+    .filter((p) => !bracketRanges.some((r) => p > r.start && p < r.end))
+    .filter((p) => punctuationPoints.has(p) || !nameRanges.some((r) => p > r.start && p < r.end))
+    .sort((a, b) => a - b);
+}
+
+export function splitByReaderPauses(text, maxChars = 100, tolerance = 0, geometry = null) {
+  const src = normalizeVerseText(text);
+  if (!src) return [''];
+  const accept = tolerance > 0 ? maxChars + tolerance : maxChars;
+  const lineBudget = geometry && Number.isFinite(geometry.charsPerLine) && Number.isFinite(geometry.linesCount)
+    ? geometry
+    : null;
+  const canFit = (slice) => slice.length <= accept
+    && (!lineBudget || estimateLines(slice, lineBudget.charsPerLine) <= lineBudget.linesCount);
+  if (canFit(src)) return [src];
+
+  const candidates = readerCandidates(src);
+  const points = [0, ...candidates, src.length];
+  const last = points.length - 1;
+  const best = new Array(points.length).fill(Infinity);
+  const back = new Array(points.length).fill(-1);
+  best[0] = 0;
+  const target = Math.min(accept, Math.max(45, Math.round(accept * 0.72)));
+
+  for (let j = 1; j < points.length; j++) {
+    const end = points[j];
+    const endCost = j === last ? 0 : readerPauseCost(src, end);
+    for (let i = j - 1; i >= 0; i--) {
+      const start = points[i];
+      const slice = src.slice(start, end).trim();
+      if (!slice) continue;
+      if (!canFit(slice)) break;
+      let cost = best[i] + 10;
+      if (j !== last) cost += endCost;
+      if (slice.length < 22) cost += 15;
+      cost += Math.abs(slice.length - target) * 0.02;
+      if (cost < best[j]) {
+        best[j] = cost;
+        back[j] = i;
+      }
+    }
+  }
+
+  if (!Number.isFinite(best[last])) {
+    return splitByNearestPunctuation(src, maxChars, tolerance);
+  }
+
+  const cuts = [];
+  for (let j = last; j > 0; j = back[j]) cuts.push(points[j]);
+  cuts.reverse();
+  const slides = [];
+  let start = 0;
+  for (const end of cuts) {
+    const slide = src.slice(start, end).trim();
+    if (slide) slides.push(slide);
+    start = end;
+  }
+  return slides.length > 0 ? slides : [src];
+}
+
+/**
  * Dispatcher — the single entry point used by preview and control panel.
  */
 export function splitBibleTextIntoSlides(text, {
@@ -742,16 +904,29 @@ export function splitBibleTextIntoSlides(text, {
   const normalized = normalizeVerseText(text);
   if (!splitLongVerses) return [normalized];
 
+  // Historical config alias. Accept it without keeping a dead branch in the
+  // dispatcher's main chain.
+  const resolvedMethod = method === 'hybrid-legacy-punctuation'
+    ? BIBLE_SPLIT_METHODS.LEGACY_PUNCTUATION
+    : method;
+
   let slides;
-  if (method === BIBLE_SPLIT_METHODS.LEGACY) {
+  if (resolvedMethod === BIBLE_SPLIT_METHODS.LEGACY) {
     slides = splitByLegacy(normalized, maxChars, tolerance);
-  } else if (method === BIBLE_SPLIT_METHODS.LEGACY_PUNCTUATION) {
+  } else if (resolvedMethod === BIBLE_SPLIT_METHODS.LEGACY_PUNCTUATION) {
     slides = splitByLegacyPunctuation(normalized, maxChars, tolerance);
-  } else if (method === BIBLE_SPLIT_METHODS.GEOMETRY_PUNCTUATION && geometry) {
+  } else if (resolvedMethod === BIBLE_SPLIT_METHODS.READER_PAUSES) {
+    // Inline markup is handled by the tag-safe tokenizer. The reader DP is
+    // plain-text; delegating keeps red-letter spans valid rather than slicing
+    // through a <span>.
+    slides = HAS_TAG_RE.test(normalized)
+      ? splitByTagSafe(normalized, maxChars, tolerance)
+      : splitByReaderPauses(normalized, maxChars, tolerance, geometry);
+  } else if (resolvedMethod === BIBLE_SPLIT_METHODS.GEOMETRY_PUNCTUATION && geometry) {
     slides = splitByGeometryPunctuation(normalized, { ...geometry, maxChars });
-  } else if (method === BIBLE_SPLIT_METHODS.GEOMETRY && geometry) {
+  } else if (resolvedMethod === BIBLE_SPLIT_METHODS.GEOMETRY && geometry) {
     slides = splitByGeometry(normalized, { ...geometry, maxChars });
-  } else if (method === BIBLE_SPLIT_METHODS.TAG_SAFE) {
+  } else if (resolvedMethod === BIBLE_SPLIT_METHODS.TAG_SAFE) {
     slides = splitByTagSafe(normalized, maxChars, tolerance);
   } else {
     slides = splitByNearestPunctuation(normalized, maxChars, tolerance);
