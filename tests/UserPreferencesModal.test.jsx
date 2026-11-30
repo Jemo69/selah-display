@@ -69,6 +69,16 @@ describe('UserPreferencesModal - RCCGTPHB settings', () => {
     expect(screen.getByText(/Zefania, OSIS, Beblia, and OpenSong/)).toBeTruthy();
   });
 
+  it('offers the Reader pauses split method and persists it', async () => {
+    render(<UserPreferencesModal darkMode={false} onClose={() => {}} initialSection="bible" />);
+
+    fireEvent.click(screen.getByText('Reader pauses (fits screen)'));
+
+    await waitFor(() => {
+      expect(useBibleStore.getState().settings.splitMethod).toBe('reader-pauses');
+    });
+  });
+
   it('shows the Sunday service log card without requiring the desktop bridge', () => {
     render(<UserPreferencesModal darkMode={false} onClose={() => {}} initialSection="bible" />);
 

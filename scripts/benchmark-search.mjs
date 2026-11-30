@@ -23,6 +23,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { mulberry32, parseBibleXml } from './lib/benchmark-corpus.mjs';
 import {
   buildSearchIndex,
   searchBible,
@@ -31,10 +32,8 @@ import {
 import {
   prepareNavigatorSearchRecord,
   parseFileNavigatorQueryCached,
-  isWeakNavigatorTerm,
-  extractSubstantiveFlatTerms,
+  scoreNavigatorSearchCandidates,
   scoreNavigatorSearchRecord,
-  scoreNavigatorSearchRecordExperimental,
 } from '../shared/fileNavigatorSearch.js';
 import { createNavigatorTokenIndex } from '../shared/navigatorTokenIndex.js';
 import { buildVerseIndex } from '../src/speech/verseIndex.js';
@@ -52,7 +51,7 @@ try {
 }
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
-const DEFAULT_KJV = '/home/jemo/projects/video-psalm-reverse-eng-v-2/gpui-app/bibles/KJV.xml';
+const DEFAULT_KJV = process.env.BIBLE_XML || '/home/jemo/projects/video-psalm-reverse-eng-v-2/gpui-app/bibles/KJV.xml';
 const OPENHYMNAL = path.join(ROOT, 'shared/data/openhymnal-bundle.json');
 const OUT_DIR = path.join(ROOT, 'benchmarks');
 const OUT_FILE = path.join(OUT_DIR, 'search.json');
@@ -77,78 +76,6 @@ function parseArgs(argv) {
 }
 
 const args = parseArgs(process.argv.slice(2));
-
-function decodeXml(value) {
-  return String(value || '')
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
-}
-
-function parseAttrs(source) {
-  const attrs = {};
-  const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*"([^"]*)"/g;
-  let m;
-  while ((m = re.exec(source)) !== null) attrs[m[1]] = decodeXml(m[2]);
-  return attrs;
-}
-
-function plainText(inner) {
-  return decodeXml(String(inner || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
-}
-
-function parseBibleXml(xml, label) {
-  const rows = [];
-  if (/<XMLBIBLE\b/i.test(xml)) {
-    const bookRe = /<BIBLEBOOK\b([^>]*)>([\s\S]*?)<\/BIBLEBOOK>/gi;
-    let book;
-    while ((book = bookRe.exec(xml)) !== null) {
-      const ba = parseAttrs(book[1]);
-      const chapterRe = /<CHAPTER\b([^>]*)>([\s\S]*?)<\/CHAPTER>/gi;
-      let chapter;
-      while ((chapter = chapterRe.exec(book[2])) !== null) {
-        const ca = parseAttrs(chapter[1]);
-        const verseRe = /<VERS\b([^>]*)>([\s\S]*?)<\/VERS>/gi;
-        let verse;
-        while ((verse = verseRe.exec(chapter[2])) !== null) {
-          const va = parseAttrs(verse[1]);
-          const text = plainText(verse[2]);
-          if (!text) continue;
-          rows.push({
-            t: label,
-            b: ba.bname || ba.bsname || '',
-            bn: Number(ba.bnumber) || 0,
-            c: Number(ca.cnumber) || 0,
-            v: Number(va.vnumber) || 0,
-            text,
-          });
-        }
-      }
-    }
-    return rows;
-  }
-  const verseRe = /<verse\b([^>]*)>([\s\S]*?)<\/verse>/gi;
-  let verse;
-  while ((verse = verseRe.exec(xml)) !== null) {
-    const va = parseAttrs(verse[1]);
-    const text = plainText(verse[2]);
-    if (!text) continue;
-    const parts = String(va.osisID || '').split('.');
-    rows.push({
-      t: label,
-      b: parts[0] || '',
-      bn: 0,
-      c: Number(parts[1]) || 0,
-      v: Number(parts[2]) || 0,
-      text,
-    });
-  }
-  return rows;
-}
 
 function buildBible(rows, label) {
   const bookMap = new Map();
@@ -177,18 +104,8 @@ function buildBible(rows, label) {
   return bible;
 }
 
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 const rng = mulberry32(0x5eed1234);
+const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const pick = (arr) => arr[Math.floor(rng() * arr.length)];
 const shuffle = (arr) => {
   const out = [...arr];
@@ -320,74 +237,21 @@ function benchBible(rows) {
 // ---------------------------------------------------------------------------
 // 2. Lyrics / file navigator
 // ---------------------------------------------------------------------------
-function indexedNavigatorSearch(records, byKey, index, query, limit = 5) {
+function indexedNavigatorSearch(byKey, index, query, limit = 5) {
   const fresh = parseFileNavigatorQueryCached(query);
   const parsed = { ...fresh, terms: [...fresh.terms], fileTypes: [...fresh.fileTypes] };
   parsed.searchContent = true;
-  let candidateKeys = null;
-  let singleWeakStem = false;
-  if (parsed.terms.length === 1 && isWeakNavigatorTerm(parsed.terms[0])) {
-    singleWeakStem = true;
-    candidateKeys = index.findStemKeys(parsed.terms[0]);
-  }
-  if (!candidateKeys) {
-    if (parsed.terms.length >= 3 && !singleWeakStem) {
-      candidateKeys = index.findRarestUnigramKeys(parsed.terms, 12);
-    }
-    if ((!candidateKeys || candidateKeys.size === 0) && parsed.terms.length >= 3) {
-      candidateKeys = index.findPhraseCandidateKeys(parsed.terms);
-    }
-  }
-  if ((!candidateKeys || candidateKeys.size === 0) && !singleWeakStem) {
-    const withVariants = index.findCandidatesWithVariants(parsed.terms);
-    candidateKeys = withVariants.keys;
-    if (withVariants.variants && Object.keys(withVariants.variants).length > 0) {
-      parsed.fuzzyVariants = withVariants.variants;
-    }
-  }
-
-  const scored = [];
-  const seenPaths = new Set();
-  if (candidateKeys && candidateKeys.size > 0) {
-    for (const key of candidateKeys) {
-      const rec = byKey.get(key);
-      if (!rec) continue;
-      const m = scoreNavigatorSearchRecordExperimental(rec, parsed);
-      if (m) {
-        scored.push({ rec, score: m.score, phrase: m.phrase === true });
-        seenPaths.add(rec.filePath);
-      }
-    }
-  }
-  if (parsed.terms.length >= 2 && !singleWeakStem && !scored.some((s) => s.phrase)) {
-    const substantive = extractSubstantiveFlatTerms(parsed);
-    const { keys: inflectionKeys, variants: inflectionVariants } =
-      index.findInflectionExpandedKeys(substantive, { exclude: seenPaths });
-    if (inflectionVariants && Object.keys(inflectionVariants).length > 0) {
-      const merged = { ...(parsed.fuzzyVariants || {}) };
-      for (const term of Object.keys(inflectionVariants)) {
-        const incoming = inflectionVariants[term] || [];
-        const existing = merged[term];
-        if (incoming.length > 0) merged[term] = [...new Set([...(existing || []), ...incoming])];
-        else if (!(term in merged)) merged[term] = [];
-      }
-      parsed.fuzzyVariants = merged;
-    }
-    for (const key of inflectionKeys || []) {
-      const rec = byKey.get(key);
-      if (!rec || seenPaths.has(rec.filePath)) continue;
-      const m = scoreNavigatorSearchRecordExperimental(rec, parsed);
-      if (m) scored.push({ rec, score: m.score, phrase: m.phrase === true });
-    }
-  }
-  if (scored.length === 0) {
-    for (const rec of records) {
-      const m = scoreNavigatorSearchRecordExperimental(rec, parsed);
-      if (m) scored.push({ rec, score: m.score, phrase: m.phrase === true });
-    }
-  }
-  scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, limit).map((s) => ({ filePath: s.rec.filePath }));
+  const scored = scoreNavigatorSearchCandidates(parsed, {
+    records: byKey,
+    index,
+    normalizePath: (value) => String(value || ''),
+  });
+  scored.sort((a, b) => (
+    b.score - a.score
+    || (parsed.terms.length ? b.record.modifiedMs - a.record.modifiedMs : 0)
+    || naturalCollator.compare(a.record.fileName, b.record.fileName)
+  ));
+  return scored.slice(0, limit).map((s) => ({ filePath: s.record.filePath }));
 }
 
 function benchNavigator(hymns) {
@@ -459,7 +323,7 @@ function benchNavigator(hymns) {
       .slice(0, 5)
       .map((x) => ({ filePath: x.rec.filePath }));
   };
-  const newRun = (q) => indexedNavigatorSearch(records, byKey, index, q, 5);
+  const newRun = (q) => indexedNavigatorSearch(byKey, index, q, 5);
 
   return {
     corpus: `${records.length} hymns`,
@@ -574,15 +438,8 @@ function benchSpeechVerse(rows) {
 // 4. Speech next lyric (Fuse.js)
 // ---------------------------------------------------------------------------
 function benchNextLyric(hymns) {
-  let rankNextLyricFn = rankNextLyric;
-  try {
-    // The import above succeeds when app dependencies are installed. If it is
-    // missing, the whole script would fail at import time; this guard is kept
-    // for repositories that install production deps only.
-    if (typeof rankNextLyricFn !== 'function') throw new Error('not a function');
-  } catch {
-    return { skipped: 'fuse.js not installed' };
-  }
+  if (typeof rankNextLyric !== 'function') return { skipped: 'fuse.js not installed' };
+  const rankNextLyricFn = rankNextLyric;
   const items = [];
   for (const hymn of sample(hymns, Math.min(40, hymns.length))) {
     const lines = (hymn.lyrics || []).map((line) => String(line || '').trim()).filter(Boolean);
@@ -810,7 +667,7 @@ const data = {
   generatedAt: new Date().toISOString(),
   kind: 'search',
   bible: {
-    path: args.bible,
+    path: path.basename(args.bible),
     verses: rows.length,
     totalVerses: allRows.length,
     ...bible,

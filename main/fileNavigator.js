@@ -11,14 +11,12 @@ import {
   createNavigatorPreview,
   createNavigatorSnippetFromLines,
   extractQueryFlatTerms,
-  extractSubstantiveFlatTerms,
   highlightNavigatorSnippetText,
-  isWeakNavigatorTerm,
   normalizeNavigatorSearchText,
   parseFileNavigatorQuery,
   parseFileNavigatorQueryCached,
   prepareNavigatorSearchRecord,
-  scoreNavigatorSearchRecordExperimental,
+  scoreNavigatorSearchCandidates,
 } from '../shared/fileNavigatorSearch.js';
 import { createNavigatorTokenIndex } from '../shared/navigatorTokenIndex.js';
 import { validateNavigatorSaveName } from '../shared/fileNavigatorSave.js';
@@ -1189,106 +1187,14 @@ export async function searchFileNavigator({ query = '', fileTypes = [], limit = 
       scored.push({ record, score: 0, matchedField: null });
     }
   } else {
-    // 1. Fast candidate lookup via inverted token index (rarest-first).
-    // 2. Two-tier scoring: phrase-contiguity tier first (exact ordered
-    //    run via position lists, no full-content scan), sentence walk
-    //    second (position-ordered, typo-tolerant). Full-index fallback
-    //    only when candidates are empty or score nothing (R1 recall).
-    // Candidate priority: single weak keystroke → stem-word holders;
-    // tiny rarest posting (<=12) → score directly, skipping pair merges;
-    // else phrase-pair intersection; else typo-expanded unigram
-    // intersection (missing terms resolve via edit-1/prefix variants,
-    // whose tokens ride along on the parsed query for per-record fuzzy
-    // matching without per-record vocabulary scans).
-    let candidateKeys = null;
-    // Single weak keystroke ("you", "th"): title holders only via the
-    // stem-word index — one Map get instead of a full-corpus walk. Null
-    // (no stem holds the term) falls through below; only a full scan can
-    // still surface path-only matches, exactly like the scorer fallback.
-    let singleWeakStem = false;
-    if (parsed.terms.length === 1 && isWeakNavigatorTerm(parsed.terms[0])) {
-      singleWeakStem = true;
-      candidateKeys = navigatorTokenIndex.findStemKeys(parsed.terms[0]);
-    }
-    if (!candidateKeys) {
-      if (parsed.terms.length >= 3 && !singleWeakStem) {
-        // Rarest-unigram shortcut: a tiny exact posting (<=12 holders)
-        // scores directly — same top results as pair intersection (the
-        // walk filters identically), skipping big pair-posting merges.
-        // Empty scores fall through to the pair path as usual.
-        candidateKeys = navigatorTokenIndex.findRarestUnigramKeys(parsed.terms, 12);
-      }
-      if ((!candidateKeys || candidateKeys.size === 0) && parsed.terms.length >= 3) {
-        candidateKeys = navigatorTokenIndex.findPhraseCandidateKeys(parsed.terms);
-      }
-    }
-    if ((!candidateKeys || candidateKeys.size === 0) && !singleWeakStem) {
-      const withVariants = navigatorTokenIndex.findCandidatesWithVariants(parsed.terms);
-      candidateKeys = withVariants.keys;
-      if (withVariants.variants && Object.keys(withVariants.variants).length > 0) {
-        // Per-query fuzzy map: per-record scoring resolves typo terms
-        // with Map gets instead of scanning every unique lyric token.
-        // Attached to the per-search clone — never the shared cached parse.
-        parsed.fuzzyVariants = withVariants.variants;
-      }
-    }
-    const scoreCandidates = (keys) => {
-      const out = [];
-      for (const key of keys) {
-        const record = records.get(key);
-        if (!record) continue;
-        const match = scoreNavigatorSearchRecordExperimental(record, parsed);
-        if (!match) continue;
-        out.push({ record, ...match });
-      }
-      return out;
-    };
-    if (candidateKeys && candidateKeys.size > 0) {
-      scored.push(...scoreCandidates(candidateKeys));
-    }
-
-    // Inflection second pass: when nothing scored a phrase-tier hit (no
-    // exact contiguous holder), inflection holders get their chance —
-    // "turn" must find lyric "turned" and vice versa, instead of
-    // losing to a compilation that happens to hold the exact words.
-    // Skipped on phrase hits (the common exact-paste case keeps its fast
-    // path with zero extra work). Merges, never replaces.
-    if (parsed.terms.length >= 2 && !singleWeakStem) {
-      const hasPhraseHit = scored.some((s) => s.phrase === true);
-      if (!hasPhraseHit) {
-        const seenPaths = new Set(scored.map((s) => normalizeComparisonPath(s.record.filePath)));
-        const substantive = extractSubstantiveFlatTerms(parsed);
-        const { keys: inflectionKeys, variants: inflectionVariants } =
-          navigatorTokenIndex.findInflectionExpandedKeys(substantive, { exclude: seenPaths });
-        if (inflectionVariants && Object.keys(inflectionVariants).length > 0) {
-          // Merge with typo variants already attached: union per term,
-          // never clobber a resolved entry with an empty one.
-          const merged = { ...(parsed.fuzzyVariants || {}) };
-          for (const term of Object.keys(inflectionVariants)) {
-            const incoming = inflectionVariants[term] || [];
-            const existing = merged[term];
-            if (incoming.length > 0) {
-              merged[term] = [...new Set([...(existing || []), ...incoming])];
-            } else if (!(term in merged)) {
-              merged[term] = [];
-            }
-          }
-          parsed.fuzzyVariants = merged;
-        }
-        if (inflectionKeys && inflectionKeys.size > 0) {
-          scored.push(...scoreCandidates(inflectionKeys));
-        }
-      }
-    }
-
-    // 3. R1 Fallback: if candidates were empty or scored 0 results (typo query, fuzzy, edit-distance)
-    if (scored.length === 0) {
-      for (const record of records.values()) {
-        const match = scoreNavigatorSearchRecordExperimental(record, parsed);
-        if (!match) continue;
-        scored.push({ record, ...match });
-      }
-    }
+    // Candidate lookup, phrase/typo scoring, inflection pass, and R1 fallback
+    // live in shared/fileNavigatorSearch.js so the benchmark exercises the
+    // exact production pipeline instead of a copy.
+    scored.push(...scoreNavigatorSearchCandidates(parsed, {
+      records,
+      index: navigatorTokenIndex,
+      normalizePath: normalizeComparisonPath,
+    }));
   }
   scored.sort((a, b) => (
     b.score - a.score

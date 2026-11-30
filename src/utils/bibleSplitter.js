@@ -793,13 +793,12 @@ function readerPauseCost(text, index) {
   if (clause) return 2;
   if (/^["'\u201d\u2019)\]]/.test(w.right)) return 200;
   if (/["'\u201c\u2018([{]$/.test(w.left)) return 200;
-  if (/[A-Za-z0-9]$/.test(text[index - 1] || '') && /^[A-Za-z0-9]/.test(text[index] || '')) return 500;
   if (READER_DANGLING_LEFT.has(w.leftWord) || READER_DEPENDENT_RIGHT.has(w.rightWord)) return 160;
   return 60;
 }
 
 function readerCandidates(text) {
-  const points = new Set([text.length]);
+  const points = new Set();
   const punctuationPoints = new Set();
   let match;
   READER_PUNCTUATION_RE.lastIndex = 0;
@@ -834,8 +833,7 @@ function readerCandidates(text) {
     .filter((p) => p > 0 && p < text.length)
     .filter((p) => !bracketRanges.some((r) => p > r.start && p < r.end))
     .filter((p) => punctuationPoints.has(p) || !nameRanges.some((r) => p > r.start && p < r.end))
-    .sort((a, b) => a - b);
-}
+    .sort((a, b) => a - b);}
 
 export function splitByReaderPauses(text, maxChars = 100, tolerance = 0, geometry = null) {
   const src = normalizeVerseText(text);
@@ -849,28 +847,23 @@ export function splitByReaderPauses(text, maxChars = 100, tolerance = 0, geometr
   if (canFit(src)) return [src];
 
   const candidates = readerCandidates(src);
-  const points = [0, ...candidates, src.length]
-    .filter((p, i, arr) => p >= 0 && p <= src.length && (i === 0 || p !== arr[i - 1]));
+  const points = [0, ...candidates, src.length];
   const last = points.length - 1;
   const best = new Array(points.length).fill(Infinity);
   const back = new Array(points.length).fill(-1);
   best[0] = 0;
   const target = Math.min(accept, Math.max(45, Math.round(accept * 0.72)));
-  const pauseCostCache = new Map();
-  const pauseCostAt = (index) => {
-    if (!pauseCostCache.has(index)) pauseCostCache.set(index, readerPauseCost(src, index));
-    return pauseCostCache.get(index);
-  };
 
   for (let j = 1; j < points.length; j++) {
     const end = points[j];
+    const endCost = j === last ? 0 : readerPauseCost(src, end);
     for (let i = j - 1; i >= 0; i--) {
       const start = points[i];
       const slice = src.slice(start, end).trim();
       if (!slice) continue;
       if (!canFit(slice)) break;
       let cost = best[i] + 10;
-      if (j !== last) cost += pauseCostAt(end);
+      if (j !== last) cost += endCost;
       if (slice.length < 22) cost += 15;
       cost += Math.abs(slice.length - target) * 0.02;
       if (cost < best[j]) {

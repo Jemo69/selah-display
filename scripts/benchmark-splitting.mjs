@@ -21,8 +21,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { parseBibleXml } from './lib/benchmark-corpus.mjs';
 import {
   BIBLE_SPLIT_METHODS as M,
+  BIBLE_SPLIT_METHOD_OPTIONS,
   splitBibleTextIntoSlides,
   resolveBibleGeometry,
   estimateLines,
@@ -65,86 +67,6 @@ const args = parseArgs(process.argv.slice(2));
 // ---------------------------------------------------------------------------
 // XML / corpus loading
 // ---------------------------------------------------------------------------
-function decodeXml(value) {
-  return String(value || '')
-    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&amp;/g, '&');
-}
-
-function parseAttrs(source) {
-  const attrs = {};
-  const re = /([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*"([^"]*)"/g;
-  let m;
-  while ((m = re.exec(source)) !== null) attrs[m[1]] = decodeXml(m[2]);
-  return attrs;
-}
-
-function plainText(inner) {
-  return decodeXml(String(inner || '').replace(/<[^>]*>/g, ' '))
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function parseBibleXml(xml, label) {
-  const rows = [];
-  if (/<XMLBIBLE\b/i.test(xml)) {
-    const bookRe = /<BIBLEBOOK\b([^>]*)>([\s\S]*?)<\/BIBLEBOOK>/gi;
-    let book;
-    while ((book = bookRe.exec(xml)) !== null) {
-      const ba = parseAttrs(book[1]);
-      const bookName = ba.bname || ba.bsname || '';
-      const bookNo = ba.bnumber || '';
-      const chapterRe = /<CHAPTER\b([^>]*)>([\s\S]*?)<\/CHAPTER>/gi;
-      let chapter;
-      while ((chapter = chapterRe.exec(book[2])) !== null) {
-        const ca = parseAttrs(chapter[1]);
-        const chapterNo = ca.cnumber || '';
-        const verseRe = /<VERS\b([^>]*)>([\s\S]*?)<\/VERS>/gi;
-        let verse;
-        while ((verse = verseRe.exec(chapter[2])) !== null) {
-          const va = parseAttrs(verse[1]);
-          const text = plainText(verse[2]);
-          if (!text) continue;
-          rows.push({
-            t: label,
-            b: bookName,
-            bn: Number(bookNo) || 0,
-            c: Number(chapterNo) || 0,
-            v: Number(va.vnumber) || 0,
-            text,
-          });
-        }
-      }
-    }
-    return rows;
-  }
-
-  // OSIS (or any XML with <verse osisID="Gen.1.1">).
-  const verseRe = /<verse\b([^>]*)>([\s\S]*?)<\/verse>/gi;
-  let verse;
-  while ((verse = verseRe.exec(xml)) !== null) {
-    const va = parseAttrs(verse[1]);
-    const text = plainText(verse[2]);
-    if (!text) continue;
-    const osis = va.osisID || va.osisid || '';
-    const parts = osis.split('.');
-    rows.push({
-      t: label,
-      b: parts[0] || '',
-      bn: 0,
-      c: Number(parts[1]) || 0,
-      v: Number(parts[2]) || 0,
-      text,
-    });
-  }
-  return rows;
-}
-
 const DEMO_XML = `<?xml version="1.0"?><XMLBIBLE><BIBLEBOOK bnumber="1" bname="Genesis"><CHAPTER cnumber="1">
 <VERS vnumber="1">In the beginning God created the heaven and the earth.</VERS>
 <VERS vnumber="2">And the earth was without form, and void; and darkness was upon the face of the deep. And the Spirit of God moved upon the face of the waters.</VERS>
@@ -199,6 +121,9 @@ const CLAUSE_RE = /[,;:\u2014\u2013]["'\u201d\u2019)\]]*$/;
 const CLOSE_LEAD_RE = /^["'\u201d\u2019)\]]/;
 const OPEN_TAIL_RE = /["'\u201c\u2018([{]$/;
 
+// Independent reader model: deliberately NOT imported from bibleSplitter.
+// Sharing the algorithm's own cost model would make the benchmark grade
+// itself; only the method list/labels are shared product data.
 const DANGLING_LEFT = new Set([
   'the', 'a', 'an', 'this', 'that', 'these', 'those', 'my', 'your', 'his', 'her', 'its', 'our', 'their',
   'thy', 'thine', 'whose', 'which', 'every', 'each', 'any', 'no', 'some', 'all', 'both', 'either', 'neither',
@@ -399,17 +324,6 @@ function countSpaceBeforeClose(slides) {
 // ---------------------------------------------------------------------------
 // Deterministic corpus sampling
 // ---------------------------------------------------------------------------
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 function sampleRows(rows, count) {
   if (rows.length <= count) return rows;
   const out = [];
@@ -421,25 +335,13 @@ function sampleRows(rows, count) {
 // ---------------------------------------------------------------------------
 // Bible split benchmark
 // ---------------------------------------------------------------------------
-const METHODS = [
-  M.NEAREST_PUNCTUATION,
-  M.READER_PAUSES,
-  M.GEOMETRY,
-  M.LEGACY,
-  M.LEGACY_PUNCTUATION,
-  M.GEOMETRY_PUNCTUATION,
-  M.TAG_SAFE,
-];
-
-const METHOD_LABELS = {
-  [M.NEAREST_PUNCTUATION]: 'Nearest punctuation',
-  [M.READER_PAUSES]: 'Reader pauses (new, fit-aware)',
-  [M.GEOMETRY]: 'Geometry smart split',
-  [M.LEGACY]: 'Legacy (previous)',
-  [M.LEGACY_PUNCTUATION]: 'Balanced + punctuation',
-  [M.GEOMETRY_PUNCTUATION]: 'Geometry + punctuation',
-  [M.TAG_SAFE]: 'Tag-safe (red-letter)',
-};
+const METHOD_LABELS = Object.fromEntries(
+  BIBLE_SPLIT_METHOD_OPTIONS.map((option) => [
+    option.id,
+    option.id === M.READER_PAUSES ? `${option.label} (new)` : option.label,
+  ]),
+);
+const METHODS = BIBLE_SPLIT_METHOD_OPTIONS.map((option) => option.id);
 
 const geom48 = resolveBibleGeometry({ fontSize: 48, primaryViewportHeight: 1080 });
 const geom72m3 = resolveBibleGeometry({ fontSize: 72, primaryViewportHeight: 1080, maxLinesEnabled: true, maxLines: 3 });
@@ -451,8 +353,9 @@ const CONFIGS = [
     short: '100 chars',
     maxChars: 100,
     tolerance: 0,
-    geometry: geom48,
+    geometry: null,
     lineBudget: geom48,
+    methods: [M.NEAREST_PUNCTUATION, M.LEGACY, M.LEGACY_PUNCTUATION, M.TAG_SAFE],
     idealCacheKey: (method) => (isFitAware(method) ? 'line48' : 'char100'),
     idealFor: (method, text) => {
       if (isFitAware(method)) return idealLineSplit(text, geom48.charsPerLine, geom48.linesCount);
@@ -473,6 +376,7 @@ const CONFIGS = [
     tolerance: 0,
     geometry: geom48,
     lineBudget: geom48,
+    methods: METHODS,
     idealCacheKey: () => 'line48',
     idealFor: (_method, text) => idealLineSplit(text, geom48.charsPerLine, geom48.linesCount),
     cleanFor: (_method, text) => idealCleanSplit(text, (s) => estimateLines(s, geom48.charsPerLine) <= geom48.linesCount),
@@ -485,6 +389,7 @@ const CONFIGS = [
     tolerance: 0,
     geometry: geom72m3,
     lineBudget: geom72m3,
+    methods: METHODS,
     idealCacheKey: () => 'line36',
     idealFor: (_method, text) => idealLineSplit(text, geom72m3.charsPerLine, geom72m3.linesCount),
     cleanFor: (_method, text) => idealCleanSplit(text, (s) => estimateLines(s, geom72m3.charsPerLine) <= geom72m3.linesCount),
@@ -503,7 +408,6 @@ function emptyStats(method) {
     slides: 0,
     boundaries: 0,
     kinds: {},
-    flags: {},
     logical: 0,
     bare: 0,
     fighting: 0,
@@ -532,7 +436,6 @@ function emptyStats(method) {
     idealBreakCost: 0,
     totalChars: 0,
     maxSlide: 0,
-    examples: [],
   };
 }
 
@@ -559,7 +462,6 @@ function runMethod(rows, method, config, idealFor, cleanFor, idealSample) {
     const actual = slides.length;
     if (actual > 1) stats.splitVerses++;
     stats.slides += actual;
-    stats.actualSlidesOnIdeal += 0;
     for (const s of slides) {
       stats.totalChars += s.length;
       stats.maxSlide = Math.max(stats.maxSlide, s.length);
@@ -595,7 +497,6 @@ function runMethod(rows, method, config, idealFor, cleanFor, idealSample) {
         else if (c.kind === 'bare' || c.kind === 'nameGap') stats.bare++;
         else stats.fighting++;
         if (c.kind === 'functionGap' || c.kind === 'orphan' || c.kind === 'bracket' || c.kind === 'midWord') stats.hard++;
-        for (const f of [c.kind]) stats.flags[f] = (stats.flags[f] || 0) + 1;
         if (c.kind !== 'sentence') stats.actualMidSentence++;
       }
     }
@@ -621,20 +522,6 @@ function runMethod(rows, method, config, idealFor, cleanFor, idealSample) {
       }
     }
 
-    if (stats.examples.length < 6 && positions) {
-      const worst = positions
-        .map((p) => ({ p, c: classifyBoundary(text, p) }))
-        .sort((a, b) => qualityCost(b.c) - qualityCost(a.c))[0];
-      if (worst && qualityCost(worst.c) >= 30) {
-        stats.examples.push({
-          ref: `${row.b} ${row.c}:${row.v}`,
-          text,
-          slides,
-          worst,
-          method,
-        });
-      }
-    }
   }
   stats.timeMs = performance.now() - t0;
   stats.msPer1k = (stats.timeMs / stats.verses) * 1000;
@@ -654,7 +541,6 @@ function runMethod(rows, method, config, idealFor, cleanFor, idealSample) {
   stats.excessIdealPerVerse = stats.idealVerses ? (stats.actualSlidesOnIdeal - stats.idealSlides) / stats.idealVerses : 0;
   stats.actualBreakCostPerBoundary = stats.boundaries ? stats.actualBreakCost / stats.boundaries : 0;
   stats.idealBreakCostPerBoundary = stats.idealSlides ? stats.idealBreakCost / Math.max(1, stats.idealSlides - stats.idealVerses) : 0;
-  delete stats.flags;
   return stats;
 }
 
@@ -680,7 +566,7 @@ function benchTranslation(label, rowsIn, sampleN, idealSample) {
       return cache.get(text);
     };
     const methods = {};
-    for (const method of METHODS) {
+    for (const method of config.methods) {
       methods[method] = runMethod(rows, method, config, idealFor, cleanFor, idealSample);
       const s = methods[method];
       console.log(
@@ -692,7 +578,7 @@ function benchTranslation(label, rowsIn, sampleN, idealSample) {
     }
     result.configs[config.id] = {
       id: config.id, label: config.label, short: config.short,
-      geometry: config.lineBudget, maxChars: config.maxChars,
+      geometry: config.lineBudget, maxChars: config.maxChars, methods: config.methods,
       idealVerses: Math.min(idealSample, rows.length),
       methods,
     };
@@ -739,7 +625,6 @@ function runLyricBench(sampleN) {
     overIdeal: 0,
     maxSlide: 0,
     totalChars: 0,
-    examples: [],
   };
   const idealCache = new Map();
   const t0 = performance.now();
@@ -782,14 +667,6 @@ function runLyricBench(sampleN) {
       stats.actualSlidesIdeal += slides.length;
       stats.idealSlides += ideal.slides.length;
       if (slides.length > ideal.slides.length) stats.overIdeal++;
-    }
-    if (stats.examples.length < 30 && positions) {
-      const worst = positions
-        .map((p) => ({ p, c: classifyBoundary(text, p) }))
-        .sort((a, b) => qualityCost(b.c) - qualityCost(a.c))[0];
-      if (worst && qualityCost(worst.c) >= 30) {
-        stats.examples.push({ text, slides, worst, hymn: row.hymn });
-      }
     }
   }
   stats.timeMs = performance.now() - t0;

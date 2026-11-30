@@ -1,21 +1,21 @@
 {
-  "generatedAt": "2026-11-30T03:50:20.103Z",
+  "generatedAt": "2026-11-30T05:30:30.319Z",
   "kind": "search",
   "bible": {
-    "path": "/home/jemo/projects/video-psalm-reverse-eng-v-2/gpui-app/bibles/KJV.xml",
+    "path": "KJV.xml",
     "verses": 6000,
     "totalVerses": 31102,
     "corpus": "6000 verses",
-    "indexBuildMs": 422.3,
+    "indexBuildMs": 394.7,
     "references": {
       "old": {
         "queries": 60,
         "top1": 100,
         "recall": 100,
         "emptyPct": 0,
-        "medianMs": 0.027,
-        "p95Ms": 0.204,
-        "maxMs": 3.217,
+        "medianMs": 0.02,
+        "p95Ms": 0.175,
+        "maxMs": 3.859,
         "misses": []
       },
       "experimental": {
@@ -23,9 +23,9 @@
         "top1": 100,
         "recall": 100,
         "emptyPct": 0,
-        "medianMs": 0.015,
-        "p95Ms": 0.077,
-        "maxMs": 0.391,
+        "medianMs": 0.018,
+        "p95Ms": 0.054,
+        "maxMs": 0.239,
         "misses": []
       }
     },
@@ -35,9 +35,9 @@
         "top1": 28.333333333333332,
         "recall": 28.333333333333332,
         "emptyPct": 68.33333333333333,
-        "medianMs": 2.936,
-        "p95Ms": 15.107,
-        "maxMs": 23.548,
+        "medianMs": 2.051,
+        "p95Ms": 12.062,
+        "maxMs": 15.843,
         "misses": [
           {
             "query": "that seeth me seeth him",
@@ -86,9 +86,9 @@
         "top1": 95,
         "recall": 100,
         "emptyPct": 0,
-        "medianMs": 2.335,
-        "p95Ms": 13.087,
-        "maxMs": 14.226,
+        "medianMs": 1.781,
+        "p95Ms": 3.486,
+        "maxMs": 4.386,
         "misses": []
       }
     },
@@ -98,9 +98,9 @@
         "top1": 0,
         "recall": 0,
         "emptyPct": 100,
-        "medianMs": 4.071,
-        "p95Ms": 25.803,
-        "maxMs": 30.959,
+        "medianMs": 1.81,
+        "p95Ms": 5.8,
+        "maxMs": 7.564,
         "misses": [
           {
             "query": "and his angels fought aganst",
@@ -149,9 +149,9 @@
         "top1": 75,
         "recall": 89.28571428571429,
         "emptyPct": 0,
-        "medianMs": 5.02,
-        "p95Ms": 14.196,
-        "maxMs": 16.807,
+        "medianMs": 4.358,
+        "p95Ms": 16.243,
+        "maxMs": 17.303,
         "misses": [
           {
             "query": "coveant, then ye shall be",
@@ -225,27 +225,33 @@
   },
   "navigator": {
     "corpus": "306 hymns",
-    "indexBuildMs": 204.1,
+    "indexBuildMs": 324.3,
     "line": {
       "old": {
         "queries": 60,
         "top1": 100,
         "recall": 100,
         "emptyPct": 0,
-        "medianMs": 3.668,
-        "p95Ms": 10.493,
-        "maxMs": 72.034,
+        "medianMs": 6.384,
+        "p95Ms": 13.192,
+        "maxMs": 16.022,
         "misses": []
       },
       "indexed": {
         "queries": 60,
-        "top1": 100,
-        "recall": 100,
-        "emptyPct": 0,
-        "medianMs": 0.124,
-        "p95Ms": 2.317,
-        "maxMs": 12.484,
-        "misses": []
+        "top1": 98.33333333333333,
+        "recall": 98.33333333333333,
+        "emptyPct": 1.6666666666666667,
+        "medianMs": 0.205,
+        "p95Ms": 1.282,
+        "maxMs": 25.14,
+        "misses": [
+          {
+            "query": "and, armed with cruel hate,",
+            "truth": "/hymns/openhymnal:a-mighty-fortress-is-our-god.txt",
+            "got": []
+          }
+        ]
       }
     },
     "stanza": {
@@ -254,20 +260,26 @@
         "top1": 100,
         "recall": 100,
         "emptyPct": 0,
-        "medianMs": 32.972,
-        "p95Ms": 89.993,
-        "maxMs": 399.041,
+        "medianMs": 33.456,
+        "p95Ms": 70.248,
+        "maxMs": 126.86,
         "misses": []
       },
       "indexed": {
         "queries": 51,
-        "top1": 100,
-        "recall": 100,
-        "emptyPct": 0,
-        "medianMs": 0.608,
-        "p95Ms": 1.856,
-        "maxMs": 42.806,
-        "misses": []
+        "top1": 98.03921568627452,
+        "recall": 98.03921568627452,
+        "emptyPct": 1.9607843137254901,
+        "medianMs": 0.582,
+        "p95Ms": 2.399,
+        "maxMs": 36.891,
+        "misses": [
+          {
+            "query": "A mighty fortress is our God, a bulwark never failing; Our helper He, amid the flood of mortal ills prevailing: For still our ancient foe doth seek to work us woe; His craft and pow'r are great, and, armed with cruel hate, On earth is not his equal. Did we in our own strength confide, our striving would be losing; Were not the right Man on our side, the Man of God's own choosing: Dost ask who that may be? Christ Jesus, it is He; Lord Sabaoth, His name, from age to age the same, And He must win the battle.",
+            "truth": "/hymns/openhymnal:a-mighty-fortress-is-our-god.txt",
+            "got": []
+          }
+        ]
       }
     },
     "typo": {
@@ -276,9 +288,9 @@
         "top1": 8.620689655172415,
         "recall": 8.620689655172415,
         "emptyPct": 81.03448275862068,
-        "medianMs": 3.833,
-        "p95Ms": 6.475,
-        "maxMs": 7.705,
+        "medianMs": 3.568,
+        "p95Ms": 5.549,
+        "maxMs": 7.048,
         "misses": [
           {
             "query": "Lord holds convrse high and",
@@ -326,13 +338,18 @@
       },
       "indexed": {
         "queries": 58,
-        "top1": 87.93103448275862,
-        "recall": 98.27586206896552,
-        "emptyPct": 1.7241379310344827,
-        "medianMs": 0.779,
-        "p95Ms": 2.821,
-        "maxMs": 6.228,
+        "top1": 86.20689655172414,
+        "recall": 96.55172413793103,
+        "emptyPct": 3.4482758620689653,
+        "medianMs": 0.612,
+        "p95Ms": 3.128,
+        "maxMs": 8.264,
         "misses": [
+          {
+            "query": "and, ared with cruel hate,",
+            "truth": "/hymns/openhymnal:a-mighty-fortress-is-our-god.txt",
+            "got": []
+          },
           {
             "query": "let my head, or heat,",
             "truth": "/hymns/openhymnal:o-that-the-lord-would-guide-my-ways.txt",
@@ -347,9 +364,9 @@
         "top1": 93.33333333333333,
         "recall": 100,
         "emptyPct": 0,
-        "medianMs": 2.488,
-        "p95Ms": 4.394,
-        "maxMs": 5.208,
+        "medianMs": 2.413,
+        "p95Ms": 3.595,
+        "maxMs": 5.118,
         "misses": []
       },
       "indexed": {
@@ -357,23 +374,23 @@
         "top1": 96.66666666666667,
         "recall": 100,
         "emptyPct": 0,
-        "medianMs": 0.057,
-        "p95Ms": 0.172,
-        "maxMs": 0.373,
+        "medianMs": 0.104,
+        "p95Ms": 0.333,
+        "maxMs": 1.171,
         "misses": []
       }
     }
   },
   "speech": {
     "corpus": "3000 verses",
-    "indexBuildMs": 465.4,
+    "indexBuildMs": 126.8,
     "queries": 60,
     "top1": 100,
     "recall": 100,
     "emptyPct": 0,
-    "medianMs": 5.488,
-    "p95Ms": 21.727,
-    "maxMs": 78.182,
+    "medianMs": 3.549,
+    "p95Ms": 9.649,
+    "maxMs": 22.662,
     "misses": []
   },
   "speechStress": {
@@ -383,41 +400,41 @@
       {
         "reference": "Jeremiah 33:11",
         "query": "of the land, as at the first, saith the LORD.",
-        "ms": 166.5,
+        "ms": 66.9,
         "got": "Jeremiah 33:11"
       },
       {
         "reference": "Ezekiel 48:21",
         "query": "sanctuary of the house shall be in the midst thereof.",
-        "ms": 191,
+        "ms": 95.5,
         "got": "Ezekiel 48:21"
       },
       {
         "reference": "Joshua 7:24",
         "query": "had: and they brought them unto the valley of Achor.",
-        "ms": 254.6,
+        "ms": 107.9,
         "got": "Joshua 7:24"
       }
     ],
     "probes": [
       {
         "query": "from Caesar Augustus, that all the world should be taxed.",
-        "ms": 221.8,
+        "ms": 86.7,
         "got": "Luke 2:1"
       },
       {
         "query": "forth out of thine own bowels shall be thine heir.",
-        "ms": 276.9,
+        "ms": 106.7,
         "got": "Genesis 15:4"
       },
       {
         "query": "is in them, because of the blindness of their heart:",
-        "ms": 403.1,
+        "ms": 169.7,
         "got": "Ephesians 4:18"
       },
       {
         "query": "cheek bone; thou hast broken the teeth of the ungodly.",
-        "ms": 274,
+        "ms": 27.8,
         "got": "Psalm 3:7"
       }
     ]
@@ -427,9 +444,9 @@
     "queries": 40,
     "top1": 85,
     "matchRate": 92.5,
-    "medianMs": 4.103,
-    "p95Ms": 27.987,
-    "maxMs": 44.631
+    "medianMs": 2.755,
+    "p95Ms": 7.769,
+    "maxMs": 9.675
   },
   "online": {
     "corpus": "306 titles",
@@ -438,9 +455,9 @@
       "top1": 100,
       "recall": 100,
       "emptyPct": 0,
-      "medianMs": 60.006,
-      "p95Ms": 125.728,
-      "maxMs": 125.728,
+      "medianMs": 33.858,
+      "p95Ms": 51.387,
+      "maxMs": 51.387,
       "misses": []
     },
     "combined": {
@@ -448,9 +465,9 @@
       "top1": 100,
       "recall": 100,
       "emptyPct": 0,
-      "medianMs": 33.23,
-      "p95Ms": 45.664,
-      "maxMs": 45.664,
+      "medianMs": 32.107,
+      "p95Ms": 46.389,
+      "maxMs": 46.389,
       "misses": []
     },
     "typo": {
@@ -458,17 +475,17 @@
       "top1": 100,
       "recall": 100,
       "emptyPct": 0,
-      "medianMs": 38.987,
-      "p95Ms": 78.069,
-      "maxMs": 78.069,
+      "medianMs": 28.685,
+      "p95Ms": 35.108,
+      "maxMs": 35.108,
       "misses": []
     },
     "artist": {
       "queries": 10,
       "top3": 100,
-      "medianMs": 23.573,
-      "p95Ms": 50.602,
-      "maxMs": 50.602
+      "medianMs": 9.636,
+      "p95Ms": 16.674,
+      "maxMs": 16.674
     }
   },
   "inventory": [
@@ -550,5 +567,5 @@
       "measured": "Inventory only (not a user search surface)"
     }
   ],
-  "elapsedMs": 18507.4
+  "elapsedMs": 8813.3
 }

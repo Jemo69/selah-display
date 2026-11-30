@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   BIBLE_SPLIT_METHODS as M,
+  BIBLE_SPLIT_METHOD_OPTIONS,
   splitBibleTextIntoSlides,
   resolveBibleGeometry,
 } from '../src/utils/bibleSplitter.js';
@@ -32,17 +33,13 @@ if (!existsSync(SPLIT_FILE) || !existsSync(SEARCH_FILE)) {
 const split = JSON.parse(readFileSync(SPLIT_FILE, 'utf8'));
 const search = JSON.parse(readFileSync(SEARCH_FILE, 'utf8'));
 
-const METHOD_LABELS = {
-  'nearest-punctuation': 'Nearest punctuation',
-  'reader-pauses': 'Reader pauses (new)',
-  geometry: 'Geometry smart split',
-  legacy: 'Legacy (previous)',
-  'legacy-punctuation': 'Balanced + punctuation',
-  'geometry-punctuation': 'Geometry + punctuation',
-  'tag-safe': 'Tag-safe (red-letter)',
-};
+const METHOD_LABELS = Object.fromEntries(
+  BIBLE_SPLIT_METHOD_OPTIONS.map((option) => [
+    option.id,
+    option.id === M.READER_PAUSES ? `${option.label} (new)` : option.label,
+  ]),
+);
 const TRANSLATIONS = Object.keys(split.translations);
-const CONFIGS = ['char100', 'default-output', 'big-output'];
 
 const esc = (value) => String(value ?? '')
   .replace(/&/g, '&amp;')
@@ -180,8 +177,7 @@ const defNearest = aggregate('default-output', 'nearest-punctuation');
 const defLegacy = aggregate('default-output', 'legacy');
 const defLegacyPunctuation = aggregate('default-output', 'legacy-punctuation');
 const nivNearest = translationAggregate('NIV', 'big-output', 'nearest-punctuation');
-const nivReader = translationAggregate('NIV', 'big-output', 'reader-pauses');
-const nivGeometryPunctuation = translationAggregate('NIV', 'big-output', 'geometry-punctuation');
+const nivLegacyPunctuation = translationAggregate('NIV', 'default-output', 'legacy-punctuation');
 const legacyMax = Math.max(
   ...TRANSLATIONS.map((t) => split.translations[t].configs['char100'].methods.legacy.maxSlide),
 );
@@ -312,7 +308,7 @@ const html = `<!doctype html>
 
     <div class="findings">
       <div class="finding"><strong>Legacy is the centre-cut, and it reads like one.</strong><p>${fmt(defLegacy.fightingPct)}% of breaks are bare word gaps or dangling function words. Its three-segment cap produced a ${legacyMax}-character slide. It uses the fewest slides (${fmt(defLegacy.slidesPerSplit, 2)} per split verse) because it gives up on the sentence.</p></div>
-      <div class="finding"><strong>“Balanced + punctuation” re-breaks the text.</strong><p>The punctuation scan is clean; the balance step then moves words across the line. ${fmt(defLegacyPunctuation.fightingPct)}% of breaks fight, and NIV gets a space before a closing bracket in 46 sampled verses.</p></div>
+      <div class="finding"><strong>“Balanced + punctuation” re-breaks the text.</strong><p>The punctuation scan is clean; the balance step then moves words across the line. ${fmt(defLegacyPunctuation.fightingPct)}% of breaks fight, and NIV gets a space before a closing bracket in ${fmt(nivLegacyPunctuation?.spaceBeforeCloseVerses ?? 0, 0)} sampled verses.</p></div>
       <div class="finding"><strong>Nearest punctuation is good, then hits curly quotes.</strong><p>${fmt(defNearest.logicalPct)}% logical on the aggregate, but NIV drops to ${fmt(nivNearest?.logicalPct)}% logical and ${fmt(nivNearest?.fightingPct)}% fights. The visible symptom is a slide that begins with <span class="bad-text">”</span> because the break landed after the period and before the quote.</p></div>
       <div class="finding"><strong>Geometry fits the screen, not the phrase.</strong><p>At the default 48px / 2-line band, only ${fmt(defGeometry.cleanAvailablePct)}% of verses have a punctuation-only segmentation; geometry still picks a dangling function gap in ${fmt(defGeometry.fightingPct)}% of breaks, e.g. “the” → “earth.” Its line-overflow rate is ${fmt(defGeometry.lineOverflowPct)}%.</p></div>
       <div class="finding"><strong>Geometry + punctuation does not enforce geometry.</strong><p>At 48px it overflows the 2-line band on ${fmt(aggregate('default-output', 'geometry-punctuation').lineOverflowPct)}% of slides. The packer never splits an oversized unit; it only decides when to flush. Punctuation-clean, but not screen-clean.</p></div>
@@ -388,10 +384,10 @@ const html = `<!doctype html>
 
     <div class="findings">
       <div class="finding"><strong>The legacy Bible ranker is not viable for common-word quotes.</strong><p>${fmt(bible.quotes.old.top1)}% top-1, ${fmt(bible.quotes.old.emptyPct)}% empty on ${bible.verses.toLocaleString()} verses. It intersects every query term, then scores only the first 2×limit postings in canon order; late books fall off. <span class="mono">parseCombinedQuery</span> also treats short words like “so” as Song of Solomon. The shipping experimental path: ${fmt(bible.quotes.experimental.top1)}% top-1, ${fmt(bible.quotes.experimental.recall)}% recall@5, ${fmt(bible.quotes.experimental.emptyPct)}% empty.</p></div>
-      <div class="finding"><strong>Navigator’s index is what makes typo search work.</strong><p>Typo top-1 goes from ${fmt(nav.typo.old.top1)}% (brute force) to ${fmt(nav.typo.indexed.top1)}% (indexed), with ${fmt(nav.typo.indexed.recall)}% recall@5. Line and stanza top-1 are both 100%. Median latency is ${fmt(nav.line.indexed.medianMs, 2)}ms indexed vs ${fmt(nav.line.old.medianMs, 2)}ms brute.</p></div>
-      <div class="finding"><strong>Speech verse search is accurate but expensive.</strong><p>100% top-1 on ${speech.corpus}, but ${fmt(speech.medianMs)}ms median, ${fmt(speech.p95Ms)}ms p95, ${fmt(speech.maxMs)}ms worst on the sample. Full-canon probes ranged ${fmt(Math.min(...(stress?.probes || [{ ms: 0 }]).map((p) => p.ms)))}–${fmt(Math.max(...(stress?.probes || [{ ms: 0 }]).map((p) => p.ms)))}ms. Candidate scoring, not lookup, is the cost.</p></div>
+      <div class="finding"><strong>Navigator’s index is what makes typo search work.</strong><p>Typo top-1 goes from ${fmt(nav.typo.old.top1)}% (brute force) to ${fmt(nav.typo.indexed.top1)}% (indexed), with ${fmt(nav.typo.indexed.recall)}% recall@5. Line top-1 is ${fmt(nav.line.indexed.top1)}% and stanza is ${fmt(nav.stanza.indexed.top1)}%. Median latency is ${fmt(nav.line.indexed.medianMs, 2)}ms indexed vs ${fmt(nav.line.old.medianMs, 2)}ms brute.</p></div>
+      <div class="finding"><strong>Speech verse search is accurate; full-canon latency is the watch item.</strong><p>${fmt(speech.top1)}% top-1 on ${speech.corpus}, but ${fmt(speech.medianMs)}ms median, ${fmt(speech.p95Ms)}ms p95, ${fmt(speech.maxMs)}ms worst on the sample. Full-canon probes ranged ${fmt(Math.min(...(stress?.probes || [{ ms: 0 }]).map((p) => p.ms)))}–${fmt(Math.max(...(stress?.probes || [{ ms: 0 }]).map((p) => p.ms)))}ms. Candidate scoring, not lookup, is the cost; the full-canon probes show the tail.</p></div>
       <div class="finding"><strong>Next lyric is fast and mostly right.</strong><p>${fmt(nextLyric.top1)}% top-1 and ${fmt(nextLyric.matchRate)}% match rate over ${nextLyric.queries} hymn tails; median ${fmt(nextLyric.medianMs, 2)}ms. Fuse is rebuilt per call, which is fine for a 20-line song and wasteful for a long set.</p></div>
-      <div class="finding"><strong>Online metadata ranking is correct but CPU-heavy.</strong><p>100% top-1 on exact, “title by artist”, and typo queries; ${fmt(online.exact.medianMs, 2)}ms median / ${fmt(online.exact.p95Ms, 2)}ms p95. Known-artist inference runs on every <span class="mono">mergeResults</span> call. Cache <span class="mono">analyzeQuery</span> per input.</p></div>
+      <div class="finding"><strong>Online metadata ranking is correct but the slowest local ranker.</strong><p>${fmt(online.exact.top1)}% top-1 on exact, “title by artist”, and typo queries; ${fmt(online.exact.medianMs, 2)}ms median / ${fmt(online.exact.p95Ms, 2)}ms p95. Known-artist inference runs on every <span class="mono">mergeResults</span> call. Cache <span class="mono">analyzeQuery</span> per input.</p></div>
       <div class="finding"><strong>The rest are not ranked engines.</strong><p>In-song quick find and canvas find are case-insensitive substring scans. Online Bible search is a network provider. MCP “search” is config-key lookup. None should be compared to the Bible/navigator/speech rankers.</p></div>
     </div>
 
@@ -407,7 +403,7 @@ const html = `<!doctype html>
         ['Typo', 'Experimental', `<span class="good-text">${fmt(bible.typos.experimental.top1)}%</span>`, `${fmt(bible.typos.experimental.recall)}%`, `${fmt(bible.typos.experimental.emptyPct)}%`, `${fmt(bible.typos.experimental.medianMs, 2)}ms`, `${fmt(bible.typos.experimental.p95Ms, 2)}ms`, `${fmt(bible.typos.experimental.maxMs, 1)}ms`],
       ],
     )}
-    <p class="note">Index build: ${bible.indexBuildMs}ms. ${bible.verses.toLocaleString()} of ${bible.totalVerses.toLocaleString()} verses sampled; experimental builds the lazy word-pair index on the first quote query. Reference accuracy is 100% on both.</p>
+    <p class="note">Index build: ${bible.indexBuildMs}ms. ${bible.verses.toLocaleString()} of ${bible.totalVerses.toLocaleString()} verses sampled; experimental builds the lazy word-pair index on the first quote query. Reference accuracy is ${fmt(bible.references.old.top1)}% legacy / ${fmt(bible.references.experimental.top1)}% experimental.</p>
 
     <h3 style="margin-top:28px">File navigator / lyrics</h3>
     ${table(

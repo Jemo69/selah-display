@@ -151,6 +151,21 @@ describe('splitBibleTextIntoSlides dispatcher', () => {
     }
   });
 
+  it('maps the historical hybrid-legacy-punctuation alias to legacy-punctuation', () => {
+    const text = 'word '.repeat(200).trim();
+    const alias = splitBibleTextIntoSlides(text, {
+      splitLongVerses: true,
+      method: 'hybrid-legacy-punctuation',
+      maxChars: 100,
+    });
+    const canonical = splitBibleTextIntoSlides(text, {
+      splitLongVerses: true,
+      method: BIBLE_SPLIT_METHODS.LEGACY_PUNCTUATION,
+      maxChars: 100,
+    });
+    expect(alias).toEqual(canonical);
+  });
+
   it('uses geometry method when selected', () => {
     const text = 'word '.repeat(200).trim();
     const slides = splitBibleTextIntoSlides(text, {
