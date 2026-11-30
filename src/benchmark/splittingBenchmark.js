@@ -27,8 +27,6 @@ import {
   estimateLines,
 } from '../utils/bibleSplitter.js';
 
-export { M as BIBLE_SPLIT_METHODS };
-
 // ---------------------------------------------------------------------------
 // Reader model
 // ---------------------------------------------------------------------------
@@ -287,10 +285,6 @@ export const METHOD_LABELS = Object.fromEntries(
 
 export const BENCHMARK_METHODS = BIBLE_SPLIT_METHOD_OPTIONS.map((option) => option.id);
 
-function isFitAware(method) {
-  return method === M.GEOMETRY || method === M.GEOMETRY_PUNCTUATION || method === M.READER_PAUSES;
-}
-
 export const BENCHMARK_CONFIGS = [
   {
     id: 'char100',
@@ -300,18 +294,12 @@ export const BENCHMARK_CONFIGS = [
     tolerance: 0,
     geometry: null,
     lineBudget: geom48,
+    // Every method here honours the character budget, so the ideal target is
+    // the character-budget one; no fit-aware branches are reachable.
     methods: [M.NEAREST_PUNCTUATION, M.LEGACY, M.LEGACY_PUNCTUATION, M.TAG_SAFE],
-    idealCacheKey: (method) => (isFitAware(method) ? 'line48' : 'char100'),
-    idealFor: (method, text) => {
-      if (isFitAware(method)) return idealLineSplit(text, geom48.charsPerLine, geom48.linesCount);
-      return idealCharSplit(text, 100);
-    },
-    cleanFor: (method, text) => {
-      if (isFitAware(method)) {
-        return idealCleanSplit(text, (s) => estimateLines(s, geom48.charsPerLine) <= geom48.linesCount);
-      }
-      return idealCleanSplit(text, (s) => s.length <= 100);
-    },
+    idealCacheKey: () => 'char100',
+    idealFor: (_method, text) => idealCharSplit(text, 100),
+    cleanFor: (_method, text) => idealCleanSplit(text, (s) => s.length <= 100),
   },
   {
     id: 'default-output',

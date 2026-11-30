@@ -144,6 +144,17 @@ describe('versesFromBible', () => {
     expect(versesFromBible(null)).toEqual([]);
   });
 
+  it('keeps verses in any script so non-Latin imports are measurable', () => {
+    const rows = versesFromBible({
+      books: [{
+        name: 'Genesis',
+        chapters: [{ number: 1, verses: [{ number: 1, text: '\u05d1\u05b0\u05bc\u05e8\u05b5\u05d0\u05e9\u05c1\u05d9\u05ea \u05d1\u05b8\u05bc\u05e8\u05b8\u05d0' }] }],
+      }],
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0].reference).toBe('Genesis 1:1');
+  });
+
   it('strips inline markup and decodes entities, matching the CLI corpus', () => {
     const rows = versesFromBible({
       books: [{

@@ -31,8 +31,10 @@ export function versesFromBible(bible) {
           .replace(/&gt;/gi, '>')
           .replace(/\s+/g, ' ')
           .trim();
-        // Skip markup-only or empty rows; they measure nothing.
-        if (!text || !/[A-Za-z]/.test(text)) continue;
+        // Keep any script: a non-Latin translation can still be measured
+        // (the reader model is English-tuned, which the UI states). Only
+        // drop rows with no letters at all.
+        if (!text || !/[^\s\d\p{P}\p{S}]/u.test(text)) continue;
         rows.push({
           text,
           reference: `${book.name || book.number} ${chapter.number}:${verse.number}`,
