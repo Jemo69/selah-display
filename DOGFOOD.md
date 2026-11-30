@@ -225,7 +225,7 @@ Date: 2026-11-16 — branch `feat/online-bible-search-import` (PR to be opened; 
 
 # DOGFOOD — Splitting benchmark + PauseFit
 
-Date: 2026-11-29 — branch `t3/benchmark-split-reading-pauses`, commit `c9a343f`, PR TBD.
+Date: 2026-11-29 — branch `t3/benchmark-split-reading-pauses`, commits `c9a343f` + `019a5e3`, PR #92.
 
 ## Scores per surface (minimum, never average)
 
@@ -256,10 +256,11 @@ Date: 2026-11-29 — branch `t3/benchmark-split-reading-pauses`, commit `c9a343f
 ## Gaps
 
 1. Live Electron capture of Preferences → Bible → PauseFit is missing; this blocks the strict 10/10 gate.
-2. Swarm-review quorum is incomplete: three seats failed for model access/credits and one model was unavailable. No unrequested provider fallback was used.
+2. Swarm-review quorum is incomplete: generalist (ernie line) approved 10/10 with no blockers/shoulds; three seats failed for model access/credits and one model was unavailable. No unrequested provider fallback was used.
 3. PauseFit treats wrapped-line overflow as a soft cost, not a hard geometry guarantee; the report states this explicitly.
 
 ## Commits / PR
 
 - `c9a343f` feat(bible): add benchmark-driven PauseFit splitting.
-- PR TBD — stage open only; do not merge until the live Preferences capture and review quorum are complete.
+- `019a5e3` docs: record PauseFit staging evidence.
+- PR #92 https://github.com/Jemo69/selah-display/pull/92 — draft, OPEN, not merge-ready; do not merge until the live Preferences capture and review quorum are complete.
