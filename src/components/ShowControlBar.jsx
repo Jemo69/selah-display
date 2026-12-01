@@ -65,25 +65,20 @@ const ShowControlBar = ({
             aria-pressed={isActive}
             title={`${hint} (${hotkey})`}
             className={[
-              'flex items-center justify-center gap-1.5 rounded-xl border font-bold transition-colors',
-              compact ? 'px-2 py-2 text-[11px]' : 'px-3 py-2.5 text-xs',
-              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
-              darkMode ? 'focus-visible:ring-sky-300 focus-visible:ring-offset-gray-950' : 'focus-visible:ring-sky-600 focus-visible:ring-offset-white',
+              'flex items-center justify-center gap-1.5 rounded-lg border font-semibold transition-colors',
+              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
+              compact ? 'px-2 py-1.5 text-[11px]' : 'px-3 py-2 text-xs',
               disabled ? 'cursor-not-allowed opacity-50' : 'cursor-pointer',
               isActive
-                ? darkMode
-                  ? 'border-sky-300 bg-sky-500/25 text-sky-100 shadow-[inset_0_0_0_1px_rgba(125,211,252,0.6)]'
-                  : 'border-sky-600 bg-sky-100 text-sky-900 shadow-[inset_0_0_0_1px_rgba(2,132,199,0.5)]'
-                : darkMode
-                  ? 'border-gray-700 bg-gray-900 text-gray-200 hover:bg-gray-800'
-                  : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50',
+                ? 'border-primary bg-primary/15 text-primary shadow-[inset_0_0_0_1px_hsl(var(--primary)/0.35)]'
+                : 'border-border bg-card text-foreground hover:bg-secondary',
             ].join(' ')}
           >
             <Icon className={compact ? 'h-3.5 w-3.5 shrink-0' : 'h-4 w-4 shrink-0'} aria-hidden="true" />
             <span className="truncate">{label}</span>
             {isActive && (
               <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${darkMode ? 'bg-sky-300' : 'bg-sky-600'}`}
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
                 aria-hidden="true"
               />
             )}

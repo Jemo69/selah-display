@@ -559,41 +559,41 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
   }, [isResizing, resize, stopResizing]);
 
   return (
-    <div className={`flex h-full min-h-0 flex-col ${darkMode ? 'bg-gray-800 text-gray-100' : 'bg-white text-gray-900'}`}>
+    <div className="flex h-full min-h-0 flex-col bg-transparent text-foreground">
       {/* Main area */}
       <div className="flex-1 min-h-0 p-3 relative" ref={containerRef}>
         <div 
           className={`grid h-full min-h-0 gap-3 ${isResizing ? '' : 'transition-[grid-template-columns] duration-300'} ${
             ui.libraryCollapsed || ui.sidePanelCollapsed 
               ? 'grid-cols-1' 
-              : 'xl:grid-cols-[1fr_auto]'
+              : 'xl:grid-cols-[minmax(180px,1fr)_auto]'
           }`}
           style={{ 
             gridTemplateColumns: (!ui.libraryCollapsed && !ui.sidePanelCollapsed) 
-              ? `1fr ${ui.sidePanelWidth}px` 
+              ? `minmax(180px, 1fr) minmax(260px, min(${sidePanelWidth}px, 58%))` 
               : undefined 
           }}
         >
           {/* Main Bible module (Library & History) */}
           {!ui.libraryCollapsed && (
-          <div className={`flex min-h-0 flex-col gap-3 transition-all duration-300 animate-in fade-in slide-in-from-left-4`}>
-            <section className={`flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border shadow-sm ${darkMode ? 'border-gray-700 bg-gray-900/60' : 'border-gray-200 bg-gray-50'}`}>
-              <div className={`flex-shrink-0 border-b px-4 py-3 ${darkMode ? 'border-gray-700' : 'border-gray-200'}`}>
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <BookOpen className={`h-4 w-4 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`} />
-                    <div>
-                      <div className="text-xs font-bold uppercase tracking-wider">Bible Library</div>
-                      <div className={`text-[11px] ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-                        Choose a book and chapter
+          <div className="flex min-h-0 min-w-0 flex-col gap-3 transition-all duration-300 animate-in fade-in slide-in-from-left-4">
+            <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border bg-card/70">
+              <div className="flex-shrink-0 border-b border-border px-3.5 py-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <BookOpen className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold uppercase tracking-wider text-foreground">Bible Library</div>
+                      <div className="text-[11px] text-muted-foreground truncate">
+                        Books &amp; chapters
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1 shrink-0">
                     <BibleImportButton darkMode={darkMode} compact />
                     <button
                       onClick={() => setUIState({ libraryCollapsed: true })}
-                      className={`p-1 rounded-md transition-colors ${darkMode ? 'hover:bg-gray-800 text-gray-500' : 'hover:bg-gray-100 text-gray-400'}`}
+                      className="p-1 rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                       title="Collapse Library"
                     >
                       <PanelLeftClose className="w-4 h-4" />
@@ -608,11 +608,8 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                     <div key={book.number} className="border-b last:border-b-0 border-transparent">
                       <button
                         onClick={() => handleBookToggle(book.number)}
-                        className={`flex w-full items-center gap-2 px-4 py-3 text-left text-sm transition-colors ${darkMode
-                          ? 'hover:bg-gray-800 text-gray-200'
-                          : 'hover:bg-white text-gray-800'
-                          } ${activeReference?.book === book.number
-                            ? darkMode ? 'bg-blue-900/30' : 'bg-blue-50'
+                        className={`flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-sm transition-colors hover:bg-secondary/70 text-foreground ${activeReference?.book === book.number
+                            ? 'bg-primary/15 text-primary font-medium'
                             : ''}`}
                       >
                         {expandedBooks[book.number]
@@ -623,7 +620,7 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                       </button>
 
                       {expandedBooks[book.number] && (
-                        <div className={`grid grid-cols-8 gap-1 px-4 pb-3 ${darkMode ? 'bg-gray-900/20' : 'bg-white/40'}`}>
+                        <div className="grid grid-cols-6 sm:grid-cols-8 gap-1 px-3.5 pb-3 bg-background/30">
                           {book.chapters.map((chapter) => (
                             <button
                               key={chapter.number}
@@ -638,11 +635,9 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                                 });
                                 setSelectedVerses([[1]]);
                               }}
-                              className={`rounded-lg px-2 py-1 text-xs transition-colors ${activeReference?.book === book.number && activeReference?.chapters?.[0] === String(chapter.number)
-                                ? darkMode ? 'bg-blue-600 text-white' : 'bg-blue-600 text-white'
-                                : darkMode
-                                  ? 'bg-gray-800 text-gray-300 hover:bg-gray-700'
-                                  : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                              className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${activeReference?.book === book.number && activeReference?.chapters?.[0] === String(chapter.number)
+                                ? 'bg-primary text-primary-foreground'
+                                : 'bg-secondary text-secondary-foreground hover:bg-secondary/80'
                                 }`}
                             >
                               {chapter.number}
@@ -653,10 +648,10 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                     </div>
                   ))
                 ) : (
-                  <div className={`flex h-full min-h-[240px] items-center justify-center p-6 text-center ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                  <div className="flex h-full min-h-[220px] items-center justify-center p-6 text-center text-muted-foreground">
                     <div>
                       <BookOpen className="mx-auto mb-3 h-8 w-8 opacity-60" />
-                      <p className="text-sm font-medium">Import a Bible to get started</p>
+                      <p className="text-sm font-medium text-foreground">Import a Bible to get started</p>
                       <BibleImportButton darkMode={darkMode} className="mt-3" />
                     </div>
                   </div>
@@ -666,11 +661,10 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
 
             {/* Bible History Section */}
             {bibleHistory.length > 0 && (
-              <section className={`flex-shrink-0 overflow-hidden rounded-2xl border shadow-sm ${darkMode ? 'border-gray-700 bg-gray-900/60' : 'border-gray-200 bg-white'}`}>
+              <section className="flex-shrink-0 overflow-hidden rounded-xl border border-border bg-card/70">
                 <button
                   onClick={() => setUIState({ historyCollapsed: !ui.historyCollapsed })}
-                  className={`w-full flex items-center justify-between px-4 py-3 text-xs font-bold uppercase tracking-wider transition-colors ${darkMode ? 'text-gray-400 hover:text-gray-200 bg-gray-800/50' : 'text-gray-500 hover:text-gray-700 bg-gray-50'
-                    }`}
+                  className="w-full flex items-center justify-between px-3.5 py-2.5 text-xs font-bold uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground bg-secondary/40"
                 >
                   <div className="flex items-center gap-2">
                     <History className="h-4 w-4" />
@@ -763,40 +757,40 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
 
           {/* Verse side panel */}
           {!ui.sidePanelCollapsed && (
-          <aside className={`flex min-h-0 flex-col overflow-hidden rounded-2xl border shadow-xl relative transition-all duration-300 animate-in fade-in slide-in-from-right-4 ${darkMode ? 'border-gray-700 bg-gray-950/60' : 'border-gray-200 bg-white'}`}>
+          <aside className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card/70 relative transition-all duration-300 animate-in fade-in slide-in-from-right-4">
             {/* Resize Handle */}
             {!ui.libraryCollapsed && (
               <div
                   onMouseDown={startResizing}
-                  className={`absolute -left-1 top-0 bottom-0 w-2 cursor-col-resize z-30 group flex items-center justify-center hover:bg-blue-500/20 transition-colors`}
+                  className="absolute -left-1 top-0 bottom-0 w-2 cursor-col-resize z-30 group flex items-center justify-center hover:bg-primary/20 transition-colors"
               >
-                  <div className={`w-1 h-full bg-transparent group-hover:bg-blue-500/30 transition-colors`}></div>
-                  <GripVertical className="absolute w-4 h-4 text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity" />
+                  <div className="w-1 h-full bg-transparent group-hover:bg-primary/30 transition-colors"></div>
+                  <GripVertical className="absolute w-4 h-4 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
               </div>
             )}
             
             {/* Search bar & Toggle */}
-            <div className={`flex-shrink-0 border-b p-3 ${darkMode ? 'border-gray-700' : 'border-gray-200'}`} data-testid="bible-search-section">
+            <div className="flex-shrink-0 border-b border-border p-3" data-testid="bible-search-section">
               <div className="flex items-center gap-2 mb-2">
                 <button
                     onClick={() => setUIState({ sidePanelCollapsed: true })}
-                    className={`p-1 rounded-md transition-colors ${darkMode ? 'hover:bg-gray-800 text-gray-500' : 'hover:bg-gray-100 text-gray-400'}`}
+                    className="p-1 rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                     title="Collapse Side Panel"
                 >
                     <PanelRightClose className="w-4 h-4" />
                 </button>
-                <div className="text-[10px] font-bold uppercase tracking-wider opacity-60">Verse Search & Selection</div>
+                <div className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground truncate">Verse Search & Selection</div>
                 <button
                   type="button"
                   onClick={handleToggleScreenOutput}
-                  className={`ml-auto flex shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                  className={`ml-auto flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-1 text-[10px] font-bold uppercase tracking-wider transition-colors ${
                     isOutputOn
                       ? darkMode
-                        ? 'border-green-500/40 bg-green-500/20 text-green-300 hover:bg-green-500/30'
-                        : 'border-green-300 bg-green-50 text-green-700 hover:bg-green-100'
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                        : 'border-emerald-300 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                       : darkMode
-                        ? 'border-red-500/40 bg-red-500/20 text-red-300 hover:bg-red-500/30'
-                        : 'border-red-300 bg-red-50 text-red-700 hover:bg-red-100'
+                        ? 'border-rose-500/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25'
+                        : 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
                   }`}
                   title={isOutputOn ? 'Screen output is LIVE. Click to blackout.' : 'Screen output is OFF (blackout). Click to turn on.'}
                 >
@@ -804,9 +798,9 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                   {isOutputOn ? 'Live' : 'Off'}
                 </button>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <div className="relative min-w-0 flex-1">
-                  <Search className={`absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`} />
+                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <input
                     type="text"
                     value={query}
@@ -834,22 +828,16 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                     title="Enter: display • Shift+Enter: preview all translations • Alt+Enter: stage without changing output • Alt+Shift+Enter: edit verse"
                     placeholder="Search verses..."
                     data-bible-search-input
-                    className={`w-full rounded-lg border py-2 pl-9 pr-3 text-sm ${darkMode
-                      ? 'bg-gray-700 border-gray-600 text-white placeholder-gray-400'
-                      : 'bg-white border-gray-300 text-gray-900 placeholder-gray-400'
-                      }`}
+                    className="w-full rounded-lg border border-input bg-background/70 py-1.5 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground"
                   />
                   {searching && (
-                    <Loader2 className={`absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin ${darkMode ? 'text-gray-400' : 'text-gray-500'}`} />
+                    <Loader2 className="absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-muted-foreground" />
                   )}
                 </div>
                 <select
                   value={activeBibleId || ''}
                   onChange={(e) => handleBibleChange(e.target.value)}
-                  className={`w-32 shrink-0 rounded-lg border px-2 py-2 text-xs ${darkMode
-                    ? 'bg-gray-700 border-gray-600 text-white'
-                    : 'bg-white border-gray-300 text-gray-900'
-                    }`}
+                  className="w-28 shrink-0 rounded-lg border border-input bg-background/70 px-2 py-1.5 text-xs text-foreground"
                   title="Translation"
                 >
                   <option value="">Select Bible</option>
@@ -865,9 +853,9 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                   id="search-all-bibles"
                   checked={searchAll}
                   onChange={(e) => setSearchAll(e.target.checked)}
-                  className="h-3 w-3 accent-blue-600"
+                  className="h-3.5 w-3.5 accent-primary"
                 />
-                <label htmlFor="search-all-bibles" className={`text-[10px] font-medium uppercase tracking-wider ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                <label htmlFor="search-all-bibles" className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
                   Search all bibles
                 </label>
               </div>
@@ -880,13 +868,10 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                     onChange={(e) => { setAllVersionsPreview(null); setScopeText(e.target.value); }}
                     placeholder="Limit to passage — Acts 6 or Acts 6:1-10"
                     aria-label="Limit search to passage"
-                    className={`w-full rounded-lg border px-2 py-1.5 text-xs ${darkMode
-                      ? 'bg-gray-700 border-gray-600 text-white placeholder-gray-400'
-                      : 'bg-white border-gray-300 text-gray-900 placeholder-gray-400'
-                      }`}
+                    className="w-full rounded-lg border border-input bg-background/70 px-2 py-1.5 text-xs text-foreground placeholder:text-muted-foreground"
                   />
                   {scopeText.trim() && (
-                    <p className={`mt-1 text-[10px] ${scope ? 'text-blue-400' : (darkMode ? 'text-gray-500' : 'text-gray-400')}`}>
+                    <p className={`mt-1 text-[10px] ${scope ? 'text-primary' : 'text-muted-foreground'}`}>
                       {scope
                         ? `Searching only ${scopeLabel}`
                         : 'Not a passage yet — searching the whole Bible'}
@@ -897,39 +882,35 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
 
               {/* Search Results — allow growing past half the panel when needed */}
               {searchResults.length > 0 ? (
-                <div className={`mt-2 max-h-[min(52vh,420px)] overflow-y-auto rounded-lg border ${darkMode ? 'border-gray-600 bg-gray-700' : 'border-gray-200 bg-white'
-                  }`}>
+                <div className="mt-2 max-h-[min(52vh,420px)] overflow-y-auto rounded-lg border border-border bg-background/70">
                   {searchResults.map((result, idx) => (
                     <button
                       key={`${result.reference}-${idx}`}
                       onClick={(e) => handleSearchResultClick(result, e)}
                       title="Click: display • Alt+Click: stage without changing output"
-                      className={`w-full border-b p-2 text-left text-sm last:border-b-0 ${darkMode ? 'border-gray-600 hover:bg-gray-600' : 'border-gray-100 hover:bg-gray-50'
-                        }`}
+                      className="w-full border-b border-border p-2 text-left text-sm last:border-b-0 hover:bg-secondary/60 transition-colors"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="font-medium">{result.reference}</div>
+                        <div className="font-medium text-foreground">{result.reference}</div>
                         {result.bibleName && (
-                          <div className="rounded bg-blue-600/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-blue-400">
+                          <div className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-primary">
                             {result.bibleName}
                           </div>
                         )}
                       </div>
-                      <div className={`truncate text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                      <div className="truncate text-xs text-muted-foreground">
                         {result.text}
                       </div>
                     </button>
                   ))}
                 </div>
               ) : query.length >= 3 ? (
-                <div className={`mt-2 rounded-lg border px-3 py-2 text-xs ${darkMode ? 'border-gray-700 bg-gray-800 text-gray-400' : 'border-gray-200 bg-gray-50 text-gray-500'
-                  }`}>
+                <div className="mt-2 rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
                   No matching verses found{scopeLabel ? ` in ${scopeLabel}` : ''}.
                 </div>
               ) : (
-                <div className={`mt-2 rounded-lg border px-3 py-2 text-xs ${darkMode ? 'border-gray-700 bg-gray-800 text-gray-400' : 'border-gray-200 bg-gray-50 text-gray-500'
-                  }`}>
-                  Search for a verse or passage to bring results up beside the Bible module.
+                <div className="mt-2 rounded-lg border border-border bg-secondary/40 px-3 py-2 text-xs text-muted-foreground">
+                  Search for a verse or passage to display results here.
                 </div>
               )}
               {searchResults.length > 0 && (
@@ -957,9 +938,9 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                 verse being worked. The shell renders with no selection too, so the
                 control stays reachable before a verse is picked. */}
             <div
-              className={`flex-shrink-0 border-b ${hasSelection
-                ? (darkMode ? 'border-gray-700 bg-blue-900/30' : 'border-gray-200 bg-blue-50')
-                : (darkMode ? 'border-gray-700 bg-gray-900/40' : 'border-gray-200 bg-white')
+              className={`flex-shrink-0 border-b border-border ${hasSelection
+                ? 'bg-primary/10'
+                : 'bg-secondary/20'
               }`}
               data-testid="bible-live-tray"
             >
@@ -979,12 +960,12 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                     <span className="min-w-0">
                       <span className="block truncate text-sm font-medium">{selectedReference}</span>
                       {hasMultipleSlides && (
-                        <span className={`mt-0.5 block text-[10px] font-semibold uppercase tracking-wider ${darkMode ? 'text-blue-200' : 'text-blue-700'}`}>
+                        <span className="mt-0.5 block text-[10px] font-semibold uppercase tracking-wider text-primary">
                           Slide {selectedSlideIndex + 1} of {selectedVerseSlides.length}
                         </span>
                       )}
                       {selectionCollapsed && (
-                        <span className={`block truncate text-[11px] ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                        <span className="block truncate text-[11px] text-muted-foreground">
                           {selectedPreviewText}
                         </span>
                       )}
@@ -995,17 +976,14 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                       type="button"
                       onClick={sendPreviousBibleSlideToDisplay}
                       disabled={!canGoBackBible}
-                      className={`rounded border p-1 transition-colors ${darkMode
-                        ? 'border-blue-400/40 bg-blue-500/20 text-blue-100 hover:bg-blue-500/30 disabled:border-gray-700 disabled:bg-gray-800 disabled:text-gray-500'
-                        : 'border-blue-200 bg-white text-blue-700 hover:bg-blue-50 disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400'
-                        } disabled:cursor-not-allowed`}
+                      className="rounded border border-primary/40 bg-primary/15 p-1 text-primary transition-colors hover:bg-primary/25 disabled:border-border disabled:bg-secondary disabled:text-muted-foreground disabled:cursor-not-allowed"
                       title={canGoBackBible ? 'Send previous Bible slide or verse' : 'No previous Bible slide or verse'}
                     >
                       <SkipBack className="h-4 w-4" />
                     </button>
                     <button
                       onClick={() => sendBibleSlideToDisplay(selectedSlideIndex)}
-                      className="rounded bg-blue-600 px-2 py-1 text-xs font-medium text-white transition-colors hover:bg-blue-700"
+                      className="rounded bg-primary px-2.5 py-1 text-xs font-semibold text-primary-foreground transition-colors hover:opacity-90"
                     >
                       Send to Display
                     </button>
@@ -1013,10 +991,7 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                       type="button"
                       onClick={sendNextBibleSlideToDisplay}
                       disabled={!canAdvanceBible}
-                      className={`rounded border p-1 transition-colors ${darkMode
-                        ? 'border-blue-400/40 bg-blue-500/20 text-blue-100 hover:bg-blue-500/30 disabled:border-gray-700 disabled:bg-gray-800 disabled:text-gray-500'
-                        : 'border-blue-200 bg-white text-blue-700 hover:bg-blue-50 disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400'
-                        } disabled:cursor-not-allowed`}
+                      className="rounded border border-primary/40 bg-primary/15 p-1 text-primary transition-colors hover:bg-primary/25 disabled:border-border disabled:bg-secondary disabled:text-muted-foreground disabled:cursor-not-allowed"
                       title={canAdvanceBible ? 'Send next Bible slide or verse' : 'No next Bible slide or verse'}
                     >
                       <SkipForward className="h-4 w-4" />
@@ -1109,13 +1084,13 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                         : `${verseGridColumns} ${verseGridColumns === 1 ? 'column' : 'columns'} · ${currentChapter.verses.length} verses`}
                     </span>
                   )}
-                  <span className={`hidden items-center rounded-lg border p-0.5 sm:inline-flex ${darkMode ? 'border-gray-700 bg-gray-900/60' : 'border-gray-200 bg-gray-50'}`}>
+                  <span className="hidden items-center rounded-lg border border-border bg-secondary/40 p-0.5 sm:inline-flex">
                     <button
                       type="button"
                       onClick={() => setUIState({ verseLayout: 'grid' })}
                       title="Grid view (columns)"
                       aria-pressed={!isRowMode}
-                      className={`rounded-md p-1 transition-colors ${!isRowMode ? 'bg-blue-600 text-white' : darkMode ? 'text-gray-500 hover:text-gray-200' : 'text-gray-400 hover:text-gray-700'}`}
+                      className={`rounded-md p-1 transition-colors ${!isRowMode ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
                     >
                       <LayoutGrid className="h-3.5 w-3.5" />
                     </button>
@@ -1124,7 +1099,7 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                       onClick={() => setUIState({ verseLayout: 'list' })}
                       title="Row view (list)"
                       aria-pressed={isRowMode}
-                      className={`rounded-md p-1 transition-colors ${isRowMode ? 'bg-blue-600 text-white' : darkMode ? 'text-gray-500 hover:text-gray-200' : 'text-gray-400 hover:text-gray-700'}`}
+                      className={`rounded-md p-1 transition-colors ${isRowMode ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'}`}
                     >
                       <Rows3 className="h-3.5 w-3.5" />
                     </button>
@@ -1160,8 +1135,8 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                          data-testid={isRowMode ? "verse-row" : "verse-card"}
                          style={{ contentVisibility: 'auto', containIntrinsicSize: 'auto 120px' }}
                           className={isRowMode
-                            ? `flex min-w-0 items-start gap-3 rounded-lg border p-2 ${darkMode ? 'border-gray-700/60 bg-gray-900/40' : 'border-gray-200/80 bg-gray-50/60'}`
-                            : `flex min-w-0 flex-col gap-1 rounded-lg border p-1.5 ${darkMode ? 'border-gray-700/60 bg-gray-900/40' : 'border-gray-200/80 bg-gray-50/60'}`}
+                            ? 'flex min-w-0 items-start gap-3 rounded-lg border border-border bg-background/40 p-2'
+                            : 'flex min-w-0 flex-col gap-1 rounded-lg border border-border bg-background/40 p-1.5'}
                        >
                         <div className={isRowMode
                           ? "flex w-16 shrink-0 items-center justify-center rounded-md px-1 py-1.5 text-[10px] font-bold uppercase tracking-wider opacity-70"
@@ -1178,17 +1153,13 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                               onClick={(e) => handleVerseSlideSelect(verse.number, slideIdx, e)}
                               title="Click: display • Alt+Click: stage without changing output"
                               className={`flex w-full gap-2 rounded-lg border p-2 text-left transition-colors ${isSlideSelected
-                                ? 'border-blue-500 bg-blue-600 text-white'
-                                : darkMode
-                                  ? 'border-gray-700 bg-gray-800 text-gray-200 hover:bg-gray-700'
-                                  : 'border-gray-200 bg-white text-gray-800 hover:bg-gray-100'
+                                ? 'border-primary bg-primary text-primary-foreground'
+                                : 'border-border bg-background/60 text-foreground hover:bg-secondary/70'
                                 }`}
                             >
                               <span className={`h-4 w-4 flex-shrink-0 self-start rounded-full text-center text-[9px] font-bold leading-4 ${isSlideSelected
-                                ? 'bg-white/20 text-white'
-                                : darkMode
-                                  ? 'bg-gray-600 text-gray-200'
-                                  : 'bg-gray-200 text-gray-700'
+                                ? 'bg-primary-foreground/20 text-primary-foreground'
+                                : 'bg-secondary text-muted-foreground'
                                 }`}>
                                 {letter}
                               </span>
@@ -1212,8 +1183,7 @@ export default function BibleControlPanel({ darkMode, onSelectVerse }) {
                   })}
                 </div>
               ) : (
-                <div className={`flex h-full min-h-[220px] items-center justify-center rounded-xl border border-dashed px-4 text-center text-sm ${darkMode ? 'border-gray-700 text-gray-400' : 'border-gray-200 text-gray-500'
-                  }`}>
+                <div className="flex h-full min-h-[220px] items-center justify-center rounded-xl border border-dashed border-border px-4 text-center text-sm text-muted-foreground">
                   {activeReference?.book
                     ? 'Select a chapter to browse verses.'
                     : 'Select a book to begin browsing verses.'}

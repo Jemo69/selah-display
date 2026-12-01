@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useEffect } from 'react';
 import { BrowserRouter, HashRouter, Routes, Route } from 'react-router-dom';
+import { MotionConfig } from 'framer-motion';
 import ShortcutsHelpBridge from './components/ShortcutsHelpBridge';
 import JoinCodePromptBridge from './components/JoinCodePromptBridge';
 import SupportDevelopmentBridge from './components/SupportDevelopmentBridge';
@@ -59,54 +60,56 @@ export default function App() {
   }, []);
 
   return (
-    <ModalProvider isDark={!!darkMode}>
-      <ToastProvider isDark={!!darkMode}>
-        <AppErrorBoundary>
-          <ElectronModalBridge />
-          <JoinCodePromptBridge />
-          <WelcomeSplashBridge />
-          <UpdaterBridge />
-          <QRCodeDialogBridge />
-          <ShortcutsHelpBridge />
-          <SupportDevelopmentBridge />
-          <FileNavigatorBridge darkMode={!!darkMode} />
-          <FHintOverlay />
-          <Router>
-            <Suspense fallback={<RouteFallback />}>
-              <Routes>
-                <Route path="/" element={
-                  <ConditionalDesktopShell>
+    <MotionConfig reducedMotion="user">
+      <ModalProvider isDark={!!darkMode}>
+        <ToastProvider isDark={!!darkMode}>
+          <AppErrorBoundary>
+            <ElectronModalBridge />
+            <JoinCodePromptBridge />
+            <WelcomeSplashBridge />
+            <UpdaterBridge />
+            <QRCodeDialogBridge />
+            <ShortcutsHelpBridge />
+            <SupportDevelopmentBridge />
+            <FileNavigatorBridge darkMode={!!darkMode} />
+            <FHintOverlay />
+            <Router>
+              <Suspense fallback={<RouteFallback />}>
+                <Routes>
+                  <Route path="/" element={
+                    <ConditionalDesktopShell>
+                      <ControlSocketProvider>
+                        <ControlPanel />
+                      </ControlSocketProvider>
+                    </ConditionalDesktopShell>
+                  } />
+                  <Route path="/output1" element={<Output1 />} />
+                  <Route path="/output2" element={<Output2 />} />
+                  <Route path="/stream" element={<StreamOutput />} />
+                  <Route path="/stage" element={<Stage />} />
+                  <Route path="/time" element={<Time />} />
+                  <Route path="/new-song" element={
+                    <ConditionalDesktopShell>
+                      <ControlSocketProvider>
+                        <NewSongCanvas />
+                      </ControlSocketProvider>
+                    </ConditionalDesktopShell>
+                  } />
+                  <Route path="/lite" element={
                     <ControlSocketProvider>
-                      <ControlPanel />
+                      <LiteController />
                     </ControlSocketProvider>
-                  </ConditionalDesktopShell>
-                } />
-                <Route path="/output1" element={<Output1 />} />
-                <Route path="/output2" element={<Output2 />} />
-                <Route path="/stream" element={<StreamOutput />} />
-                <Route path="/stage" element={<Stage />} />
-                <Route path="/time" element={<Time />} />
-                <Route path="/new-song" element={
-                  <ConditionalDesktopShell>
-                    <ControlSocketProvider>
-                      <NewSongCanvas />
-                    </ControlSocketProvider>
-                  </ConditionalDesktopShell>
-                } />
-                <Route path="/lite" element={
-                  <ControlSocketProvider>
-                    <LiteController />
-                  </ControlSocketProvider>
-                } />
-                <Route path="/obs-dock" element={<ObsDock />} />
-                <Route path="/preview" element={<Preview />} />
-                <Route path="/:outputName" element={<DynamicOutputRoute />} />
-              </Routes>
-            </Suspense>
-          </Router>
-        </AppErrorBoundary>
-      </ToastProvider>
-    </ModalProvider>
+                  } />
+                  <Route path="/obs-dock" element={<ObsDock />} />
+                  <Route path="/preview" element={<Preview />} />
+                  <Route path="/:outputName" element={<DynamicOutputRoute />} />
+                </Routes>
+              </Suspense>
+            </Router>
+          </AppErrorBoundary>
+        </ToastProvider>
+      </ModalProvider>
+    </MotionConfig>
   );
 }
 
