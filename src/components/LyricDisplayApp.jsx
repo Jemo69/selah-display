@@ -588,7 +588,7 @@ const LyricDisplayApp = () => {
         showToast
     });
 
-    const { useIconOnlyButtons } = useResponsiveWidth(headerContainerRef, hasLyrics);
+    const { useIconOnlyButtons } = useResponsiveWidth(headerContainerRef, hasLyrics, 480);
 
     React.useEffect(() => {
         if (!hasLyrics) return;
@@ -1261,49 +1261,55 @@ const LyricDisplayApp = () => {
                     {/* Left Sidebar - Control Panel */}
                     {(!isBibleMode || showBibleSidebar) && (
                     <div 
-                        className={`flex-shrink-0 flex flex-col h-full min-h-0 overflow-y-auto overflow-x-hidden sanctuary-sidebar transition-[width] duration-300 ease-in-out relative ${sidebarCollapsed ? 'w-0 overflow-hidden border-none shadow-none' : ''}`}
-                        style={{ width: sidebarCollapsed ? 0 : sidebarWidth, scrollbarGutter: 'stable' }}
+                        className={`flex-shrink-0 flex flex-col h-full min-h-0 sanctuary-sidebar transition-[width] duration-300 ease-in-out relative ${sidebarCollapsed ? 'w-0 overflow-hidden border-none shadow-none' : ''}`}
+                        style={{ width: sidebarCollapsed ? 0 : sidebarWidth }}
                     >
                         {/* Resize Handle */}
                         {!sidebarCollapsed && (
                             <div
                                 onMouseDown={startResizing}
-                                className={`absolute -right-1 top-0 bottom-0 w-2 cursor-col-resize z-30 group flex items-center justify-center hover:bg-blue-500/20 transition-colors`}
+                                className="absolute -right-1 top-0 bottom-0 w-2 cursor-col-resize z-30 group flex items-center justify-center hover:bg-primary/20 transition-colors"
                             >
-                                <div className={`w-1 h-full bg-transparent group-hover:bg-blue-500/30 transition-colors`}></div>
-                                <GripVertical className="absolute w-4 h-4 text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity" />
+                                <div className="w-1 h-full bg-transparent group-hover:bg-primary/30 transition-colors"></div>
+                                <GripVertical className="absolute w-4 h-4 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
                             </div>
                         )}
 
-                        {/* Fixed Header Section */}
-                        <div className="flex-shrink-0 p-5 pb-0 sanctuary-header-surface relative">
-                            {/* Collapse Toggle */}
+                        {/* Collapse Toggle — sits on the outer sidebar wrapper so it isn't clipped by scroll overflow */}
+                        {!sidebarCollapsed && (
                             <button
                                 onClick={() => setSidebarCollapsed(true)}
-                                className={`absolute -right-3 top-10 z-20 h-6 w-6 rounded-full border bg-background flex items-center justify-center shadow-sm hover:bg-accent transition-opacity ${sidebarCollapsed ? 'opacity-0 pointer-events-none' : 'opacity-100'}`}
+                                className="absolute -right-3 top-9 z-40 h-6 w-6 rounded-full border border-border bg-card text-foreground flex items-center justify-center shadow-sm hover:bg-secondary transition-opacity"
                                 title="Collapse Sidebar"
+                                aria-label="Collapse Sidebar"
                             >
                                 <PanelLeftClose className="w-3.5 h-3.5" />
                             </button>
+                        )}
 
-                            {/* Header — content toggle + compact live declarer */}
-                            <div className="mb-4 flex min-w-0 items-center gap-2">
+                        <div className="flex-1 min-h-0 flex flex-col overflow-y-auto overflow-x-hidden" style={{ scrollbarGutter: 'stable' }}>
+
+                        {/* Fixed Header Section */}
+                        <div className="flex-shrink-0 p-4 pb-3 sanctuary-header-surface relative">
+
+                            {/* Header — workspace library tabs + live template mode declarer */}
+                            <div className="mb-3 flex min-w-0 flex-wrap items-center gap-1.5">
                                 {/* Content Type Toggle */}
-                                <div data-onboard="library" className={`flex min-w-0 flex-1 rounded-lg overflow-hidden border p-1 ${darkMode ? 'border-gray-700 bg-gray-950/40' : 'border-gray-200 bg-gray-100'}`}>
+                                <div data-onboard="library" className="flex min-w-0 flex-1 rounded-lg border border-border bg-background/60 p-0.5 gap-0.5">
                                         <button
                                             onClick={() => handleLibrarySelect('lyrics')}
-                                            className={`min-w-0 flex-1 truncate px-2 py-1.5 text-xs font-medium transition-colors ${contentType === 'lyrics'
-                                                ? darkMode ? 'bg-blue-600 text-white' : 'bg-black text-white'
-                                                : darkMode ? 'bg-gray-700 text-gray-300 hover:bg-gray-600' : 'bg-white text-gray-700 hover:bg-gray-50'
+                                            className={`min-w-0 flex-1 truncate rounded-md px-2 py-1 text-xs font-semibold transition-colors ${contentType === 'lyrics'
+                                                ? 'bg-primary text-primary-foreground'
+                                                : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
                                                 }`}
                                         >
                                             Songs
                                         </button>
                                         <button
                                             onClick={() => handleLibrarySelect('bible')}
-                                            className={`min-w-0 flex-1 truncate px-2 py-1.5 text-xs font-medium transition-colors flex items-center justify-center gap-1 ${contentType === 'bible'
-                                                ? darkMode ? 'bg-blue-600 text-white' : 'bg-black text-white'
-                                                : darkMode ? 'bg-gray-700 text-gray-300 hover:bg-gray-600' : 'bg-white text-gray-700 hover:bg-gray-50'
+                                            className={`min-w-0 flex-1 truncate rounded-md px-2 py-1 text-xs font-semibold transition-colors flex items-center justify-center gap-1 ${contentType === 'bible'
+                                                ? 'bg-primary text-primary-foreground'
+                                                : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
                                                 }`}
                                         >
                                             <BookText className="h-3 w-3 shrink-0" />
@@ -1312,9 +1318,9 @@ const LyricDisplayApp = () => {
                                         {freeNotesEnabled && (
                                             <button
                                                 onClick={() => handleLibrarySelect('freenote')}
-                                                className={`min-w-0 flex-1 truncate px-2 py-1.5 text-xs font-medium transition-colors flex items-center justify-center gap-1 ${contentType === 'freenote'
-                                                    ? darkMode ? 'bg-amber-600 text-white' : 'bg-amber-500 text-black font-semibold'
-                                                    : darkMode ? 'bg-gray-700 text-gray-300 hover:bg-gray-600' : 'bg-white text-gray-700 hover:bg-gray-50'
+                                                className={`min-w-0 flex-1 truncate rounded-md px-2 py-1 text-xs font-semibold transition-colors flex items-center justify-center gap-1 ${contentType === 'freenote'
+                                                    ? 'bg-primary text-primary-foreground'
+                                                    : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
                                                     }`}
                                             >
                                                 <FileText className="h-3 w-3 shrink-0" />
@@ -1323,32 +1329,31 @@ const LyricDisplayApp = () => {
                                         )}
                                     </div>
 
-                                    {/* Live declarer — compact pill, amber ring + live dot: deliberately
-                                        distinct from the neutral content toggle above so live state is unmistakable. */}
+                                    {/* Live declarer — compact amber pill declaring active output template mode */}
                                     <Tooltip content={<span>Declare what is on display. Applies your Song{freeNotesEnabled ? ', Bible, or Free Notes' : ' or Bible'} templates now — the app won't decide for you.</span>} side="bottom">
-                                        <div data-onboard="live" role="group" aria-label="Currently showing" className={`flex shrink-0 items-center gap-0.5 rounded-full border p-0.5 ${darkMode ? 'border-amber-500/60 bg-gray-950/40' : 'border-amber-400 bg-amber-50'}`}>
+                                        <div data-onboard="live" role="group" aria-label="Currently showing" className={`flex shrink-0 items-center gap-0.5 rounded-lg border p-0.5 ${darkMode ? 'border-amber-500/50 bg-background/60' : 'border-amber-400 bg-amber-50'}`}>
                                             <button
                                                 onClick={() => handleDeclareContentMode('song')}
                                                 title="Showing a song — apply Song templates"
                                                 aria-pressed={liveContentMode === 'song'}
-                                                className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-bold transition-colors ${liveContentMode === 'song'
-                                                    ? darkMode ? 'bg-amber-500 text-black' : 'bg-amber-400 text-black'
-                                                    : darkMode ? 'text-gray-400 hover:text-gray-200' : 'text-gray-500 hover:text-gray-800'
+                                                className={`flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-bold transition-colors ${liveContentMode === 'song'
+                                                    ? darkMode ? 'bg-amber-500 text-gray-950' : 'bg-amber-400 text-gray-950'
+                                                    : 'text-muted-foreground hover:text-foreground'
                                                     }`}
                                             >
-                                                {liveContentMode === 'song' && <span className="h-1.5 w-1.5 rounded-full bg-black" aria-hidden="true" />}
+                                                {liveContentMode === 'song' && <span className="h-1.5 w-1.5 rounded-full bg-gray-950" aria-hidden="true" />}
                                                 Song
                                             </button>
                                             <button
                                                 onClick={() => handleDeclareContentMode('bible')}
                                                 title="Showing a Bible verse — apply Bible templates"
                                                 aria-pressed={liveContentMode === 'bible'}
-                                                className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-bold transition-colors ${liveContentMode === 'bible'
-                                                    ? darkMode ? 'bg-amber-500 text-black' : 'bg-amber-400 text-black'
-                                                    : darkMode ? 'text-gray-400 hover:text-gray-200' : 'text-gray-500 hover:text-gray-800'
+                                                className={`flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-bold transition-colors ${liveContentMode === 'bible'
+                                                    ? darkMode ? 'bg-amber-500 text-gray-950' : 'bg-amber-400 text-gray-950'
+                                                    : 'text-muted-foreground hover:text-foreground'
                                                     }`}
                                             >
-                                                {liveContentMode === 'bible' && <span className="h-1.5 w-1.5 rounded-full bg-black" aria-hidden="true" />}
+                                                {liveContentMode === 'bible' && <span className="h-1.5 w-1.5 rounded-full bg-gray-950" aria-hidden="true" />}
                                                 Bible
                                             </button>
                                             {freeNotesEnabled && (
@@ -1356,12 +1361,12 @@ const LyricDisplayApp = () => {
                                                     onClick={() => handleDeclareContentMode('freenote')}
                                                     title="Showing Free Notes — apply Free Notes templates"
                                                     aria-pressed={liveContentMode === 'freenote'}
-                                                    className={`flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-bold transition-colors ${liveContentMode === 'freenote'
-                                                        ? darkMode ? 'bg-amber-500 text-black' : 'bg-amber-400 text-black'
-                                                        : darkMode ? 'text-gray-400 hover:text-gray-200' : 'text-gray-500 hover:text-gray-800'
+                                                    className={`flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-bold transition-colors ${liveContentMode === 'freenote'
+                                                        ? darkMode ? 'bg-amber-500 text-gray-950' : 'bg-amber-400 text-gray-950'
+                                                        : 'text-muted-foreground hover:text-foreground'
                                                         }`}
                                                 >
-                                                    {liveContentMode === 'freenote' && <span className="h-1.5 w-1.5 rounded-full bg-black" aria-hidden="true" />}
+                                                    {liveContentMode === 'freenote' && <span className="h-1.5 w-1.5 rounded-full bg-gray-950" aria-hidden="true" />}
                                                     Notes
                                                 </button>
                                             )}
@@ -1370,70 +1375,64 @@ const LyricDisplayApp = () => {
                             </div>
 
                             {/* Load and Create Buttons */}
-                            <div className="flex gap-3 mb-4">
+                            <div className="flex items-center gap-2 mb-3">
                                 <Tooltip content={<span>Load a .txt or .lrc lyrics file from your computer - <strong>Ctrl+O</strong></span>} side="right">
                                     <button
-                                        className="flex-1 py-3 px-4 sanctuary-primary-action rounded-xl font-semibold transition-all duration-200 flex items-center justify-center gap-2"
+                                        className="h-9 flex-1 px-3 sanctuary-primary-action rounded-lg text-xs font-semibold transition-all duration-150 flex items-center justify-center gap-2 whitespace-nowrap"
                                         onClick={openFileDialog}
                                     >
-                                        <FolderOpen className="w-5 h-5" />
-                                        Load lyrics file (.txt, .lrc)
+                                        <FolderOpen className="w-4 h-4 shrink-0" />
+                                        <span>Load lyrics</span>
                                     </button>
                                 </Tooltip>
                                 <Tooltip content={<span>Open the song canvas to create new lyrics from scratch - <strong>Ctrl+N</strong></span>} side="left">
                                     <button
-                                        className="h-[52px] w-[52px] sanctuary-icon-button rounded-xl font-medium transition-all duration-200 flex items-center justify-center"
+                                        className="h-9 px-3 sanctuary-icon-button rounded-lg text-xs font-semibold transition-all duration-150 flex items-center justify-center gap-1.5 whitespace-nowrap"
                                         onClick={handleCreateNewSong}
+                                        aria-label="Create new song"
                                     >
-                                        <FilePlusCorner className="w-5 h-5" />
+                                        <FilePlusCorner className="w-4 h-4 shrink-0" />
+                                        <span>New</span>
                                     </button>
                                 </Tooltip>
                             </div>
 
-                            {/* Quick tools + connection — relocated below Load so the
-                                header row (Songs/Bible + Showing) never overflows. */}
-                            <div data-onboard="toolbar" className={`mb-4 flex flex-wrap items-center gap-1 rounded-xl border px-2 py-1.5 ${darkMode ? 'border-gray-700 bg-gray-950/40' : 'border-gray-200 bg-gray-50'}`}>
-                                <Tooltip content={<span>Search and import lyrics from online providers - <strong>Ctrl+Shift+O</strong></span>} side="bottom">
+                            {/* Quick tools + connection */}
+                            <div data-onboard="toolbar" className="mb-3 flex flex-wrap items-center gap-1 rounded-lg border border-border bg-secondary/35 px-1.5 py-1">
+                                <Tooltip content={<span>View and manage your song setlist (up to 50 songs) - <strong>Ctrl+Shift+S</strong></span>} side="bottom">
                                     <button
-                                        className={iconButtonClass(false)}
-                                        onClick={handleOpenOnlineLyricsSearch}
+                                        className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+                                        onClick={handleOpenSetlist}
                                     >
-                                        <Globe className="w-4 h-4" />
+                                        <ListMusic className="w-3.5 h-3.5 shrink-0" />
+                                        <span>Setlist</span>
                                     </button>
                                 </Tooltip>
 
-                                <Tooltip content={<span>View and manage your song setlist (up to 50 songs) - <strong>Ctrl+Shift+S</strong></span>} side="bottom">
+                                <Tooltip content="Force refresh all output displays with current state" side="bottom">
                                     <button
-                                            className={iconButtonClass(false)}
-                                            onClick={handleOpenSetlist}
-                                        >
-                                            <ListMusic className="w-4 h-4" />
-                                        </button>
-                                    </Tooltip>
-
-                                    <Tooltip content="Force refresh all output displays with current state" side="bottom">
-                                        <button
-                                            disabled={!isConnected || !isAuthenticated || !ready}
-                                            className={iconButtonClass(!isConnected || !isAuthenticated || !ready)}
-                                            onClick={handleSyncOutputs}
-                                        >
-                                            <RefreshCw className="w-4 h-4" />
-                                        </button>
+                                        disabled={!isConnected || !isAuthenticated || !ready}
+                                        className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-secondary disabled:cursor-not-allowed disabled:opacity-45"
+                                        onClick={handleSyncOutputs}
+                                    >
+                                        <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                                        <span>Sync</span>
+                                    </button>
                                 </Tooltip>
 
                                 <Tooltip content="Take the guided tour or get an AI setup prompt" side="bottom">
                                     <button
-                                        className={iconButtonClass(false)}
+                                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                                         aria-label="Open onboarding and setup help"
                                         onClick={() => { setOnboardingMode('tour'); setOnboardingOpen(true); }}
                                     >
-                                        <GraduationCap className="w-4 h-4" />
+                                        <GraduationCap className="w-3.5 h-3.5" />
                                     </button>
                                 </Tooltip>
 
                                 <Tooltip content="Run the pre-service health check (outputs, server, connection, backgrounds, Bible)" side="bottom">
                                     <button
-                                        className={iconButtonClass(false)}
+                                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                                         aria-label="Run pre-service health check"
                                         onClick={() => showModal({
                                             title: 'Pre-Service Health Check',
@@ -1443,15 +1442,15 @@ const LyricDisplayApp = () => {
                                             dismissLabel: 'Close',
                                         })}
                                     >
-                                        <HeartPulse className="w-4 h-4" />
+                                        <HeartPulse className="w-3.5 h-3.5" />
                                     </button>
                                 </Tooltip>
 
                                 <Popover open={sidebarOverflowOpen} onOpenChange={setSidebarOverflowOpen}>
                                     <Tooltip content="More actions" side="bottom">
                                         <PopoverTrigger asChild>
-                                            <button className={iconButtonClass(false)} aria-label="More actions">
-                                                <MoreHorizontal className="w-4 h-4" />
+                                            <button className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground" aria-label="More actions">
+                                                <MoreHorizontal className="w-3.5 h-3.5" />
                                             </button>
                                         </PopoverTrigger>
                                     </Tooltip>
@@ -1544,10 +1543,10 @@ const LyricDisplayApp = () => {
                                 </div>
                             )}
                             <div
-                                className={`mb-4 flex items-center gap-2 rounded-xl border px-3 py-2 text-xs ${darkMode ? 'border-gray-700 bg-gray-950/40 text-gray-300' : 'border-gray-200 bg-gray-50 text-gray-600'}`}
+                                className="mb-3 flex items-center gap-2 rounded-lg border border-border bg-secondary/35 px-2.5 py-1.5 text-xs text-foreground"
                                 title={isOutputOn ? 'Display output is ON. Toggle to blackout all screens.' : 'Display output is OFF. Toggle to turn screens back on.'}
                             >
-                                <Monitor className="h-4 w-4 flex-shrink-0" />
+                                <Monitor className="h-3.5 w-3.5 flex-shrink-0 text-muted-foreground" />
                                 <span className="flex-1 font-semibold">
                                     Display
                                 </span>
@@ -1556,7 +1555,7 @@ const LyricDisplayApp = () => {
                                     onCheckedChange={() => handleToggle()}
                                     aria-label="Toggle display output on or off"
                                 />
-                                <span className={`shrink-0 font-semibold ${isOutputOn ? 'text-green-500' : 'text-gray-400'}`}>
+                                <span className={`shrink-0 font-semibold ${isOutputOn ? 'text-emerald-400' : 'text-muted-foreground'}`}>
                                     {isOutputOn ? 'On' : 'Off'}
                                 </span>
                             </div>
@@ -1593,21 +1592,21 @@ const LyricDisplayApp = () => {
                             {/* Current File Indicator — filename + live content type (song vs bible) */}
                             {hasLyrics && (
                                 <div className="mb-3 space-y-2">
-                                    <div className={`text-xs font-semibold flex items-center gap-2 rounded-lg px-3 py-2 border ${darkMode ? 'text-gray-300 border-gray-700 bg-gray-950/30' : 'text-gray-600 border-gray-200 bg-gray-50'}`}>
-                                        <FileMusic className="w-4 h-4 flex-shrink-0" />
+                                    <div className="text-xs font-semibold flex items-center gap-2 rounded-lg px-2.5 py-1.5 border border-border bg-secondary/35 text-foreground">
+                                        <FileMusic className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground" />
                                         <span className="truncate flex-1">{lyricsFileName}</span>
                                         <span
                                             title={liveContentMode === 'bible' ? 'Currently displaying a Bible verse' : 'Currently displaying a song'}
-                                            className={`shrink-0 text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full border ${liveContentMode === 'bible'
+                                            className={`shrink-0 text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-md border ${liveContentMode === 'bible'
                                                 ? (darkMode ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-amber-50 text-amber-700 border-amber-200')
-                                                : (darkMode ? 'bg-sky-500/15 text-sky-300 border-sky-500/30' : 'bg-sky-50 text-sky-700 border-sky-200')}`}
+                                                : 'bg-primary/15 text-primary border-primary/40'}`}
                                         >
                                             {liveContentMode === 'bible' ? 'Bible' : 'Song'}
                                         </span>
                                     </div>
                                     {songMetadata?.filePath && (
-                                        <div className={`flex items-center gap-2 rounded-lg px-3 py-1.5 border text-xs ${darkMode ? 'border-gray-700 bg-gray-950/30 text-gray-300' : 'border-gray-200 bg-gray-50 text-gray-600'}`}>
-                                            <RefreshCw className="w-3.5 h-3.5 flex-shrink-0" />
+                                        <div className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 border border-border bg-secondary/35 text-xs text-foreground">
+                                            <RefreshCw className="w-3.5 h-3.5 flex-shrink-0 text-muted-foreground" />
                                             <span className="flex-1 truncate" title={songMetadata.filePath}>
                                                 Auto-reload on file change
                                             </span>
@@ -1616,7 +1615,7 @@ const LyricDisplayApp = () => {
                                                 onCheckedChange={(checked) => setHotReloadEnabled(checked)}
                                                 aria-label="Toggle auto-reload on file change"
                                             />
-                                            <span className={`shrink-0 font-semibold ${hotReloadEnabled ? 'text-green-500' : 'text-gray-400'}`}>
+                                            <span className={`shrink-0 font-semibold ${hotReloadEnabled ? 'text-emerald-400' : 'text-muted-foreground'}`}>
                                                 {hotReloadEnabled ? 'On' : 'Off'}
                                             </span>
                                         </div>
@@ -1627,35 +1626,35 @@ const LyricDisplayApp = () => {
                             {/* Live output heartbeat strip (pre-service health) */}
                             <ConnectedOutputsStrip darkMode={darkMode} />
 
-                            <div className={`border-t my-5 ${darkMode ? 'border-gray-700' : 'border-gray-200'}`}></div>
+                            <div className="border-t border-border my-3"></div>
 
                             {/* Output Tabs Header - Collapsible */}
-                            <div className="flex items-center justify-between mb-4">
-                                <h3 className={`text-[10px] font-bold uppercase tracking-[0.2em] ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>Output Settings</h3>
+                            <div className="flex items-center justify-between mb-3">
+                                <h3 className="text-xs font-bold uppercase tracking-[0.16em] text-muted-foreground">Output Settings</h3>
                                 <button
                                     onClick={() => setSettingsCollapsed(!settingsCollapsed)}
-                                    className={`p-1 rounded-md transition-colors ${darkMode ? 'hover:bg-gray-800 text-gray-500' : 'hover:bg-gray-100 text-gray-400'}`}
+                                    className="p-1 rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
                                 >
                                     {settingsCollapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
                                 </button>
                             </div>
 
-                            <div className={`flex flex-col flex-1 min-h-0 ${settingsCollapsed ? 'hidden' : 'mb-5'}`}>
+                            <div className={`flex flex-col flex-1 min-h-0 ${settingsCollapsed ? 'hidden' : 'mb-4'}`}>
                                 {/* Output Tabs */}
-                            <div className="mb-5 space-y-3 flex-shrink-0">
+                            <div className="mb-4 space-y-3 flex-shrink-0">
                                 <div className="flex items-center gap-2">
                                     <Tabs value={activeTab} onValueChange={handleOutputTabSwitch} className="min-w-0 flex-1">
-                                        <TabsList className={`w-full p-1.5 min-h-11 h-auto gap-2 rounded-xl border flex flex-wrap ${darkMode ? 'bg-gray-950/40 text-gray-300 border-gray-700' : 'bg-gray-100 border-gray-200'}`}>
+                                        <TabsList className="w-full p-1 min-h-9 h-auto gap-1 rounded-lg border border-border bg-secondary/40 text-muted-foreground flex flex-wrap">
                                             {outputs.map((output) => (
-                                                <div key={output.key} className="relative group flex-1 min-w-[84px] flex">
-                                                    <TabsTrigger value={output.key} className={`flex-1 h-8 text-sm pr-6 group-[.has-delete]:pr-7 ${darkMode ? 'data-[state=active]:bg-white data-[state=active]:text-gray-900' : 'data-[state=active]:bg-black data-[state=active]:text-white'}`}>
+                                                <div key={output.key} className="relative group flex-1 min-w-[78px] flex">
+                                                    <TabsTrigger value={output.key} className="flex-1 h-7 text-xs font-semibold pr-5 group-[.has-delete]:pr-6 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground">
                                                         <span className="truncate">{output.name}</span>
                                                     </TabsTrigger>
                                                     {!output.builtIn && (
                                                         <button
                                                             type="button"
                                                             onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleDeleteRequest(output.key); }}
-                                                            className={`absolute right-1 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center transition-all opacity-60 group-hover:opacity-100 hover:!opacity-100 ${darkMode ? 'hover:bg-red-900/60 text-gray-400 hover:text-red-300' : 'hover:bg-red-100 text-gray-400 hover:text-red-600'}`}
+                                                            className="absolute right-1 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full flex items-center justify-center transition-all opacity-60 group-hover:opacity-100 hover:!opacity-100 text-muted-foreground hover:bg-destructive/20 hover:text-destructive"
                                                             title={`Delete ${output.name}`}
                                                         >
                                                             <X className="w-3 h-3" />
@@ -1668,7 +1667,7 @@ const LyricDisplayApp = () => {
                                     <button
                                         type="button"
                                         onClick={() => setShowNewOutputForm((value) => !value)}
-                                        className={`h-10 shrink-0 rounded-xl border px-3 text-sm font-semibold transition-colors ${darkMode ? 'border-gray-700 bg-gray-900 text-gray-100 hover:bg-gray-800' : 'border-gray-200 bg-white text-gray-900 hover:bg-gray-50'}`}
+                                        className="h-9 shrink-0 rounded-lg border border-border bg-secondary/60 px-2.5 text-xs font-semibold text-foreground transition-colors hover:bg-secondary"
                                     >
                                         New Output
                                     </button>
@@ -1732,67 +1731,66 @@ const LyricDisplayApp = () => {
                             <div className="m-10"></div>
                         </div>
                         </div>
+                        </div>
                     </div>
                     )}
 
                     {/* Right Main Area */}
-                    <div className="flex-1 min-w-0 p-5 flex flex-col h-full min-h-0 relative">
+                    <div className="flex-1 min-w-0 p-4 flex flex-col h-full min-h-0 relative">
                         {/* Expand Sidebar Toggle (Only visible when collapsed) */}
                         {sidebarCollapsed && (!isBibleMode || showBibleSidebar) && (
                             <button
                                 onClick={() => setSidebarCollapsed(false)}
-                                className={`absolute left-2 top-4 z-20 h-10 w-10 rounded-xl sanctuary-icon-button shadow-md flex items-center justify-center group animate-in fade-in slide-in-from-left-4 duration-300`}
+                                className="absolute left-2 top-4 z-20 h-9 w-9 rounded-lg sanctuary-icon-button shadow-sm flex items-center justify-center group animate-in fade-in slide-in-from-left-4 duration-300"
                                 title="Expand Sidebar"
                             >
-                                <PanelLeftOpen className="w-5 h-5" />
+                                <PanelLeftOpen className="w-4 h-4" />
                             </button>
                         )}
 
-                        {/* Expand/Collapse Header Toggle */}
-                        {hasLyrics && (
+                        {/* Restore Full Header Toggle (Only floating when header is collapsed) */}
+                        {hasLyrics && headerCompact && (
                             <button
-                                onClick={() => setHeaderCompact(!headerCompact)}
-                                className={`absolute right-4 top-4 z-20 h-8 w-8 rounded-lg sanctuary-icon-button shadow-sm flex items-center justify-center transition-all ${headerCompact ? 'opacity-100' : 'opacity-40 hover:opacity-100'}`}
-                                title={headerCompact ? "Show Full Header" : "Compact Header"}
+                                onClick={() => setHeaderCompact(false)}
+                                className="absolute right-6 top-6 z-20 h-8 w-8 rounded-lg sanctuary-icon-button shadow-sm flex items-center justify-center transition-all"
+                                title="Show Full Header"
+                                aria-label="Show Full Header"
                             >
-                                {headerCompact ? <Maximize2 className="w-4 h-4" /> : <Minimize2 className="w-4 h-4" />}
+                                <Maximize2 className="w-4 h-4" />
                             </button>
                         )}
 
                         {/* Fixed Header */}
-                        <div className={`flex-shrink-0 min-w-0 transition-all duration-300 ease-in-out ${headerCompact ? 'max-h-0 opacity-0 mb-0 overflow-hidden' : 'max-h-[420px] opacity-100 mb-4 overflow-visible'}`} ref={headerContainerRef}>
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                                <div className="min-w-0 flex-1 min-w-[200px]">
+                        <div className={`flex-shrink-0 min-w-0 transition-all duration-300 ease-in-out ${headerCompact ? 'max-h-0 opacity-0 mb-0 overflow-hidden' : 'max-h-[420px] opacity-100 mb-3 overflow-visible'}`} ref={headerContainerRef}>
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0 flex-1 min-w-[160px]">
                                     <div className="flex items-center gap-2 flex-wrap min-w-0 max-w-full">
                                         {isBibleMode && (
-                                            <div className={`inline-flex items-center gap-3 rounded-full border px-3 py-2 shadow-sm ${darkMode ? 'border-gray-700 bg-gray-800 text-gray-100' : 'border-gray-200 bg-white text-gray-800'}`}>
-                                                <span className={`text-[11px] font-semibold uppercase tracking-wider ${showBibleSidebar ? (darkMode ? 'text-green-400' : 'text-green-600') : (darkMode ? 'text-gray-400' : 'text-gray-500')}`}>
-                                                    Bible sidebar
+                                            <div className="inline-flex items-center gap-2.5 rounded-lg border border-border bg-card px-2.5 py-1.5 text-foreground">
+                                                <span className={`text-[11px] font-semibold uppercase tracking-wider ${showBibleSidebar ? 'text-primary' : 'text-muted-foreground'}`}>
+                                                    Sidebar
                                                 </span>
                                                 <Switch
                                                     checked={showBibleSidebar}
                                                     onCheckedChange={setShowBibleSidebar}
-                                                    className={`${darkMode
-                                                        ? 'data-[state=checked]:bg-green-400 data-[state=unchecked]:bg-gray-600'
-                                                        : 'data-[state=checked]:bg-black data-[state=unchecked]:bg-gray-300'
-                                                        }`}
+                                                    aria-label="Toggle left sidebar in Bible mode"
                                                 />
                                                 <button
                                                     onClick={() => setContentType('lyrics')}
-                                                    className={`rounded-full px-3 py-1 text-[11px] font-semibold uppercase tracking-wider transition-colors ${darkMode ? 'bg-gray-700 hover:bg-gray-600 text-gray-100' : 'bg-gray-100 hover:bg-gray-200 text-gray-700'}`}
+                                                    className="rounded-md bg-secondary px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-secondary-foreground transition-colors hover:bg-secondary/80"
                                                 >
                                                     Exit Bible
                                                 </button>
                                             </div>
                                         )}
                                         {freeNotesEnabled && contentType === 'freenote' && (
-                                            <div className={`inline-flex items-center gap-3 rounded-full border px-3 py-2 shadow-sm ${darkMode ? 'border-amber-500/30 bg-amber-500/10 text-amber-300' : 'border-amber-300 bg-amber-50 text-amber-800'}`}>
+                                            <div className={`inline-flex items-center gap-2.5 rounded-lg border px-2.5 py-1.5 ${darkMode ? 'border-amber-500/30 bg-amber-500/10 text-amber-300' : 'border-amber-300 bg-amber-50 text-amber-800'}`}>
                                                 <span className="text-[11px] font-semibold uppercase tracking-wider">
                                                     Free Notes Active
                                                 </span>
                                                 <button
                                                     onClick={() => setContentType('lyrics')}
-                                                    className={`rounded-full px-3 py-1 text-[11px] font-semibold uppercase tracking-wider transition-colors ${darkMode ? 'bg-gray-700 hover:bg-gray-600 text-gray-100' : 'bg-white hover:bg-amber-100 text-gray-700 border border-amber-200'}`}
+                                                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider transition-colors ${darkMode ? 'bg-secondary hover:bg-secondary/80 text-foreground' : 'bg-white hover:bg-amber-100 text-gray-700 border border-amber-200'}`}
                                                 >
                                                     Exit Notes
                                                 </button>
@@ -1802,7 +1800,7 @@ const LyricDisplayApp = () => {
                                     </div>
                                 </div>
                                 {!isBibleMode && (!freeNotesEnabled || contentType !== 'freenote') && hasLyrics && (
-                                    <div className="flex items-center gap-2 flex-shrink-0">
+                                    <div className="flex items-center gap-1.5 flex-shrink-0">
                                         {/* Intelligent Autoplay Button */}
                                         {hasValidTimestamps(lyricsTimestamps) && (
                                             <Tooltip content={
@@ -1816,12 +1814,10 @@ const LyricDisplayApp = () => {
                                                     onClick={handleIntelligentAutoplayToggle}
                                                     disabled={remoteAutoplayActive || autoplayActive}
                                                     className={`p-2 rounded-lg text-xs font-medium transition-all ${remoteAutoplayActive || autoplayActive
-                                                        ? 'bg-gray-400 text-gray-600 cursor-not-allowed opacity-60'
+                                                        ? 'bg-secondary text-muted-foreground cursor-not-allowed opacity-60'
                                                         : intelligentAutoplayActive
-                                                            ? 'bg-gradient-to-r from-purple-600 to-blue-600 hover:from-purple-700 hover:to-blue-700 text-white'
-                                                            : darkMode
-                                                                ? 'bg-gradient-to-r from-purple-600/20 to-blue-600/20 hover:from-purple-600/30 hover:to-blue-600/30 text-purple-300 border border-purple-500/30'
-                                                                : 'bg-gradient-to-r from-purple-100 to-blue-100 hover:from-purple-200 hover:to-blue-200 text-purple-700 border border-purple-300'
+                                                            ? 'bg-primary text-primary-foreground'
+                                                            : 'border border-border bg-secondary/70 text-primary hover:bg-secondary'
                                                         }`}
                                                     title={intelligentAutoplayActive ? "Stop intelligent autoplay" : "Start intelligent autoplay"}
                                                 >
@@ -1842,31 +1838,27 @@ const LyricDisplayApp = () => {
                                                 <button
                                                     onClick={handleAutoplayToggle}
                                                     disabled={remoteAutoplayActive || intelligentAutoplayActive}
-                                                    className={`flex items-center gap-2 text-xs font-medium transition-all ${remoteAutoplayActive || intelligentAutoplayActive
+                                                    className={`flex items-center gap-1.5 text-xs font-semibold transition-colors ${remoteAutoplayActive || intelligentAutoplayActive
                                                         ? useIconOnlyButtons
-                                                            ? 'bg-gray-400 text-gray-600 cursor-not-allowed px-2 py-2 rounded-lg opacity-60'
-                                                            : 'bg-gray-400 text-gray-600 cursor-not-allowed px-4 py-2 rounded-lg opacity-60'
+                                                            ? 'bg-secondary text-muted-foreground cursor-not-allowed px-2 py-1.5 rounded-lg opacity-60'
+                                                            : 'bg-secondary text-muted-foreground cursor-not-allowed px-3 py-1.5 rounded-lg opacity-60'
                                                         : autoplayActive
                                                             ? useIconOnlyButtons
-                                                                ? 'bg-green-600 hover:bg-green-700 text-white px-2 py-2 rounded-lg'
-                                                                : 'bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg'
+                                                                ? 'bg-emerald-600 hover:bg-emerald-700 text-white px-2 py-1.5 rounded-lg'
+                                                                : 'bg-emerald-600 hover:bg-emerald-700 text-white px-3 py-1.5 rounded-lg'
                                                             : useIconOnlyButtons
-                                                                ? darkMode
-                                                                    ? 'bg-gray-700 hover:bg-gray-600 text-gray-200 px-2 py-2 rounded-l-lg'
-                                                                    : 'bg-gray-100 hover:bg-gray-200 text-gray-800 px-2 py-2 rounded-l-lg'
-                                                                : darkMode
-                                                                    ? 'bg-gray-700 hover:bg-gray-600 text-gray-200 px-4 py-2 rounded-l-lg'
-                                                                    : 'bg-gray-100 hover:bg-gray-200 text-gray-800 px-4 py-2 rounded-l-lg'
+                                                                ? 'border border-border bg-secondary hover:bg-secondary/80 text-foreground px-2 py-1.5 rounded-l-lg'
+                                                                : 'border border-border bg-secondary hover:bg-secondary/80 text-foreground px-3 py-1.5 rounded-l-lg'
                                                         }`}
                                                 >
                                                     {autoplayActive ? (
                                                         <>
-                                                            <Square className="w-4 h-4 flex-shrink-0 fill-current" />
+                                                            <Square className="w-3.5 h-3.5 flex-shrink-0 fill-current" />
                                                             {!useIconOnlyButtons && <span className="whitespace-nowrap">Autoplay</span>}
                                                         </>
                                                     ) : (
                                                         <>
-                                                            <Play className="w-4 h-4 flex-shrink-0" />
+                                                            <Play className="w-3.5 h-3.5 flex-shrink-0" />
                                                             {!useIconOnlyButtons && <span className="whitespace-nowrap">Autoplay</span>}
                                                         </>
                                                     )}
@@ -1879,15 +1871,10 @@ const LyricDisplayApp = () => {
                                                             e.stopPropagation();
                                                             handleOpenAutoplaySettings();
                                                         }}
-                                                        className={`flex items-center justify-center ${useIconOnlyButtons ? 'px-1.5' : 'px-2'} py-2 rounded-r-lg transition-colors border-l ${autoplayActive
-                                                            ? 'bg-green-600 hover:bg-green-700 text-white border-green-500'
-                                                            : darkMode
-                                                                ? 'bg-gray-700 hover:bg-gray-600 text-gray-200 border-gray-600'
-                                                                : 'bg-gray-100 hover:bg-gray-200 text-gray-800 border-gray-300'
-                                                            }`}
+                                                        className={`flex items-center justify-center ${useIconOnlyButtons ? 'px-1.5' : 'px-1.5'} py-1.5 rounded-r-lg transition-colors border border-l-0 border-border bg-secondary hover:bg-secondary/80 text-foreground`}
                                                         title="Autoplay settings"
                                                     >
-                                                        <ChevronDown className="w-4 h-4" />
+                                                        <ChevronDown className="w-3.5 h-3.5" />
                                                     </button>
                                                 )}
                                             </div>
@@ -1898,15 +1885,15 @@ const LyricDisplayApp = () => {
                                             <button
                                                 onClick={handleAddToSetlist}
                                                 aria-disabled={addDisabled}
-                                                className={`flex items-center gap-2 rounded-lg text-xs font-medium transition-colors ${addDisabled
-                                                    ? (darkMode ? 'bg-gray-700 text-gray-500' : 'bg-gray-100 text-gray-400')
-                                                    : (darkMode ? 'bg-gray-700 hover:bg-gray-600 text-gray-200' : 'bg-gray-100 hover:bg-gray-200 text-gray-800')
-                                                    } ${useIconOnlyButtons ? 'px-2 py-2' : 'px-4 py-2'}`}
+                                                className={`flex items-center gap-1.5 rounded-lg border border-border text-xs font-semibold transition-colors ${addDisabled
+                                                    ? 'bg-secondary/40 text-muted-foreground'
+                                                    : 'bg-secondary hover:bg-secondary/80 text-foreground'
+                                                    } ${useIconOnlyButtons ? 'px-2 py-1.5' : 'px-2.5 py-1.5'}`}
                                                 title={addTitle}
-                                                style={{ cursor: addDisabled ? 'not-allowed' : 'pointer', opacity: addDisabled ? 0.9 : 1 }}
+                                                style={{ cursor: addDisabled ? 'not-allowed' : 'pointer', opacity: addDisabled ? 0.65 : 1 }}
                                             >
-                                                <Plus className="w-4 h-4 flex-shrink-0" />
-                                                {!useIconOnlyButtons && <span className="whitespace-nowrap overflow-hidden text-ellipsis">Add to Setlist</span>}
+                                                <Plus className="w-3.5 h-3.5 flex-shrink-0" />
+                                                {!useIconOnlyButtons && <span className="whitespace-nowrap">Add to Setlist</span>}
                                             </button>
                                         </Tooltip>
 
@@ -1914,13 +1901,10 @@ const LyricDisplayApp = () => {
                                         <Tooltip content="Edit current lyrics in the song canvas editor" side="bottom">
                                             <button
                                                 onClick={handleEditLyrics}
-                                                className={`flex items-center gap-2 rounded-lg text-xs font-medium transition-colors ${darkMode
-                                                    ? 'bg-gray-700 hover:bg-gray-600 text-gray-200'
-                                                    : 'bg-gray-100 hover:bg-gray-200 text-gray-800'
-                                                    } ${useIconOnlyButtons ? 'px-2 py-2' : 'px-4 py-2'}`}
+                                                className={`flex items-center gap-1.5 rounded-lg border border-border bg-secondary hover:bg-secondary/80 text-foreground text-xs font-semibold transition-colors ${useIconOnlyButtons ? 'px-2 py-1.5' : 'px-2.5 py-1.5'}`}
                                             >
-                                                <Edit className="w-4 h-4 flex-shrink-0" />
-                                                {!useIconOnlyButtons && <span className="whitespace-nowrap overflow-hidden text-ellipsis">Edit Lyrics</span>}
+                                                <Edit className="w-3.5 h-3.5 flex-shrink-0" />
+                                                {!useIconOnlyButtons && <span className="whitespace-nowrap">Edit</span>}
                                             </button>
                                         </Tooltip>
 
@@ -1936,13 +1920,23 @@ const LyricDisplayApp = () => {
                                                         dismissLabel: 'Close'
                                                     });
                                                 }}
-                                                className={`p-2 rounded-lg transition-colors ${darkMode
-                                                    ? 'bg-gray-700 hover:bg-gray-600 text-gray-200'
-                                                    : 'bg-gray-100 hover:bg-gray-200 text-gray-700'
-                                                    }`}
+                                                className="p-1.5 rounded-lg border border-border bg-secondary hover:bg-secondary/80 text-foreground transition-colors"
                                                 title="Song Information"
+                                                aria-label="Song Information"
                                             >
                                                 <Info className="w-4 h-4" />
+                                            </button>
+                                        </Tooltip>
+
+                                        {/* Compact Header Toggle — inline so it never overlaps action buttons */}
+                                        <Tooltip content="Compact Header" side="bottom">
+                                            <button
+                                                onClick={() => setHeaderCompact(true)}
+                                                className="p-1.5 rounded-lg border border-border bg-secondary/60 hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+                                                title="Compact Header"
+                                                aria-label="Compact Header"
+                                            >
+                                                <Minimize2 className="w-4 h-4" />
                                             </button>
                                         </Tooltip>
                                     </div>

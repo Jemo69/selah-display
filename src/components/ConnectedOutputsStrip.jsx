@@ -32,16 +32,16 @@ const ConnectedOutputsStrip = ({ darkMode }) => {
   return (
     <section
       aria-label="Connected outputs"
-      className={`mb-4 rounded-xl border px-3 py-2 ${darkMode ? 'border-gray-700 bg-gray-950/40' : 'border-gray-200 bg-gray-50'}`}
+      className="mb-3 rounded-lg border border-border bg-secondary/35 px-2.5 py-2"
     >
       <div className="mb-1.5 flex items-center justify-between gap-2">
-        <h3 className={`text-[10px] font-bold uppercase tracking-[0.2em] ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+        <h3 className="text-[10px] font-bold uppercase tracking-[0.16em] text-muted-foreground">
           Connected outputs
         </h3>
         <button
           type="button"
           onClick={() => openHealthModal(showModal)}
-          className={`rounded-md text-[11px] font-semibold underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-1 ${darkMode ? 'text-gray-300 hover:text-white' : 'text-gray-600 hover:text-gray-900'}`}
+          className="rounded-md text-[11px] font-semibold text-muted-foreground underline underline-offset-2 hover:text-foreground"
         >
           Pre-service check
         </button>
@@ -57,23 +57,21 @@ const ConnectedOutputsStrip = ({ darkMode }) => {
                 onClick={() => openHealthModal(showModal)}
                 title={`${output.name} — ${connected ? `connected (${instances.length} screen${instances.length === 1 ? '' : 's'})` : 'not connected'}. Open the pre-service health check.`}
                 aria-label={`${output.name}: ${connected ? 'connected' : 'not connected'}. Open the pre-service health check.`}
-                className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 focus-visible:ring-offset-1 ${connected
+                className={`flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${connected
                   ? darkMode
-                    ? 'border-green-700/50 bg-green-900/20 text-green-200 hover:bg-green-900/35'
-                    : 'border-green-300 bg-green-50 text-green-800 hover:bg-green-100'
-                  : darkMode
-                    ? 'border-gray-700 bg-gray-800 text-gray-400 hover:text-gray-200'
-                    : 'border-gray-200 bg-white text-gray-500 hover:text-gray-800'
+                    ? 'border-emerald-500/40 bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-border bg-card/80 text-muted-foreground hover:text-foreground'
                   }`}
               >
-                <Monitor className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="max-w-28 truncate">{output.name}</span>
+                <Monitor className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="max-w-[6.5rem] truncate">{output.name}</span>
                 {connected ? (
-                  <Wifi className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <Wifi className="h-3 w-3 shrink-0" aria-hidden="true" />
                 ) : (
-                  <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <WifiOff className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />
                 )}
-                <span>{connected ? `Connected${instances.length > 1 ? ` ×${instances.length}` : ''}` : 'Not connected'}</span>
+                <span className="whitespace-nowrap">{connected ? `Connected${instances.length > 1 ? ` ×${instances.length}` : ''}` : 'Offline'}</span>
               </button>
             </li>
           );

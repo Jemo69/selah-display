@@ -77,7 +77,6 @@ export default function Time() {
 
   return (
     <div className="min-h-screen w-screen bg-black text-white flex flex-col items-center justify-center px-6 py-10 select-none">
-      <style>{`@media (prefers-reduced-motion: reduce) { .time-pulse { animation: none !important; } }`}</style>
       <p className="text-xs font-bold uppercase tracking-[0.3em] text-neutral-500">
         Selah · Stage clock
       </p>
@@ -104,7 +103,7 @@ export default function Time() {
             {current?.timed === false ? <span className="block mt-1 text-base font-semibold text-neutral-400">Flex — clock holds</span> : null}
           </h1>
           <p
-            className={`mt-4 font-mono font-bold tabular-nums leading-none text-[26vw] sm:text-[10rem] ${warning ? 'text-red-400 time-pulse' : ''}`}
+            className={`mt-4 font-mono font-bold tabular-nums leading-none text-[26vw] sm:text-[10rem] ${warning ? 'text-red-400' : ''}`}
             style={warning ? { animation: 'pulse 1s infinite' } : undefined}
             aria-label={remaining == null ? 'Clock not running' : `Time left: ${formatCountdown(remaining)}`}
             aria-live="off"

@@ -43,9 +43,7 @@ const ShowControlDock = ({
   return (
     <section
       data-testid="show-control-dock"
-      className={`mb-4 overflow-hidden rounded-xl border ${
-        darkMode ? 'border-gray-700 bg-gray-950/30' : 'border-gray-200 bg-white'
-      }`}
+      className="mb-3 overflow-hidden rounded-lg border border-border bg-secondary/35"
     >
       <button
         type="button"
@@ -54,30 +52,20 @@ const ShowControlDock = ({
         aria-controls="show-control-dock-body"
         data-testid="show-control-dock-toggle"
         title={expanded ? 'Collapse show controls' : 'Expand show controls'}
-        className={[
-          'flex w-full items-center gap-2 px-3 py-2 text-left',
-          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset',
-          darkMode
-            ? 'focus-visible:ring-sky-300 text-gray-300 hover:bg-gray-900/50'
-            : 'focus-visible:ring-sky-600 text-gray-600 hover:bg-gray-50',
-        ].join(' ')}
+        className="flex w-full items-center gap-2 px-2.5 py-2 text-left text-foreground transition-colors hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <ChevronDown
-          className={`h-4 w-4 shrink-0 transition-transform duration-200 ${expanded ? '' : '-rotate-90'}`}
+          className={`h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ${expanded ? '' : '-rotate-90'}`}
           aria-hidden="true"
         />
-        <span className="flex-1 text-xs font-bold uppercase tracking-[0.14em]">
+        <span className="flex-1 text-xs font-bold uppercase tracking-[0.14em] text-muted-foreground">
           Show Control
         </span>
 
         {/* State stays legible while collapsed. */}
         <span
           data-testid="show-control-dock-state"
-          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold ${
-            darkMode
-              ? 'border-sky-300/50 bg-sky-500/15 text-sky-100'
-              : 'border-sky-600/40 bg-sky-100 text-sky-900'
-          }`}
+          className="shrink-0 rounded-md border border-primary/50 bg-primary/15 px-2 py-0.5 text-[10px] font-bold text-primary"
         >
           {activeLabel}
         </span>

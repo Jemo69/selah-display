@@ -89,7 +89,7 @@ export default function ParallelBibleLinkControl({ darkMode }) {
 
   return (
     <section
-      className={`overflow-hidden rounded-lg border ${darkMode ? 'border-gray-600 bg-gray-700/50' : 'border-gray-200 bg-gray-50'}`}
+      className="overflow-hidden rounded-lg border border-border bg-secondary/40"
       data-testid="parallel-bible-link"
       data-parallel-hidden={linkedBibleId ? String(parallelHidden) : undefined}
       data-parallel-collapsed={String(collapsed)}
@@ -101,16 +101,14 @@ export default function ParallelBibleLinkControl({ darkMode }) {
         aria-controls={BODY_ID}
         data-testid="parallel-bible-link-toggle"
         title={collapsed ? 'Expand parallel display controls' : 'Collapse parallel display controls'}
-        className={`flex w-full items-center gap-2 px-2 py-1.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500 ${
-          darkMode ? 'hover:bg-gray-700/60' : 'hover:bg-gray-100'
-        }`}
+        className="flex w-full items-center gap-2 px-2 py-1.5 text-left transition-colors hover:bg-secondary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <Languages
-          className={`h-3.5 w-3.5 shrink-0 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}
+          className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
           aria-hidden="true"
         />
         <span
-          className={`text-[10px] font-bold uppercase tracking-wider ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}
+          className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground"
           title="Side-by-side or stacked layout is set per output in Output / Stage settings"
         >
           Parallel display
@@ -129,12 +127,12 @@ export default function ParallelBibleLinkControl({ darkMode }) {
             </span>
           )
         ) : (
-          <span className={`text-[10px] uppercase tracking-wider ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+          <span className="text-[10px] uppercase tracking-wider text-muted-foreground/70">
             Off
           </span>
         )}
         <ChevronDown
-          className={`ml-auto h-4 w-4 shrink-0 text-gray-400 transition-transform duration-200 ${collapsed ? '-rotate-90' : ''}`}
+          className={`ml-auto h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-200 ${collapsed ? '-rotate-90' : ''}`}
           aria-hidden="true"
         />
       </button>
@@ -148,13 +146,11 @@ export default function ParallelBibleLinkControl({ darkMode }) {
                 onClick={handleToggleHidden}
                 aria-pressed={parallelHidden}
                 aria-label={parallelHidden ? 'Show parallel translation' : 'Hide parallel translation'}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${parallelHidden
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${parallelHidden
                   ? darkMode
                     ? 'border-amber-400/60 bg-amber-400/10 text-amber-300 hover:bg-amber-400/20'
                     : 'border-amber-400 bg-amber-400/10 text-amber-700 hover:bg-amber-400/20'
-                  : darkMode
-                    ? 'border-gray-600 text-gray-200 hover:bg-gray-600'
-                    : 'border-gray-300 text-gray-700 hover:bg-gray-100'
+                  : 'border-border text-foreground hover:bg-secondary'
                   }`}
                 title={parallelHidden
                   ? `Show ${linkedName || 'the second translation'} alongside the verse`
@@ -168,10 +164,7 @@ export default function ParallelBibleLinkControl({ darkMode }) {
               <button
                 type="button"
                 onClick={handleUnlink}
-                className={`ml-auto inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${darkMode
-                  ? 'border-gray-600 text-gray-200 hover:bg-gray-600'
-                  : 'border-gray-300 text-gray-700 hover:bg-gray-100'
-                  }`}
+                className="ml-auto inline-flex items-center gap-1 rounded-lg border border-border px-2 py-1.5 text-xs font-semibold text-foreground hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 title="Unlink the secondary translation"
               >
                 <Unlink className="h-3 w-3" aria-hidden="true" />
@@ -180,15 +173,12 @@ export default function ParallelBibleLinkControl({ darkMode }) {
             </>
           ) : (
             <>
-              <Link2 className={`h-3 w-3 shrink-0 ${darkMode ? 'text-gray-500' : 'text-gray-400'}`} aria-hidden="true" />
+              <Link2 className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
               <select
                 value=""
                 disabled={pending || candidates.length === 0}
                 onChange={(e) => handleLink(e.target.value)}
-                className={`w-full rounded-lg border px-2 py-1.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 ${darkMode
-                  ? 'bg-gray-700 border-gray-600 text-white'
-                  : 'bg-white border-gray-300 text-gray-900'
-                  }`}
+                className="w-full rounded-lg border border-input bg-background/70 px-2 py-1.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                 title="Link a second translation"
                 aria-label="Link a second translation for parallel display"
               >

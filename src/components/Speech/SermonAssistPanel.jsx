@@ -248,38 +248,28 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
     );
   }
 
-  const sectionTitleClass = `text-[11px] font-bold uppercase tracking-wider ${
-    darkMode ? 'text-gray-400' : 'text-gray-500'
-  }`;
-  const cardClass = `rounded-xl border p-5 space-y-4 transition-all ${
-    darkMode ? 'border-gray-800 bg-gray-900/50' : 'border-gray-200 bg-white'
-  }`;
+  const sectionTitleClass = 'text-[11px] font-bold uppercase tracking-wider text-muted-foreground';
+  const cardClass = 'rounded-xl border border-border bg-secondary/30 p-4 space-y-3 transition-all';
   const vuWidth = `${Math.min(100, Math.max(0, Math.round(capture.level * 100)))}%`;
 
   return (
     <aside
       ref={containerRef}
       style={{ width: ui.railWidth }}
-      className={`relative flex-shrink-0 flex flex-col h-full min-h-0 border-l transition-[width] duration-300 ease-in-out ${
-        darkMode
-          ? 'border-gray-800 bg-gray-950 text-gray-100'
-          : 'border-gray-200 bg-white text-gray-900'
-      }`}
+      className="relative flex-shrink-0 flex flex-col h-full min-h-0 border-l border-border bg-card/80 text-foreground transition-[width] duration-300 ease-in-out"
     >
       {/* Resize Handle — right-side rail: handle sits on the panel's LEFT edge */}
       <div
         onMouseDown={startResizing}
-        className={`absolute -left-1 top-0 bottom-0 w-2 cursor-col-resize z-30 group flex items-center justify-center hover:bg-blue-500/20 transition-colors`}
+        className="absolute -left-1 top-0 bottom-0 w-2 cursor-col-resize z-30 group flex items-center justify-center hover:bg-primary/20 transition-colors"
       >
-        <div className={`w-1 h-full bg-transparent group-hover:bg-blue-500/30 transition-colors`}></div>
-        <GripVertical className="absolute w-4 h-4 text-gray-400 opacity-0 group-hover:opacity-100 transition-opacity" />
+        <div className="w-1 h-full bg-transparent group-hover:bg-primary/30 transition-colors"></div>
+        <GripVertical className="absolute w-4 h-4 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
       </div>
 
       {/* Header */}
       <div
-        className={`flex-shrink-0 flex items-center justify-between gap-2 border-b px-4 py-3 ${
-          darkMode ? 'border-gray-800' : 'border-gray-200'
-        }`}
+        className="flex-shrink-0 flex items-center justify-between gap-2 border-b border-border px-4 py-2.5"
       >
         <div className="flex items-center gap-2 min-w-0">
           <span className="text-[11px] font-bold uppercase tracking-wider truncate">
@@ -412,11 +402,7 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
                   // enabled-flip — launch always starts closed.
                   capture.arm();
                 }}
-                className={`rounded-md border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                  darkMode
-                    ? 'border-blue-500/50 bg-blue-500/10 text-blue-200 hover:bg-blue-500/20'
-                    : 'border-blue-400 bg-blue-50 text-blue-700 hover:bg-blue-100'
-                }`}
+                className="rounded-md border border-primary/50 bg-primary/15 px-3 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-primary/25"
               >
                 Resume sermon transcription
               </button>
@@ -569,16 +555,14 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
           operator could not see whether the feed was local or cloud. Privacy
           copy that can scroll off the bottom of the screen is not a safeguard. */}
       <div
-        className={`flex-shrink-0 border-t px-3 py-2 ${
-          darkMode ? 'border-gray-800 bg-gray-950' : 'border-gray-200 bg-white'
-        }`}
+        className="flex-shrink-0 border-t border-border bg-card/90 px-3 py-2"
       >
         <div
           data-testid="speech-mode-indicator"
           className={`rounded-lg border px-3 py-2 text-xs font-medium ${
             engineMissing
-              ? 'border-amber-500/50 bg-amber-500/10 text-amber-600'
-              : isCanned ? 'border-amber-500/50 bg-amber-500/10 text-amber-600' : darkMode ? 'border-gray-700 bg-gray-900 text-gray-300' : 'border-gray-200 bg-gray-50 text-gray-600'
+              ? 'border-amber-500/50 bg-amber-500/10 text-amber-500'
+              : isCanned ? 'border-amber-500/50 bg-amber-500/10 text-amber-500' : 'border-border bg-secondary/40 text-muted-foreground'
           }`}
         >
           {engineMissing

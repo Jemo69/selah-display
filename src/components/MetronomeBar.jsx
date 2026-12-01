@@ -66,15 +66,12 @@ const Stepper = ({ label, value, min, max, step = 1, suffix, onChange, darkMode,
   return (
     <div
       className={cx(
-        'flex items-center gap-1 rounded-lg border px-1 py-0.5',
-        darkMode ? 'border-gray-700 bg-gray-900/60' : 'border-gray-200 bg-white'
+        'flex items-center gap-0.5 rounded-md border px-1 py-0.5',
+        darkMode ? 'border-border bg-background/60' : 'border-border bg-card'
       )}
     >
       <span
-        className={cx(
-          'select-none pl-1 pr-0.5 text-[10px] font-bold uppercase tracking-wide',
-          darkMode ? 'text-gray-400' : 'text-gray-500'
-        )}
+        className="select-none pl-1 pr-0.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground"
       >
         {label}
       </span>
@@ -83,10 +80,7 @@ const Stepper = ({ label, value, min, max, step = 1, suffix, onChange, darkMode,
         onClick={() => nudge(-step)}
         disabled={disabled}
         aria-label={`Decrease ${label}`}
-        className={cx(
-          'rounded p-0.5 transition-colors disabled:opacity-40',
-          darkMode ? 'text-gray-400 hover:bg-gray-800 hover:text-white' : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900'
-        )}
+        className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40"
       >
         <Minus className="h-3 w-3" />
       </button>
@@ -113,23 +107,17 @@ const Stepper = ({ label, value, min, max, step = 1, suffix, onChange, darkMode,
             nudge(-step);
           }
         }}
-        className={cx(
-          'w-9 bg-transparent text-center text-xs font-bold tabular-nums focus:outline-none',
-          darkMode ? 'text-gray-100' : 'text-gray-900'
-        )}
+        className="w-7 bg-transparent text-center text-xs font-bold tabular-nums text-foreground rounded"
       />
       {suffix && (
-        <span className={cx('select-none text-[10px]', darkMode ? 'text-gray-500' : 'text-gray-400')}>{suffix}</span>
+        <span className="select-none text-[10px] text-muted-foreground">{suffix}</span>
       )}
       <button
         type="button"
         onClick={() => nudge(step)}
         disabled={disabled}
         aria-label={`Increase ${label}`}
-        className={cx(
-          'rounded p-0.5 transition-colors disabled:opacity-40',
-          darkMode ? 'text-gray-400 hover:bg-gray-800 hover:text-white' : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900'
-        )}
+        className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground disabled:opacity-40"
       >
         <Plus className="h-3 w-3" />
       </button>
@@ -137,13 +125,8 @@ const Stepper = ({ label, value, min, max, step = 1, suffix, onChange, darkMode,
   );
 };
 
-const selectClass = (darkMode) =>
-  cx(
-    'rounded border px-1.5 py-1 text-[11px] focus:outline-none focus:ring-1',
-    darkMode
-      ? 'border-gray-700 bg-gray-900 text-gray-200 focus:ring-sky-400'
-      : 'border-gray-300 bg-white text-gray-700 focus:ring-sky-500'
-  );
+const selectClass = () =>
+  'rounded border border-input bg-background/70 px-1.5 py-1 text-[11px] text-foreground';
 
 const MetronomeBar = ({ darkMode = false, disabled = false }) => {
   const {
@@ -192,13 +175,10 @@ const MetronomeBar = ({ darkMode = false, disabled = false }) => {
     <section
       data-testid="metronome-bar"
       aria-label="Metronome"
-      className={cx(
-        'mb-4 overflow-hidden rounded-xl border',
-        darkMode ? 'border-gray-700 bg-gray-950/30' : 'border-gray-200 bg-white'
-      )}
+      className="mb-3 overflow-hidden rounded-lg border border-border bg-secondary/35"
     >
-      {/* One horizontal row: transport, tempo, beats, indicator, options. */}
-      <div className="flex items-center gap-2 px-3 py-2">
+      {/* Wraps cleanly on narrow sidebars so Beats/Settings never clip. */}
+      <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5">
         <button
           type="button"
           onClick={toggle}
@@ -207,16 +187,10 @@ const MetronomeBar = ({ darkMode = false, disabled = false }) => {
           aria-pressed={playing}
           title={playing ? 'Stop metronome' : 'Start metronome'}
           className={cx(
-            'flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg transition-colors',
-            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 disabled:opacity-40',
-            darkMode ? 'focus-visible:ring-sky-300 focus-visible:ring-offset-gray-950' : 'focus-visible:ring-sky-500 focus-visible:ring-offset-white',
+            'flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md transition-colors disabled:opacity-40',
             playing
-              ? darkMode
-                ? 'bg-amber-500 text-gray-950'
-                : 'bg-amber-500 text-white'
-              : darkMode
-                ? 'bg-sky-600 text-white hover:bg-sky-500'
-                : 'bg-sky-600 text-white hover:bg-sky-700'
+              ? 'bg-amber-500 text-gray-950'
+              : 'bg-primary text-primary-foreground hover:opacity-90'
           )}
         >
           {playing ? <Square className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 translate-x-px" />}
@@ -255,15 +229,12 @@ const MetronomeBar = ({ darkMode = false, disabled = false }) => {
             data-testid="metronome-song-bpm"
             title={`Start at the song's tempo (${songBPM} BPM)`}
             className={cx(
-              'flex h-7 flex-shrink-0 items-center gap-1 rounded-lg border px-2 text-[10px] font-bold uppercase tracking-wide transition-colors disabled:opacity-40',
-              'focus-visible:outline-none focus-visible:ring-2',
+              'flex h-7 flex-shrink-0 items-center gap-1 rounded-md border px-2 text-[10px] font-bold uppercase tracking-wide transition-colors disabled:opacity-40',
               tempo === songBPM && playing
                 ? darkMode
                   ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
                   : 'border-amber-400 bg-amber-100 text-amber-800'
-                : darkMode
-                  ? 'border-gray-700 text-gray-400 hover:bg-gray-800 hover:text-gray-100 focus-visible:ring-sky-300'
-                  : 'border-gray-200 text-gray-500 hover:bg-gray-100 hover:text-gray-800 focus-visible:ring-sky-500'
+                : 'border-border text-muted-foreground hover:bg-secondary hover:text-foreground'
             )}
           >
             <span>song</span>
@@ -287,12 +258,10 @@ const MetronomeBar = ({ darkMode = false, disabled = false }) => {
           data-testid="metronome-options-toggle"
           title="Metronome options"
           className={cx(
-            'flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md transition-colors',
-            'focus-visible:outline-none focus-visible:ring-2',
-            darkMode
-              ? 'text-gray-400 hover:bg-gray-800 hover:text-gray-100 focus-visible:ring-sky-300'
-              : 'text-gray-500 hover:bg-gray-100 hover:text-gray-800 focus-visible:ring-sky-500',
-            showOptions && (darkMode ? 'bg-gray-800 text-sky-300' : 'bg-gray-100 text-sky-700')
+            'ml-auto flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md transition-colors',
+            showOptions
+              ? 'bg-secondary text-primary'
+              : 'text-muted-foreground hover:bg-secondary hover:text-foreground'
           )}
         >
           <Settings2 className="h-3.5 w-3.5" />
@@ -311,10 +280,7 @@ const MetronomeBar = ({ darkMode = false, disabled = false }) => {
         <div
           id="metronome-options"
           data-testid="metronome-options"
-          className={cx(
-            'flex flex-wrap items-center gap-x-4 gap-y-2 border-t px-3 py-2 text-[11px]',
-            darkMode ? 'border-gray-800 text-gray-300' : 'border-gray-100 text-gray-600'
-          )}
+          className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border px-3 py-2 text-[11px] text-muted-foreground"
         >
           <label className="flex items-center gap-2">
             <span className="font-semibold">Volume</span>
@@ -328,7 +294,7 @@ const MetronomeBar = ({ darkMode = false, disabled = false }) => {
               onMouseUp={(e) => setValue('volume', Number(e.target.value) / 100)}
               onTouchEnd={(e) => setValue('volume', Number(e.target.value) / 100)}
               onKeyUp={(e) => setValue('volume', Number(e.target.value) / 100)}
-              className="h-1 w-24 cursor-pointer accent-sky-500"
+              className="h-1 w-24 cursor-pointer accent-primary"
             />
             <span className="w-9 text-right tabular-nums">{Math.round(volume * 100)}%</span>
           </label>
@@ -400,12 +366,7 @@ const MetronomeBar = ({ darkMode = false, disabled = false }) => {
                     type="button"
                     disabled={disabled || playing}
                     onClick={() => fileInputs[slot].current?.click()}
-                    className={cx(
-                      'flex items-center gap-1 rounded border px-2 py-1 disabled:opacity-40',
-                      darkMode
-                        ? 'border-gray-700 text-gray-300 hover:bg-gray-800'
-                        : 'border-gray-300 text-gray-700 hover:bg-gray-50'
-                    )}
+                    className="flex items-center gap-1 rounded border border-border px-2 py-1 text-foreground hover:bg-secondary disabled:opacity-40"
                   >
                     <span className="font-semibold">{slot === 'hi' ? 'Accent' : 'Beat'}</span>
                     <span className="max-w-[9rem] truncate opacity-70">

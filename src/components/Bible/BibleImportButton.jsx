@@ -95,12 +95,12 @@ export default function BibleImportButton({
   }, [addBible, onImported, setActiveBible, showToast]);
 
   const sizeClasses = compact
-    ? 'px-2.5 py-1.5 text-[11px]'
+    ? 'px-2.5 py-1.5 text-[11px] whitespace-nowrap'
     : 'w-full justify-center px-4 py-2.5 text-sm';
 
   const colorClasses = darkMode
-    ? 'border-blue-500/40 bg-blue-500/15 text-blue-200 hover:bg-blue-500/25'
-    : 'border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100';
+    ? 'border-primary/40 bg-primary/15 text-primary hover:bg-primary/25'
+    : 'border-primary/35 bg-primary/10 text-primary hover:bg-primary/15';
 
   return (
     <>

@@ -988,7 +988,7 @@ export default function LyricsList({
 
   const sectionChips = hasSections ? (
     <div
-      className={`px-4 py-3.5 flex flex-wrap gap-2 sticky top-0 z-20 border-b ${darkMode ? 'bg-gray-900/95 border-gray-800' : 'bg-white/95 border-gray-200'}`}
+      className="px-4 py-2.5 flex flex-wrap gap-1.5 sticky top-0 z-20 border-b border-border bg-card"
     >
       {lyricsSections.map((section) => {
         const isActive = section.id && section.id === activeSectionId;
@@ -996,11 +996,9 @@ export default function LyricsList({
           <button
             key={section.id}
             onClick={() => handleSectionJump(section)}
-            className={`text-xs px-4 py-1 rounded-full border transition-colors ${isActive
-              ? 'bg-blue-500 text-white border-blue-500'
-              : darkMode
-                ? 'bg-gray-800 text-gray-200 border-gray-700 hover:border-gray-500'
-                : 'bg-gray-100 text-gray-700 border-gray-300 hover:border-gray-400'
+            className={`text-[11px] font-semibold tracking-wide px-2.5 py-1 rounded-md border transition-colors ${isActive
+              ? 'bg-primary text-primary-foreground border-primary'
+              : 'bg-secondary/70 text-secondary-foreground border-border hover:bg-secondary'
               }`}
           >
             {getCleanSectionLabel(section.label).toUpperCase()}
@@ -1044,9 +1042,11 @@ export default function LyricsList({
       return (
         <div data-line-index={index} style={adjustedStyle}>
           {sectionLabel && (
-            <div className={`text-xs font-semibold mb-3 flex items-center gap-2 ${isActiveSection ? (darkMode ? 'text-green-400' : 'text-green-600') : (darkMode ? 'text-gray-300' : 'text-gray-600')}`}>
-              <span className="uppercase tracking-wide">{sectionLabel.toUpperCase ? sectionLabel.toUpperCase() : sectionLabel}</span>
-              <span className="h-px flex-1 bg-gray-300 opacity-60" />
+            <div className="mb-2.5 flex items-center gap-2">
+              <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${isActiveSection ? 'border-primary/50 bg-primary/15 text-primary' : 'border-border bg-secondary/70 text-muted-foreground'}`}>
+                {sectionLabel.toUpperCase ? sectionLabel.toUpperCase() : sectionLabel}
+              </span>
+              <span className="h-px flex-1 bg-border" />
             </div>
           )}
           {isDesktopApp ? (
@@ -1063,10 +1063,13 @@ export default function LyricsList({
                 onMouseLeave={() => setHoveredLineIndex(null)}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">{renderLine(line, index)}</div>
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                    <span aria-hidden="true" className={`mt-0.5 inline-flex h-5 min-w-[1.35rem] shrink-0 items-center justify-center rounded px-1 font-mono text-[11px] font-semibold tabular-nums ${index === selectedLine && showSelectedLineHighlight ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground'}`}>{index + 1}</span>
+                    <div className="min-w-0 flex-1">{renderLine(line, index)}</div>
+                  </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    {previewMode && index === previewSelectedLine && <PreviewBadge lineIndex={index} />}
-                    {index === selectedLine && showSelectedLineHighlight && <LiveBadge lineIndex={index} />}
+                    {previewMode && index === previewSelectedLine && <PreviewBadge lineIndex={index} darkMode={darkMode} />}
+                    {index === selectedLine && showSelectedLineHighlight && <LiveBadge lineIndex={index} darkMode={darkMode} />}
                   </div>
                 </div>
 
@@ -1079,10 +1082,8 @@ export default function LyricsList({
                       onMouseLeave={() => setHoveredButtonIndex(null)}
                       className={`absolute top-1.5 right-1.5 rounded-md shadow-sm flex items-center transition-all duration-200 ease-in-out ${hoveredButtonIndex === index ? 'p-1.5 gap-1.5' : 'p-1.5'
                         } ${index === selectedLine
-                          ? 'bg-blue-500 hover:bg-blue-600 text-white border border-blue-400'
-                          : darkMode
-                            ? 'bg-gray-800 hover:bg-gray-900 text-gray-100 border border-gray-600'
-                            : 'bg-white hover:bg-gray-50 text-gray-700 border border-gray-300'
+                          ? 'bg-primary hover:bg-primary/90 text-primary-foreground border border-primary'
+                          : 'bg-card hover:bg-secondary text-foreground border border-border'
                         }`}
                     >
                       <Ungroup className="w-3.5 h-3.5 flex-shrink-0" />
@@ -1112,10 +1113,13 @@ export default function LyricsList({
               onMouseLeave={() => setHoveredLineIndex(null)}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0 flex-1">{renderLine(line, index)}</div>
+                <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <span aria-hidden="true" className={`mt-0.5 inline-flex h-5 min-w-[1.35rem] shrink-0 items-center justify-center rounded px-1 font-mono text-[11px] font-semibold tabular-nums ${index === selectedLine && showSelectedLineHighlight ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground'}`}>{index + 1}</span>
+                  <div className="min-w-0 flex-1">{renderLine(line, index)}</div>
+                </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  {previewMode && index === previewSelectedLine && <PreviewBadge lineIndex={index} />}
-                  {index === selectedLine && showSelectedLineHighlight && <LiveBadge lineIndex={index} />}
+                  {previewMode && index === previewSelectedLine && <PreviewBadge lineIndex={index} darkMode={darkMode} />}
+                  {index === selectedLine && showSelectedLineHighlight && <LiveBadge lineIndex={index} darkMode={darkMode} />}
                 </div>
               </div>
 
@@ -1185,9 +1189,11 @@ export default function LyricsList({
         return (
           <div key={line?.id || `line_${i}`} className="px-4">
             {sectionLabel && (
-              <div className={`text-xs font-semibold mb-2 flex items-center gap-2 ${isActiveSection ? (darkMode ? 'text-green-400' : 'text-green-500') : (darkMode ? 'text-gray-300' : 'text-gray-600')}`}>
-                <span className="uppercase tracking-wide">{sectionLabel.toUpperCase ? sectionLabel.toUpperCase() : sectionLabel}</span>
-                <span className="h-px flex-1 bg-gray-300 opacity-60" />
+              <div className="mb-2 flex items-center gap-2">
+                <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${isActiveSection ? 'border-primary/50 bg-primary/15 text-primary' : 'border-border bg-secondary/70 text-muted-foreground'}`}>
+                  {sectionLabel.toUpperCase ? sectionLabel.toUpperCase() : sectionLabel}
+                </span>
+                <span className="h-px flex-1 bg-border" />
               </div>
             )}
             {isDesktopApp ? (
@@ -1205,10 +1211,13 @@ export default function LyricsList({
                   onMouseLeave={() => setHoveredLineIndex(null)}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">{renderLine(line, i)}</div>
+                    <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                      <span aria-hidden="true" className={`mt-0.5 inline-flex h-5 min-w-[1.35rem] shrink-0 items-center justify-center rounded px-1 font-mono text-[11px] font-semibold tabular-nums ${i === selectedLine && showSelectedLineHighlight ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground'}`}>{i + 1}</span>
+                      <div className="min-w-0 flex-1">{renderLine(line, i)}</div>
+                    </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      {previewMode && i === previewSelectedLine && <PreviewBadge lineIndex={i} />}
-                      {i === selectedLine && showSelectedLineHighlight && <LiveBadge lineIndex={i} />}
+                      {previewMode && i === previewSelectedLine && <PreviewBadge lineIndex={i} darkMode={darkMode} />}
+                      {i === selectedLine && showSelectedLineHighlight && <LiveBadge lineIndex={i} darkMode={darkMode} />}
                     </div>
                   </div>
 
@@ -1221,10 +1230,8 @@ export default function LyricsList({
                         onMouseLeave={() => setHoveredButtonIndex(null)}
                         className={`absolute top-1.5 right-1.5 rounded-md shadow-sm flex items-center transition-all duration-200 ease-in-out ${hoveredButtonIndex === i ? 'p-1.5 gap-1.5' : 'p-1.5'
                           } ${i === selectedLine
-                            ? 'bg-blue-500 hover:bg-blue-600 text-white border border-blue-400'
-                            : darkMode
-                              ? 'bg-gray-800 hover:bg-gray-900 text-gray-100 border-gray-600'
-                              : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-300'
+                            ? 'bg-primary hover:bg-primary/90 text-primary-foreground border border-primary'
+                            : 'bg-card hover:bg-secondary text-foreground border border-border'
                           }`}
                       >
                         <Ungroup className="w-3.5 h-3.5 flex-shrink-0" />
@@ -1255,10 +1262,13 @@ export default function LyricsList({
                 onMouseLeave={() => setHoveredLineIndex(null)}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">{renderLine(line, i)}</div>
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                    <span aria-hidden="true" className={`mt-0.5 inline-flex h-5 min-w-[1.35rem] shrink-0 items-center justify-center rounded px-1 font-mono text-[11px] font-semibold tabular-nums ${i === selectedLine && showSelectedLineHighlight ? 'bg-primary text-primary-foreground' : 'bg-secondary text-muted-foreground'}`}>{i + 1}</span>
+                    <div className="min-w-0 flex-1">{renderLine(line, i)}</div>
+                  </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    {previewMode && i === previewSelectedLine && <PreviewBadge lineIndex={i} />}
-                    {i === selectedLine && showSelectedLineHighlight && <LiveBadge lineIndex={i} />}
+                    {previewMode && i === previewSelectedLine && <PreviewBadge lineIndex={i} darkMode={darkMode} />}
+                    {i === selectedLine && showSelectedLineHighlight && <LiveBadge lineIndex={i} darkMode={darkMode} />}
                   </div>
                 </div>
 
@@ -1269,10 +1279,8 @@ export default function LyricsList({
                     onMouseLeave={() => setHoveredButtonIndex(null)}
                     className={`absolute top-1.5 right-1.5 rounded-md shadow-sm flex items-center transition-all duration-200 ease-in-out ${hoveredButtonIndex === i ? 'p-1.5 gap-1.5' : 'p-1.5'
                       } ${i === selectedLine
-                        ? 'bg-blue-500 hover:bg-blue-600 text-white border border-blue-400'
-                        : darkMode
-                          ? 'bg-gray-800 hover:bg-gray-900 text-gray-100 border-gray-600'
-                          : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-300'
+                        ? 'bg-primary hover:bg-primary/90 text-primary-foreground border border-primary'
+                        : 'bg-card hover:bg-secondary text-foreground border border-border'
                       }`}
                   >
                     <Ungroup className="w-3.5 h-3.5 flex-shrink-0" />
