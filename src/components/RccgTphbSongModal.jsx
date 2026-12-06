@@ -213,11 +213,11 @@ const RccgTphbSongModal = ({ isOpen, onClose, darkMode, onImportLyrics, emitSetl
   const handleSongClick = async (song) => {
     if (activeSongId) return;
     setActiveSongId(song.id);
-    setActiveAction('display');
+    setActiveAction('load');
     setError(null);
     try {
       const songData = await fetchSongLyrics(song.id);
-      const success = await importSong(songData, 'display');
+      const success = await importSong(songData, 'load');
       if (success !== false) {
         resetState();
         onClose?.();

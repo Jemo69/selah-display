@@ -25,7 +25,7 @@ export const useLyricsHotReload = ({
   const contentMode = useLyricsStore((s) => s.contentMode);
   const hotReloadEnabled = useLyricsStore((s) => s.hotReloadEnabled ?? true);
 
-  const stateRef = useRef({ filePath: '', rawContent: '', selectedLine: null });
+  const stateRef = useRef({ filePath: '' });
   const reloadInFlight = useRef(false);
   const lastReloadAt = useRef(0);
 
@@ -34,8 +34,6 @@ export const useLyricsHotReload = ({
     const s = useLyricsStore.getState();
     stateRef.current = {
       filePath: s.songMetadata?.filePath || '',
-      rawContent: s.rawLyricsContent || '',
-      selectedLine: s.selectedLine,
     };
   });
 

@@ -74,14 +74,20 @@ const ObsDock = () => {
       if (typeof state.selectedLine === 'number' || state.selectedLine == null) setSelectedLine(state.selectedLine);
       if (typeof state.isOutputOn === 'boolean') setIsOutputOn(state.isOutputOn);
     });
-    socket.on('lyricsLoad', (lines) => {
-      if (Array.isArray(lines)) setLyrics(lines);
+    socket.on('lyricsLoad', (payload) => {
+      const incomingLines = Array.isArray(payload)
+        ? payload
+        : (Array.isArray(payload?.lyrics) ? payload.lyrics : null);
+      if (incomingLines) {
+        setLyrics(incomingLines);
+        setSelectedLine(null);
+      }
     });
     socket.on('fileNameUpdate', (name) => {
       if (typeof name === 'string') setLyricsFileName(name);
     });
     socket.on('lineUpdate', ({ index } = {}) => {
-      if (typeof index === 'number') setSelectedLine(index);
+      if (index === null || typeof index === 'number') setSelectedLine(index ?? null);
     });
     socket.on('outputToggle', (state) => {
       setIsOutputOn(state === true || state === 'true' || state === 1);

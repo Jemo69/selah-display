@@ -33,12 +33,16 @@ const LiteController = () => {
   );
 
   const handlePrev = useCallback(() => {
-    if (!hasLyrics || selectedLine <= 0) return;
+    if (!hasLyrics) return;
+    if (selectedLine == null) return handleLineSelect(0);
+    if (selectedLine <= 0) return;
     handleLineSelect(selectedLine - 1);
   }, [hasLyrics, selectedLine, handleLineSelect]);
 
   const handleNext = useCallback(() => {
-    if (!hasLyrics || selectedLine >= lyrics.length - 1) return;
+    if (!hasLyrics) return;
+    if (selectedLine == null) return handleLineSelect(0);
+    if (selectedLine >= lyrics.length - 1) return;
     handleLineSelect(selectedLine + 1);
   }, [hasLyrics, selectedLine, lyrics, handleLineSelect]);
 
