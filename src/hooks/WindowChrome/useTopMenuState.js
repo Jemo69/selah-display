@@ -5,7 +5,7 @@ const DEFAULT_MENU_CONFIG = {
   edit: { count: 7, sub: [] },
   view: { count: 7, sub: [] },
   window: { count: 5, sub: [] },
-  help: { count: 5, sub: [] },
+  help: { count: 8, sub: [] },
 };
 
 const PINNED_REASONS = new Set(['click', 'keyboard']);

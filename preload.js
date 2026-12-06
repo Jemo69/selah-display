@@ -110,6 +110,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   outputAutomation: {
     fire: (payload) => ipcRenderer.invoke('output-automation:fire', payload),
   },
+  httpAction: {
+    fire: (payload) => ipcRenderer.invoke('http-action:fire', payload),
+  },
   onOpenLyricsFromPath: (callback) => {
     const channel = 'open-lyrics-from-path';
     ipcRenderer.removeAllListeners(channel);
@@ -447,6 +450,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   serviceLog: {
     today: () => ipcRenderer.invoke('service-log:today'),
     revealToday: () => ipcRenderer.invoke('service-log:reveal-today'),
+  },
+  mcp: {
+    getInfo: () => ipcRenderer.invoke('mcp:get-info'),
   },
 });
 

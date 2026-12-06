@@ -2,11 +2,16 @@ import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
-import { Trash2, Monitor, Zap, Keyboard, Settings, ScreenShare, AlertTriangle, X, Trash, Layers, Sparkles, Gauge, BookOpen, ListMusic, LayoutPanelLeft, Palette, FlaskConical, FileText, Radio } from 'lucide-react';
+import { Globe, Trash2, Monitor, Database, Zap, Keyboard, Settings, ScreenShare, AlertTriangle, X, Trash, Layers, Sparkles, Gauge, BookOpen, ListMusic, LayoutPanelLeft, Send, Crosshair, Palette, FlaskConical, FileText, Radio, GraduationCap, Plug } from 'lucide-react';
 import { formatForDisplay } from '@tanstack/hotkeys';
+import useRccgTphbStore from '../context/RccgTphbStore';
 import useToast from '../hooks/useToast';
-import { useOutputAutomationState, useOutputRegistry, usePerformanceSettings, useFreeNotesEnabled, useBibleVerseEditorEnabled, useBibleTextScopeEnabled } from '../hooks/useStoreSelectors';
+import useHttpActionRunner from '../hooks/useHttpActionRunner';
+import { useOutputAutomationState, useOutputRegistry, usePerformanceSettings, useHttpActionButtonsState, useFHintEnabled, useFreeNotesEnabled, useBibleVerseEditorEnabled, useBibleTextScopeEnabled, useSchedulerEnabled } from '../hooks/useStoreSelectors';
 import { buildOutputAutomationTemplate, runOutputAutomationAction } from '../utils/outputAutomation';
+import { buildHttpExample, inspectHttpActionConfig } from '../utils/httpAction';
+import { normalizeHttpVariables } from '../utils/httpActionVariables';
+import HttpActionVariablesEditor from './HttpActionVariablesEditor';
 import { Textarea } from '@/components/ui/textarea';
 import { createLogger } from '../utils/logger.js';
 import useHotkeysStore from '../context/HotkeysStore';
@@ -21,6 +26,9 @@ import { outputTemplates, bibleTemplates, freeNoteTemplates, stageTemplates } fr
 import { useOutputTemplateSync } from '../hooks/useOutputTemplateSync';
 import BibleImportButton from './Bible/BibleImportButton';
 import DiagnosticsSection from './DiagnosticsSection';
+import McpSettingsSection from './McpSettingsSection';
+import OnboardSection from './Onboarding/OnboardSection';
+import { useOnboardStore, ROLE_HIDDEN } from '../context/OnboardStore';
 import SpeechSettingsSection from './Speech/SpeechSettingsSection';
 import useSpeechStore from '../context/SpeechStore';
 
@@ -98,6 +106,95 @@ const KeyboardShortcutsSection = ({ darkMode }) => {
             </div>
           </div>
         ))}
+      </div>
+    </div>
+  );
+};
+
+const RccgTphbSettings = ({ darkMode }) => {
+  const { apiKey, baseUrl, isConnected, setApiKey, setBaseUrl, clearCredentials } = useRccgTphbStore();
+  const { showToast } = useToast();
+  const [baseUrlInput, setBaseUrlInput] = React.useState(baseUrl);
+  const [apiKeyInput, setApiKeyInput] = React.useState(apiKey);
+  const [verifying, setVerifying] = React.useState(false);
+
+  React.useEffect(() => {
+    setBaseUrlInput(baseUrl);
+    setApiKeyInput(apiKey);
+  }, [baseUrl, apiKey]);
+
+  const normalizeUrl = (url) => (url || '').replace(/\/+$/, '');
+
+  const handleSave = React.useCallback(() => {
+    const url = normalizeUrl(baseUrlInput);
+    const key = apiKeyInput.trim();
+    if (!url) {
+      showToast({ title: 'Missing base URL', message: 'Enter the RCCGTPHB API base URL.', variant: 'warning' });
+      return;
+    }
+    setBaseUrl(url);
+    setApiKey(key);
+    showToast({ title: 'RCCGTPHB settings saved', message: 'The database connection details were updated.', variant: 'success' });
+  }, [apiKeyInput, baseUrlInput, setApiKey, setBaseUrl, showToast]);
+
+  const handleClear = React.useCallback(() => {
+    clearCredentials();
+    setBaseUrlInput('');
+    setApiKeyInput('');
+    showToast({ title: 'Credentials cleared', message: 'RCCGTPHB API key and base URL were removed.', variant: 'success' });
+  }, [clearCredentials, showToast]);
+
+  const handleTest = React.useCallback(async () => {
+    const url = normalizeUrl(baseUrlInput);
+    const key = apiKeyInput.trim();
+    if (!url || !key) {
+      showToast({ title: 'Missing details', message: 'Enter the base URL and API key before testing.', variant: 'warning' });
+      return;
+    }
+    setVerifying(true);
+    try {
+      const res = await fetch(`${url}/health`, { headers: { Authorization: `Bearer ${key}` } });
+      if (res.ok) {
+        showToast({ title: 'Connection successful', message: 'RCCGTPHB database responded.', variant: 'success' });
+      } else {
+        showToast({ title: 'Connection failed', message: `Server responded with ${res.status}.`, variant: 'error' });
+      }
+    } catch (err) {
+      showToast({ title: 'Connection failed', message: err.message || 'Unable to reach the server.', variant: 'error' });
+    } finally {
+      setVerifying(false);
+    }
+  }, [apiKeyInput, baseUrlInput, showToast]);
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h3 className={`text-base font-semibold flex items-center gap-2 ${darkMode ? 'text-white' : 'text-gray-900'}`}>
+          <Globe className="w-5 h-5" /> RCCGTPHB Database
+        </h3>
+        <p className={`text-xs mt-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Connect to your RCCGTPHB song database via API.</p>
+      </div>
+      <div className={`rounded-xl border p-5 space-y-4 ${darkMode ? 'border-gray-800 bg-gray-900/50' : 'border-gray-200 bg-gray-50/80'}`}>
+        <div className="flex items-center justify-between">
+          <span className={`text-xs font-semibold uppercase tracking-wide ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Status</span>
+          <span className={`flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide px-2.5 py-1 rounded-full ${isConnected ? (darkMode ? 'bg-[#8FCE72]/15 text-[#8FCE72] border border-[#8FCE72]/30' : 'bg-[#8FCE72]/10 text-[#2d6a24] border border-[#8FCE72]/20') : (darkMode ? 'bg-[#E06C75]/15 text-[#E06C75] border border-[#E06C75]/30' : 'bg-[#E06C75]/10 text-[#8B2230] border border-[#E06C75]/20')}`}>
+            <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-green-500 animate-pulse' : 'bg-red-500'}`} />
+            {isConnected ? 'Connected' : 'Not connected'}
+          </span>
+        </div>
+        <div className="space-y-2">
+          <label className={`text-xs font-semibold uppercase tracking-wide ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Base URL</label>
+          <Input type="url" value={baseUrlInput} onChange={(e) => setBaseUrlInput(e.target.value)} placeholder="https://your-rccgtphb-api.com" className={darkMode ? 'bg-gray-950 border-gray-800 text-gray-100' : ''} />
+        </div>
+        <div className="space-y-2">
+          <label className={`text-xs font-semibold uppercase tracking-wide ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>API Key</label>
+          <Input type="password" value={apiKeyInput} onChange={(e) => setApiKeyInput(e.target.value)} placeholder="sk_live_..." className={darkMode ? 'bg-gray-950 border-gray-800 text-gray-100' : ''} />
+        </div>
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button variant="secondary" size="sm" onClick={handleSave}>Save</Button>
+          <Button variant="outline" size="sm" onClick={handleTest} disabled={verifying}>{verifying ? 'Testing...' : 'Test connection'}</Button>
+          <Button variant="ghost" size="sm" onClick={handleClear} className="text-red-500 hover:text-red-400 hover:bg-red-500/10"><Trash2 className="w-3.5 h-3.5 mr-1" />Clear</Button>
+        </div>
       </div>
     </div>
   );
@@ -183,6 +280,7 @@ const AutomationSection = ({ darkMode }) => {
     <div className="space-y-5">
       <div>
         <h3 className={`text-base font-semibold flex items-center gap-2 ${darkMode ? 'text-white' : 'text-gray-900'}`}><Zap className="w-5 h-5" /> Output Automation</h3>
+        <p className={`text-xs mt-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Run HTTP actions when output turns on or off. Chain multiple endpoints.</p>
       </div>
       <div className="space-y-4 max-h-[56vh] overflow-y-auto pr-1">
         {outputActions.map((action, index) => (
@@ -197,6 +295,97 @@ const AutomationSection = ({ darkMode }) => {
         )}
       </div>
       <Button variant="secondary" onClick={addOutputAction} className="w-full"><span className="mr-2">+</span> Add Action</Button>
+    </div>
+  );
+};
+
+const METHOD_OPTIONS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+const HttpActionCard = ({ button, index, darkMode, onUpdate, onRemove, onTest }) => {
+  const example = React.useMemo(() => buildHttpExample(button), [button]);
+  const check = React.useMemo(() => inspectHttpActionConfig(button), [button]);
+  const { headerCheck, bodyCheck, urlError: urlErr } = check;
+  const variableCount = normalizeHttpVariables(button.variables).length;
+  return (
+    <div className={`rounded-xl border p-4 ${darkMode ? 'border-gray-800 bg-gray-900/50' : 'border-gray-200 bg-white'}`}>
+      <div className="flex items-center justify-between mb-3">
+        <span className={`text-xs font-semibold uppercase tracking-wide flex items-center gap-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>
+          <span className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold ${darkMode ? 'bg-gray-800 text-gray-300' : 'bg-gray-100 text-gray-600'}`}>{index + 1}</span>
+          HTTP Button {index + 1}
+        </span>
+        <Button variant="ghost" size="sm" onClick={() => onRemove(button.id)} className="h-6 px-2 text-red-500 hover:text-red-400 hover:bg-red-500/10">Remove</Button>
+      </div>
+      <div className="space-y-3">
+        <div className="space-y-2">
+          <label className={`text-xs font-semibold uppercase tracking-wide ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Button label</label>
+          <Input value={button.label || ''} onChange={(e) => onUpdate(button.id, { label: e.target.value })} placeholder="e.g. Trigger ATEM" className={darkMode ? 'bg-gray-950 border-gray-800 text-gray-100' : ''} />
+        </div>
+        <div className="space-y-2">
+          <label className={`text-xs font-semibold uppercase tracking-wide ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>URL</label>
+          <Input value={button.url || ''} onChange={(e) => onUpdate(button.id, { url: e.target.value })} placeholder="http://192.168.1.50:8080/trigger" className={darkMode ? `bg-gray-950 text-gray-100 ${urlErr ? 'border-red-500 focus-visible:ring-red-500' : 'border-gray-800'}` : urlErr ? 'border-red-500 focus-visible:ring-red-500' : ''} />
+          {urlErr && <p className="text-[11px] text-red-500">✕ {urlErr}</p>}
+        </div>
+        <div className="space-y-2">
+          <label className={`text-xs font-semibold uppercase tracking-wide ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Method</label>
+          <select value={button.method || 'POST'} onChange={(e) => onUpdate(button.id, { method: e.target.value })} className={`w-full h-9 rounded-md border px-3 text-sm ${darkMode ? 'border-gray-700 bg-gray-950 text-gray-100' : 'border-gray-200 bg-white text-gray-900'}`}>
+            {METHOD_OPTIONS.map((m) => <option key={m} value={m}>{m}</option>)}
+          </select>
+        </div>
+        <div className="space-y-2">
+          <label className={`text-xs font-semibold uppercase tracking-wide ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Headers <span className="normal-case font-normal opacity-60">(JSON or Key: Value lines)</span></label>
+          <Textarea value={button.headers || ''} onChange={(e) => onUpdate(button.id, { headers: e.target.value })} placeholder={'{\n  "Content-Type": "application/json"\n}'} rows={3} className={`${darkMode ? 'bg-gray-950 text-gray-100 font-mono text-xs' : 'font-mono text-xs'} ${!headerCheck.valid ? 'border-red-500 focus-visible:ring-red-500' : darkMode ? 'border-gray-800' : ''}`} />
+          {!headerCheck.valid ? <p className="text-[11px] text-red-500">✕ {headerCheck.error}</p> : String(button.headers || '').trim() ? <p className="text-[11px] text-emerald-500">✓ Valid JSON</p> : null}
+        </div>
+        <div className="space-y-2">
+          <label className={`text-xs font-semibold uppercase tracking-wide ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>Body {String(button.body || '').trim() && (String(button.headers || '').toLowerCase().includes('application/json') || String(button.body || '').trim().startsWith('{') || String(button.body || '').trim().startsWith('[')) ? <span className="normal-case font-normal opacity-60">(JSON validated)</span> : null}</label>
+          <Textarea value={button.body || ''} onChange={(e) => onUpdate(button.id, { body: e.target.value })} placeholder='{"action":"next"}' rows={3} className={`${darkMode ? 'bg-gray-950 text-gray-100 font-mono text-xs' : 'font-mono text-xs'} ${!bodyCheck.valid ? 'border-red-500 focus-visible:ring-red-500' : darkMode ? 'border-gray-800' : ''}`} />
+          {!bodyCheck.valid ? <p className="text-[11px] text-red-500">✕ {bodyCheck.error}</p> : String(button.body || '').trim() ? <p className="text-[11px] text-emerald-500">✓ Valid JSON</p> : <p className={`text-[11px] ${darkMode ? 'text-gray-500' : 'text-gray-500'}`}>Invalid JSON will block firing.</p>}
+        </div>
+        <details className="group"><summary className={`cursor-pointer text-xs font-medium ${darkMode ? 'text-gray-400 hover:text-gray-200' : 'text-gray-500 hover:text-gray-700'}`}>Example request</summary><pre className={`mt-2 overflow-x-auto rounded-lg border p-3 text-[11px] ${darkMode ? 'border-gray-800 bg-gray-950 text-gray-200' : 'border-gray-200 bg-white text-gray-700'}`}>{example}</pre></details>
+        <div className="border-t pt-3">
+          <HttpActionVariablesEditor button={button} darkMode={darkMode} onChange={(patch) => onUpdate(button.id, patch)} />
+        </div>
+        <div className="flex gap-2 items-center">
+          <Button variant="outline" size="sm" onClick={() => onTest(button)} disabled={!headerCheck.valid || !bodyCheck.valid || !!urlErr} title={(!headerCheck.valid || !bodyCheck.valid || !!urlErr) ? 'Fix JSON/URL errors first' : undefined}>Test</Button>
+          <span className={`text-[11px] ${!headerCheck.valid || !bodyCheck.valid || !!urlErr ? 'text-red-500' : darkMode ? 'text-gray-500' : 'text-gray-400'}`}>
+            {!headerCheck.valid || !bodyCheck.valid || !!urlErr
+              ? 'Fix errors before firing'
+              : variableCount
+                ? `Asks for ${variableCount} value${variableCount === 1 ? '' : 's'} before sending`
+                : 'Valid JSON — ready to fire'}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const HttpActionsSection = ({ darkMode }) => {
+  const { buttons, addButton, removeButton, updateButton } = useHttpActionButtonsState();
+  const runHttpAction = useHttpActionRunner();
+
+  return (
+    <div className="space-y-5">
+      <div>
+        <h3 className={`text-base font-semibold flex items-center gap-2 ${darkMode ? 'text-white' : 'text-gray-900'}`}><Send className="w-5 h-5" /> HTTP Actions</h3>
+        <p className={`text-xs mt-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Manual buttons that appear next to <span className="font-semibold">Bible sidebar</span> in the header. One click = one HTTP request (not on/off). Add variables to an action and it will ask for your input before each request.</p>
+      </div>
+      <div className="space-y-4 max-h-[56vh] overflow-y-auto pr-1">
+        {buttons.map((b, idx) => (
+          <HttpActionCard key={b.id} button={b} index={idx} darkMode={darkMode} onUpdate={updateButton} onRemove={removeButton} onTest={(button) => runHttpAction(button, { darkMode })} />
+        ))}
+        {buttons.length === 0 && (
+          <div className={`text-center py-10 rounded-xl border border-dashed ${darkMode ? 'border-gray-800 bg-gray-900/30 text-gray-500' : 'border-gray-200 bg-gray-50 text-gray-400'}`}>
+            <Send className="w-8 h-8 mx-auto mb-3 opacity-40" />
+            <p className="text-sm">No HTTP buttons yet</p>
+            <p className="text-xs mt-1">Add one — it will appear as a pill next to Bible sidebar. Click the body to fire.</p>
+          </div>
+        )}
+      </div>
+      <Button variant="secondary" onClick={addButton} className="w-full"><span className="mr-2">+</span> Add HTTP Button</Button>
+      {buttons.length > 0 && (
+        <p className={`text-[11px] leading-relaxed ${darkMode ? 'text-gray-500' : 'text-gray-400'}`}>Tip: each button is a single configurable HTTP request (label / URL / method / headers / body / variables). Use <span className="font-mono">Test</span> to verify, then use the pill in the main header — press its body to fire. A button with no variables sends straight away.</p>
+      )}
     </div>
   );
 };
@@ -729,6 +918,53 @@ const InterfaceSection = ({ darkMode }) => {
   );
 };
 
+const FHintSection = ({ darkMode }) => {
+  const { enabled, setEnabled } = useFHintEnabled();
+  // Close hint mode if disabling while active — overlay listens to store but we also hint
+  const toggle = () => setEnabled(!enabled);
+  return (
+    <div className="space-y-5">
+      <div>
+        <h3 className={`text-base font-semibold flex items-center gap-2 ${darkMode ? 'text-white' : 'text-gray-900'}`}><Crosshair className="w-5 h-5" /> F Highlight Mode</h3>
+        <p className={`text-xs mt-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Vimium-style hints — press <span className={`font-mono font-bold px-1.5 py-0.5 rounded text-xs ${darkMode ? 'bg-gray-800 text-[#FFE66D] border border-gray-700' : 'bg-gray-900 text-[#FFE66D] border border-gray-800'}`}>F</span> to show clickable hints, then press the hint letters to click without using the mouse.</p>
+      </div>
+
+      <button
+        type="button"
+        onClick={toggle}
+        className={`w-full text-left flex items-center justify-between gap-4 rounded-xl border p-4 transition-all ${darkMode ? 'bg-[#282946]/40 border-[#282946] text-gray-100' : 'bg-white border-gray-200 text-gray-900'}`}
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className={`text-sm font-medium ${darkMode ? 'text-white' : 'text-gray-900'}`}>Enable F Highlight Mode</span>
+            <span className={`text-[10px] font-bold uppercase tracking-widest px-1.5 py-0.5 rounded ${enabled ? (darkMode ? 'bg-[#FFE66D]/15 text-[#FFE66D] border border-[#FFE66D]/20' : 'bg-[#FFE66D]/20 text-[#8B6914] border border-[#FFE66D]/30') : (darkMode ? 'bg-gray-800 text-gray-500 border border-gray-700' : 'bg-gray-100 text-gray-500 border border-gray-200')}`}>{enabled ? 'ON' : 'OFF'}</span>
+          </div>
+          <p className={`text-xs mt-1 leading-relaxed ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>When enabled, pressing <span className="font-mono font-semibold">F</span> (while not typing in an input) overlays yellow hints on every button and link. Press the hint to click. Press <span className="font-mono font-semibold">ESC</span> or <span className="font-mono font-semibold">F</span> again to dismiss.</p>
+        </div>
+        <Switch checked={enabled} onCheckedChange={toggle} />
+      </button>
+
+      <div className={`rounded-xl border p-4 ${darkMode ? 'bg-[#111231]/60 border-[#282946]' : 'bg-gray-50 border-gray-200'}`}>
+        <div className={`text-xs font-semibold uppercase tracking-wide mb-2 ${darkMode ? 'text-gray-300' : 'text-gray-600'}`}>How to use</div>
+        <ol className={`text-xs leading-relaxed list-decimal list-inside space-y-1.5 ${darkMode ? 'text-gray-400' : 'text-gray-600'}`}>
+          <li>Focus the control panel so no input is active.</li>
+          <li>Press <span className={`font-mono font-bold px-1 py-0.5 rounded ${darkMode ? 'bg-gray-800 text-white border border-gray-700' : 'bg-white text-gray-900 border border-gray-200'}`}>F</span> — yellow badges appear on clickable elements.</li>
+          <li>Press the letters shown on a badge (e.g. <span className="font-mono font-bold text-[#FFE66D] bg-black px-1 py-0.5 rounded">A</span> or <span className="font-mono font-bold text-[#FFE66D] bg-black px-1 py-0.5 rounded">AD</span> when many buttons exist) to click it.</li>
+          <li>Press <span className="font-mono font-semibold">ESC</span> to exit without clicking, or click the dim backdrop.</li>
+        </ol>
+        <p className={`text-[11px] mt-3 leading-relaxed ${darkMode ? 'text-gray-500' : 'text-gray-500'}`}>Tip: Works on toolbar buttons, tabs, switches, and links — in both the control panel and song canvas. It is disabled automatically while typing in any text field.</p>
+      </div>
+
+      <div className={`rounded-xl p-3.5 border flex gap-3 ${darkMode ? 'bg-blue-900/10 border-blue-800/30 text-blue-200/80' : 'bg-blue-50 border-blue-200 text-blue-800'}`}>
+        <Keyboard className="w-4 h-4 shrink-0 mt-0.5" />
+        <div className="text-xs leading-relaxed">
+          <span className="font-semibold">Like Vimium:</span> This is the same idea as the Vimium extension — <span className="font-mono">F</span> = hint mode, no mouse needed.
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const ModeTemplatesSection = ({ darkMode }) => {
   const { outputs } = useOutputRegistry();
   const { enabled: freeNotesEnabled } = useFreeNotesEnabled();
@@ -964,6 +1200,7 @@ const ModeTemplatesSection = ({ darkMode }) => {
 
 const ExperimentalSection = ({ darkMode }) => {
   const { enabled: freeNotesEnabled, setEnabled: setFreeNotesEnabled } = useFreeNotesEnabled();
+  const { enabled: schedulerEnabled, setEnabled: setSchedulerEnabled } = useSchedulerEnabled();
   const { enabled: bibleVerseEditorEnabled, setEnabled: setBibleVerseEditorEnabled } = useBibleVerseEditorEnabled();
   const { enabled: bibleTextScopeEnabled, setEnabled: setBibleTextScopeEnabled } = useBibleTextScopeEnabled();
   // The master switch itself. Read here so the Experimental card can show the
@@ -980,6 +1217,17 @@ const ExperimentalSection = ({ darkMode }) => {
       message: checked
         ? 'Free Notes mode, Markdown editor, and templates are now active in the app.'
         : 'Free Notes mode is now hidden from the interface.',
+      variant: checked ? 'success' : 'info'
+    });
+  };
+
+  const handleToggleScheduler = (checked) => {
+    setSchedulerEnabled(checked);
+    showToast({
+      title: checked ? 'Service Scheduler enabled' : 'Service Scheduler disabled',
+      message: checked
+        ? 'The run-sheet panel is now available. Open /time on stage monitors for the countdown.'
+        : 'The run-sheet panel is now hidden from the control panel.',
       variant: checked ? 'success' : 'info'
     });
   };
@@ -1190,6 +1438,57 @@ const ExperimentalSection = ({ darkMode }) => {
         )}
       </div>
 
+      {/* Service Scheduler (run-sheet clock) */}
+      <div className={`rounded-xl border p-5 space-y-4 transition-all ${darkMode ? 'border-gray-800 bg-gray-900/50' : 'border-gray-200 bg-white'}`}>
+        <div className="flex items-start justify-between gap-4">
+          <div className="space-y-1.5 flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-gray-900'}`}>
+                Service Scheduler
+              </span>
+              <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                darkMode
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                  : 'bg-amber-100 text-amber-800 border border-amber-300'
+              }`}>
+                Experimental
+              </span>
+              <span className={`text-[10px] font-bold uppercase tracking-widest px-1.5 py-0.5 rounded ${
+                schedulerEnabled
+                  ? (darkMode ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/20' : 'bg-emerald-100 text-emerald-800 border border-emerald-200')
+                  : (darkMode ? 'bg-gray-800 text-gray-400 border border-gray-700' : 'bg-gray-100 text-gray-500 border border-gray-200')
+              }`}>
+                {schedulerEnabled ? '● ON' : '○ OFF'}
+              </span>
+            </div>
+            <p className={`text-xs leading-relaxed ${darkMode ? 'text-gray-400' : 'text-gray-600'}`}>
+              Timed service run-sheet (Prelude → Praise → Sermon → Benediction) with a stage countdown at <span className="font-mono font-semibold">/time</span>, auto-advance, and a late-start fix that squeezes segments or shifts the end.
+            </p>
+          </div>
+          <Switch checked={schedulerEnabled} onCheckedChange={handleToggleScheduler} aria-label="Toggle Service Scheduler (beta)" />
+        </div>
+
+        {schedulerEnabled ? (
+          <div className={`rounded-lg border p-3 text-xs leading-relaxed flex items-start gap-2.5 ${
+            darkMode ? 'bg-amber-500/10 border-amber-500/30 text-amber-200' : 'bg-amber-50 border-amber-200 text-amber-800'
+          }`}>
+            <Sparkles className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+            <div>
+              <span className="font-semibold">Feature Active:</span> A <span className="font-semibold">Schedule</span> button appears in the control panel for building the run-sheet, and stage monitors can open the <span className="font-semibold">/time</span> countdown.
+            </div>
+          </div>
+        ) : (
+          <div className={`rounded-lg border p-3 text-xs leading-relaxed flex items-start gap-2.5 ${
+            darkMode ? 'bg-gray-950/60 border-gray-800 text-gray-400' : 'bg-gray-50 border-gray-200 text-gray-600'
+          }`}>
+            <FileText className="w-4 h-4 shrink-0 mt-0.5 text-gray-400" />
+            <div>
+              <span className="font-semibold">Feature Inactive:</span> The run-sheet panel stays hidden. The <span className="font-semibold">/time</span> route still shows “No run-sheet” if opened.
+            </div>
+          </div>
+        )}
+      </div>
+
       {/* Live Sermon Assist — EXPERIMENTAL, and experimental for now.
 
           The plan (section 6.2) argued for a first-class "Speech & AI" sidebar
@@ -1270,11 +1569,16 @@ const ExperimentalSection = ({ darkMode }) => {
 const SIDEBAR_SECTIONS = [
   { id: 'screens', label: 'Screens', icon: Monitor, desc: 'Manage displays' },
   { id: 'modeTemplates', label: 'Mode Templates', icon: Palette, desc: 'Song ↔ Bible ↔ Notes' },
+  { id: 'database', label: 'Song Database', icon: Database, desc: 'RCCGTPHB API' },
   { id: 'bible', label: 'Bible', icon: BookOpen, desc: 'Verses & translations' },
+  { id: 'httpActions', label: 'HTTP Actions', icon: Send, desc: 'Quick HTTP buttons' },
   { id: 'lyrics', label: 'Lyrics', icon: ListMusic, desc: 'Parsing & grouping' },
   { id: 'interface', label: 'Interface', icon: LayoutPanelLeft, desc: 'Layout & UI scale' },
+  { id: 'fHint', label: 'F Highlight Mode', icon: Crosshair, desc: 'Vimium-style hints' },
   { id: 'automation', label: 'Automation', icon: Zap, desc: 'On/Off hooks' },
+  { id: 'mcp', label: 'MCP Server', icon: Plug, desc: 'AI config & control' },
   { id: 'performance', label: 'Performance', icon: Gauge, desc: 'Low power mode' },
+  { id: 'onboard', label: 'Onboard', icon: GraduationCap, desc: 'Tours, demo & teaching' },
   { id: 'shortcuts', label: 'Shortcuts', icon: Keyboard, desc: 'Key bindings' },
   { id: 'diagnostics', label: 'Diagnostics', icon: FileText, desc: 'Logs & support' },
   { id: 'experimental', label: 'Experimental', icon: FlaskConical, desc: 'Beta & preview features' },
@@ -1283,22 +1587,38 @@ const SIDEBAR_SECTIONS = [
 const UserPreferencesModal = ({ darkMode, onClose, initialSection = 'screens' }) => {
   logger.info('UserPreferencesModal mounted');
   const [activeSection, setActiveSection] = React.useState(initialSection);
+  // Role presets (Preferences → Onboard) hide advanced sections for trainees.
+  const onboardRole = useOnboardStore((s) => s.role);
+  const hiddenSections = ROLE_HIDDEN[onboardRole] || [];
+  const visibleSections = SIDEBAR_SECTIONS.filter((s) => !hiddenSections.includes(s.id));
+  const effectiveSection = hiddenSections.includes(activeSection) ? 'onboard' : activeSection;
+
   const renderSection = () => {
-    switch (activeSection) {
+    switch (effectiveSection) {
       case 'screens':
         return <ScreensSection darkMode={darkMode} />;
       case 'modeTemplates':
         return <ModeTemplatesSection darkMode={darkMode} />;
+      case 'database':
+        return <RccgTphbSettings darkMode={darkMode} />;
       case 'bible':
         return <BibleSection darkMode={darkMode} />;
       case 'lyrics':
         return <LyricsSection darkMode={darkMode} />;
       case 'interface':
         return <InterfaceSection darkMode={darkMode} />;
+      case 'fHint':
+        return <FHintSection darkMode={darkMode} />;
       case 'automation':
         return <AutomationSection darkMode={darkMode} />;
+      case 'mcp':
+        return <McpSettingsSection darkMode={darkMode} />;
+      case 'httpActions':
+        return <HttpActionsSection darkMode={darkMode} />;
       case 'performance':
         return <PerformanceSection darkMode={darkMode} />;
+      case 'onboard':
+        return <OnboardSection darkMode={darkMode} onOpenTour={() => window.dispatchEvent(new CustomEvent('selah-open-onboarding', { detail: { mode: 'tour' } }))} onOpenSpotlight={() => window.dispatchEvent(new CustomEvent('selah-open-spotlight'))} onOpenAI={() => window.dispatchEvent(new CustomEvent('selah-open-onboarding', { detail: { mode: 'ai' } }))} onOpenShortcuts={() => window.dispatchEvent(new CustomEvent('selah-open-shortcuts'))} />;
       case 'shortcuts':
         return <KeyboardShortcutsSection darkMode={darkMode} />;
       case 'diagnostics':
@@ -1326,8 +1646,8 @@ const UserPreferencesModal = ({ darkMode, onClose, initialSection = 'screens' })
           </div>
         </div>
         <nav className="flex-1 p-2.5 space-y-1 overflow-y-auto">
-          {SIDEBAR_SECTIONS.map((section) => {
-            const isActive = activeSection === section.id;
+          {visibleSections.map((section) => {
+            const isActive = effectiveSection === section.id;
             const Icon = section.icon;
             return (
               <button

@@ -314,6 +314,26 @@ class ServerApi {
     return BibleListResponse.fromJson(Map<String, dynamic>.from(body as Map));
   }
 
+  // ---- Scheduler (run-sheet clock) ----
+
+  Future<ScheduleSnapshot> scheduleGet() async {
+    final body =
+        await _send(() => http.get(_uri('/schedule'), headers: _headers));
+    return ScheduleSnapshot.fromJson(Map<String, dynamic>.from(body as Map));
+  }
+
+  Future<ScheduleSnapshot> scheduleControl(String action,
+      {Map<String, dynamic>? extra}) async {
+    final body = await _send(
+      () => http.post(
+        _uri('/schedule/control'),
+        headers: _headers,
+        body: jsonEncode({'action': action, ...?extra}),
+      ),
+    );
+    return ScheduleSnapshot.fromJson(Map<String, dynamic>.from(body as Map));
+  }
+
   /// Exchanges a join code for a JWT. Static because it runs before pairing.
   static Future<SavedConnection> pairWithJoinCode({
     required DiscoveredServer server,

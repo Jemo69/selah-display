@@ -43,7 +43,7 @@ class SettingsScreen extends ConsumerWidget {
               child: const ListTile(
                 leading: Icon(Icons.bolt, size: 32),
                 title: Text('Fast sync + Tailscale ready'),
-                subtitle: Text('Light snapshots, delta sync, sentence-first search'),
+                subtitle: Text('Light snapshots, delta sync, sentence-first search, scheduler'),
               ),
             ),
             const SizedBox(height: 12),
