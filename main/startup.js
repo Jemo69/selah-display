@@ -1,9 +1,7 @@
 import { BrowserWindow, nativeTheme, dialog, app } from 'electron';
-import { prewarmCredentials } from './providerCredentials.js';
 import { isDev } from './paths.js';
 import { startBackend } from './backend.js';
 import { createWindow } from './windows.js';
-import { resolveStartupRoute, getObsDockWindowOptions, logObsDockMode } from './obsDockStartup.js';
 import { checkForUpdates } from './updater.js';
 import { getAdminKeyWithRetry } from './adminKey.js';
 import { initDisplayManager } from './displayManager.js';
@@ -39,8 +37,6 @@ export async function handleMissingAdminKey() {
 
 export function prewarmResources() {
   Promise.all([
-    import('./lyricsProviders/providers/openHymnal.js').then(mod => mod.loadDataset()),
-    prewarmCredentials(),
     preloadSystemFonts()
   ]).then(() => {
     log.info('Lyrics provider resources pre-warmed');
@@ -173,13 +169,7 @@ export async function performStartupSequence({ menuAPI, requestRendererModal, ha
       nativeTheme.themeSource = savedDarkMode ? 'dark' : 'light';
     }
 
-    const startupRoute = resolveStartupRoute();
-    const startupOptions = startupRoute === '/obs-dock' ? getObsDockWindowOptions() : {};
-    if (startupRoute === '/obs-dock') {
-      logObsDockMode();
-    }
-    const mainWindow = createWindow(startupRoute, startupOptions);
-
+    const mainWindow = createWindow('/');
     setupMainWindowCloseHandler(mainWindow);
 
     updateLoadingStatus('Detecting displays');

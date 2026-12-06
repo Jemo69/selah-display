@@ -43,8 +43,6 @@ export const useKeyboardShortcuts = ({
   totalMatches,
   highlightedLineIndex,
   handleOpenSetlist,
-  handleOpenOnlineLyricsSearch,
-  handleOpenRccgTphbDb,
   handleOpenFileDialog,
   handleCreateNewSong,
   handleEditLyrics,
@@ -80,8 +78,6 @@ export const useKeyboardShortcuts = ({
     totalMatches,
     highlightedLineIndex,
     handleOpenSetlist,
-    handleOpenOnlineLyricsSearch,
-    handleOpenRccgTphbDb,
     handleOpenFileDialog,
     handleCreateNewSong,
     handleEditLyrics,
@@ -156,14 +152,6 @@ export const useKeyboardShortcuts = ({
     register(bindings.openSetlist || DEFAULT_BINDINGS.openSetlist, (e) => {
       e.preventDefault();
       l().handleOpenSetlist?.();
-    });
-    register(bindings.openOnlineSearch || DEFAULT_BINDINGS.openOnlineSearch, (e) => {
-      e.preventDefault();
-      l().handleOpenOnlineLyricsSearch?.();
-    });
-    register(bindings.openRccgTphbDb || DEFAULT_BINDINGS.openRccgTphbDb, (e) => {
-      e.preventDefault();
-      l().handleOpenRccgTphbDb?.();
     });
     register(bindings.addToSetlist || DEFAULT_BINDINGS.addToSetlist, (e) => {
       if (isTyping()) return;

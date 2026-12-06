@@ -34,9 +34,7 @@
     "speech-smoke": "node speech-engine/scripts/smoke.mjs",
     "speech-smoke:setup": "node speech-engine/scripts/prepare-smoke.mjs",
     "test:watch": "vitest",
-    "test:lyrics-race": "vitest run tests/searchTwoFolder.test.js tests/searchLyricsV3.test.js",
-    "benchmark:display": "node scripts/benchmark-splitting.mjs --sample 1500 && node scripts/benchmark-search.mjs --verses 6000 --queries 60 --stress && node scripts/render-benchmark-report.mjs",
-    "benchmark:display:quick": "node scripts/benchmark-splitting.mjs --sample 600 && node scripts/benchmark-search.mjs --verses 2000 --queries 20 && node scripts/render-benchmark-report.mjs"
+    "test:lyrics-race": "vitest run tests/searchTwoFolder.test.js tests/searchLyricsV3.test.js"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -70,9 +68,7 @@
     "lucide-react": "^0.556.0",
     "mammoth": "^1.12.1",
     "multer": "^2.1.1",
-    "paradox-reader": "^1.9.4",
     "pdfkit": "^0.17.2",
-    "qrcode": "^1.5.4",
     "react": "^19.2.1",
     "react-colorful": "^5.6.1",
     "react-dom": "^19.2.1",

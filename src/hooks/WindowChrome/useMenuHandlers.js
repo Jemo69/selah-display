@@ -194,16 +194,6 @@ const useMenuHandlers = (closeMenu) => {
     window.dispatchEvent(new Event('open-qr-dialog'));
   }, [closeMenu]);
 
-  const handleEasyWorship = useCallback(() => {
-    closeMenu();
-    window.dispatchEvent(new Event('open-easyworship-import'));
-  }, [closeMenu]);
-
-  const handlePresentationImport = useCallback(() => {
-    closeMenu();
-    window.dispatchEvent(new Event('open-presentation-import'));
-  }, [closeMenu]);
-
   const handlePreviewOutputs = useCallback(() => {
     closeMenu();
     showModal({
@@ -339,18 +329,6 @@ const useMenuHandlers = (closeMenu) => {
     });
   }, [closeMenu, showModal]);
 
-  const handleIntegrationGuide = useCallback(() => {
-    closeMenu();
-    showModal({
-      title: 'Streaming Software Integration',
-      headerDescription: 'Connect Selah to OBS, vMix, or Wirecast',
-      component: 'IntegrationInstructions',
-      variant: 'info',
-      size: 'lg',
-      dismissLabel: 'Close'
-    });
-  }, [closeMenu, showModal]);
-
   const handleUserPreferences = useCallback(() => {
     closeMenu();
     showModal({
@@ -361,34 +339,10 @@ const useMenuHandlers = (closeMenu) => {
     });
   }, [closeMenu, showModal]);
 
-  const handleSupportDev = useCallback(() => {
-    closeMenu();
-    window.dispatchEvent(new Event('open-support-dev-modal'));
-  }, [closeMenu]);
-
   const handleCheckUpdates = useCallback(() => {
     closeMenu();
     window.electronAPI?.checkForUpdates?.(true);
   }, [closeMenu]);
-
-  const handleAbout = useCallback(async (appVersion) => {
-    closeMenu();
-    const result = await showModal({
-      title: 'About Selah',
-      component: 'AboutApp',
-      variant: 'info',
-      size: 'md',
-      version: appVersion,
-      actions: [
-        { label: 'Close', value: { action: 'close' }, variant: 'outline' },
-        { label: 'Check for Updates', value: { action: 'checkUpdates' } }
-      ]
-    });
-
-    if (result?.action === 'checkUpdates') {
-      handleCheckUpdates();
-    }
-  }, [closeMenu, showModal, handleCheckUpdates]);
 
   return {
     handleNewLyrics,
@@ -396,8 +350,6 @@ const useMenuHandlers = (closeMenu) => {
     handleOpenRecent,
     handleClearRecents,
     handleConnectMobile,
-    handleEasyWorship,
-    handlePresentationImport,
     handlePreviewOutputs,
     handleQuit,
 
@@ -419,10 +371,7 @@ const useMenuHandlers = (closeMenu) => {
     handleDocs,
     handleRepo,
     handleConnectionDiagnostics,
-    handleIntegrationGuide,
-    handleAbout,
     handleUserPreferences,
-    handleSupportDev,
     handleCheckUpdates,
   };
 };

@@ -6,7 +6,6 @@
  */
 import { describe, it, expect } from 'vitest';
 import { levenshtein, words, wer, werDetail } from '../../shared/wer.js';
-import { levenshteinDistance } from '../../main/lyricsProviders/searchAlgorithm.js';
 
 describe('levenshtein', () => {
   it('is 0 for identical input', () => {
@@ -43,32 +42,8 @@ describe('levenshtein', () => {
     }
   });
 
-  it('agrees with the extracted lyric-search original on close strings', () => {
-    // The regression that matters for extracting it: the shared version is
-    // exact, the original clamps at maxDistance, so they must agree for every
-    // pair the ORIGINAL could actually answer. If this drifts, lyric search
-    // behaviour changes silently.
-    const pairs = [
-      ['', ''],
-      ['a', ''],
-      ['', 'b'],
-      ['lyrics', 'lyric'],
-      ['praise', 'praised'],
-      ['amen', 'amen'],
-      ['hallelujah', 'hallelujah!'],
-      ['jesus', 'joshua'],
-    ];
-    for (const [a, b] of pairs) {
-      expect(levenshtein(a, b), `${a} vs ${b}`).toBe(levenshteinDistance(a, b, 10));
-    }
-  });
-
   it('does NOT clamp — a measured WER must not stop counting', () => {
-    // The original returns maxDistance+1 here. A WER that stopped counting would
-    // understate a bad transcript, which is exactly the case an operator needs
-    // the truth about.
     expect(levenshtein('a'.repeat(50), 'b'.repeat(50))).toBe(50);
-    expect(levenshteinDistance('a'.repeat(50), 'b'.repeat(50), 10)).toBe(11);
   });
 });
 

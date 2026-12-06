@@ -3,22 +3,18 @@ import { BrowserRouter, HashRouter, Routes, Route } from 'react-router-dom';
 import { MotionConfig } from 'framer-motion';
 import ShortcutsHelpBridge from './components/ShortcutsHelpBridge';
 import JoinCodePromptBridge from './components/JoinCodePromptBridge';
-import SupportDevelopmentBridge from './components/SupportDevelopmentBridge';
 import { useDarkModeState, useIsDesktopApp } from './hooks/useStoreSelectors';
-import useLyricsStore from './context/LyricsStore';
 import { ToastProvider } from '@/components/toast/ToastProvider';
 import { ModalProvider } from '@/components/modal/ModalProvider';
 import useToast from '@/hooks/useToast';
 import useModal from '@/hooks/useModal';
 import ElectronModalBridge from './components/ElectronModalBridge';
-import QRCodeDialogBridge from './components/QRCodeDialogBridge';
 import { ControlSocketProvider } from './context/ControlSocketProvider';
 import { convertMarkdownToHTML, trimReleaseNotes, formatReleaseNotes } from './utils/markdownParser';
 import DesktopShell from './components/WindowChrome/DesktopShell';
 import FileNavigatorModal from './components/FileNavigatorModal';
 import FileNavigatorSaveModal from './components/FileNavigatorSaveModal';
 import { canUseFileNavigator } from './utils/fileNavigatorEvents';
-import FHintOverlay from './components/FHintOverlay';
 
 const log = (level, ...args) => {
   console[level](`[${new Date().toISOString()}] [${level.toUpperCase()}] [AppRoot]`, ...args);
@@ -29,11 +25,9 @@ const Output1 = lazy(() => import('./pages/Output1'));
 const Output2 = lazy(() => import('./pages/Output2'));
 const StreamOutput = lazy(() => import('./pages/StreamOutput'));
 const Stage = lazy(() => import('./pages/Stage'));
-const Time = lazy(() => import('./pages/Time'));
 const NewSongCanvas = lazy(() => import('./components/NewSongCanvas'));
 const DynamicOutputRoute = lazy(() => import('./pages/DynamicOutputRoute'));
 const LiteController = lazy(() => import('./pages/LiteController'));
-const ObsDock = lazy(() => import('./pages/ObsDock'));
 const Preview = lazy(() => import('./pages/Preview'));
 
 const Router = import.meta.env.MODE === 'development' ? BrowserRouter : HashRouter;
@@ -66,13 +60,9 @@ export default function App() {
           <AppErrorBoundary>
             <ElectronModalBridge />
             <JoinCodePromptBridge />
-            <WelcomeSplashBridge />
             <UpdaterBridge />
-            <QRCodeDialogBridge />
             <ShortcutsHelpBridge />
-            <SupportDevelopmentBridge />
             <FileNavigatorBridge darkMode={!!darkMode} />
-            <FHintOverlay />
             <Router>
               <Suspense fallback={<RouteFallback />}>
                 <Routes>
@@ -87,7 +77,6 @@ export default function App() {
                   <Route path="/output2" element={<Output2 />} />
                   <Route path="/stream" element={<StreamOutput />} />
                   <Route path="/stage" element={<Stage />} />
-                  <Route path="/time" element={<Time />} />
                   <Route path="/new-song" element={
                     <ConditionalDesktopShell>
                       <ControlSocketProvider>
@@ -100,7 +89,6 @@ export default function App() {
                       <LiteController />
                     </ControlSocketProvider>
                   } />
-                  <Route path="/obs-dock" element={<ObsDock />} />
                   <Route path="/preview" element={<Preview />} />
                   <Route path="/:outputName" element={<DynamicOutputRoute />} />
                 </Routes>
@@ -121,53 +109,6 @@ function FileNavigatorBridge({ darkMode }) {
       <FileNavigatorSaveModal darkMode={darkMode} />
     </>
   );
-}
-
-function WelcomeSplashBridge() {
-  const hasSeenWelcome = useLyricsStore((state) => state.hasSeenWelcome);
-  const setHasSeenWelcome = useLyricsStore((state) => state.setHasSeenWelcome);
-  const { showModal } = useModal();
-  const { darkMode } = useDarkModeState();
-
-  useEffect(() => {
-    if (hasSeenWelcome || !window.electronAPI) return;
-
-    const timer = setTimeout(() => {
-      showModal({
-        title: 'Welcome to Selah',
-        component: 'WelcomeSplash',
-        variant: 'info',
-        size: 'lg',
-        dismissible: true,
-        actions: [
-          {
-            label: 'View Integration Guide',
-            variant: 'default',
-            onSelect: () => {
-              showModal({
-                title: 'Streaming Software Integration',
-                headerDescription: 'Connect Selah to OBS, vMix, Wirecast and more',
-                component: 'IntegrationInstructions',
-                variant: 'info',
-                size: 'lg',
-                dismissLabel: 'Close'
-              });
-            }
-          },
-          {
-            label: 'Get Started',
-            variant: 'outline',
-            onSelect: () => { }
-          }
-        ]
-      });
-      setHasSeenWelcome(true);
-    }, 1500);
-
-    return () => clearTimeout(timer);
-  }, [hasSeenWelcome, setHasSeenWelcome, showModal, darkMode]);
-
-  return null;
 }
 
 function UpdaterBridge() {

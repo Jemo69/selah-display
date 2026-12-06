@@ -4,7 +4,6 @@ import { createLogger } from '../utils/logger.js';
 import { zustandPersistentStorage } from '../utils/persistentStorage.js';
 import { normalizeContentMode, CONTENT_MODE_SONG, CONTENT_MODE_BIBLE, CONTENT_MODE_FREENOTE } from '../utils/contentMode.js';
 import { createInitialSession, migratePersistedState, reduceSelectMode, reduceLoadSong, reduceLoadBibleVerse, reduceLoadFreeNote, SESSION_SCHEMA_VERSION } from './sessionModel.js';
-import { isChordChart } from '../../shared/chords.js';
 import { defaultPreviewMultiview, normalizePreviewMultiview } from '../utils/previewMultiview.js';
 
 const log = createLogger('LyricsStore');
@@ -63,8 +62,6 @@ export const defaultOutput1Settings = {
   instanceCount: 0,
   transitionAnimation: 'none',
   transitionSpeed: 150,
-  ndiEnabled: false,
-  ndiSourceName: '',
   streamBandEnabled: false,
   streamBandHeightPercent: 33,
   streamBandBackdrop: 'gradient',
@@ -125,8 +122,6 @@ export const defaultOutput2Settings = {
   instanceCount: 0,
   transitionAnimation: 'none',
   transitionSpeed: 150,
-  ndiEnabled: false,
-  ndiSourceName: '',
   streamBandEnabled: false,
   streamBandHeightPercent: 33,
   streamBandBackdrop: 'gradient',
@@ -217,9 +212,6 @@ export const defaultStageSettings = {
   showNextLine: true,
   showPrevLine: true,
   showWaitingForLyrics: false,
-  showChordChart: true,
-  chordTranspose: 0,
-  chordNotation: 'letters',
   messageScrollSpeed: 3000,
   bottomBarColor: '#FFFFFF',
   bottomBarSize: 20,
@@ -236,38 +228,13 @@ export const defaultStageSettings = {
   parallelLayout: 'side-by-side',
   transitionAnimation: 'slide',
   transitionSpeed: 300,
-  ndiEnabled: false,
-  ndiSourceName: ''
 };
-
-/**
- * Metronome defaults, matching FreeShow's `defaultMetronomeValues`
- * (tempo 120, 4 beats, full volume) with this app's naming for the click sound
- * and audio routing. Written as a factory so each caller gets a fresh object
- * and a corrupt persisted blob cannot leak a shared reference.
- */
-export const defaultMetronomeSettings = () => ({
-  tempo: 120,
-  beats: 4,
-  volume: 1,
-  clickSound: 'metal',
-  clickSoundHi: '',
-  clickSoundLo: '',
-  audioOutput: '',
-  audioChannel: '',
-});
-
-export const defaultMcpSettings = () => ({
-  enabled: true,
-  allowRemote: false,
-});
 
 const useLyricsStore = create(
   persist(
     (set, get) => ({
       lyrics: [],
       rawLyricsContent: '',
-      chordChart: null,
       selectedLine: null,
       showSelectedLineHighlight: true,
       previewMode: false,
@@ -335,7 +302,6 @@ const useLyricsStore = create(
       hotReloadEnabled: true,
       defaultLayout: 'bible-sidebar',
       uiScale: 100,
-      fHintEnabled: true,
       contentMode: 'song',
       modeTemplates: {
         output1: { enabled: false, song: null, bible: null, freenote: null },
@@ -347,15 +313,10 @@ const useLyricsStore = create(
       freeNotesEnabled: false,
       lyricContentSearchEnabled: true,
       // Service run-sheet clock (feature #01) — default OFF, beta.
-      schedulerEnabled: false,
       previewMultiview: defaultPreviewMultiview(),
       bibleVerseEditorEnabled: false,
       // Limited text scope for Bible search (experimental) — default OFF.
       bibleTextScopeEnabled: false,
-      // Metronome (ported from FreeShow). Config only — the live beat clock
-      // lives in the engine module so it survives remounts without persisting.
-      metronomeSettings: defaultMetronomeSettings(),
-      mcpSettings: defaultMcpSettings(),
       _lastAppliedModeTemplate: {},
       session: createInitialSession(),
       _persistVersion: SESSION_SCHEMA_VERSION,
@@ -368,7 +329,6 @@ const useLyricsStore = create(
       setLyricsSections: (sections) => set({ lyricsSections: Array.isArray(sections) ? sections : [] }),
       setLineToSection: (mapping) => set({ lineToSection: mapping && typeof mapping === 'object' ? mapping : {} }),
       setRawLyricsContent: (content) => set({ rawLyricsContent: content }),
-      setChordChart: (chart) => set({ chordChart: isChordChart(chart) ? chart : null }),
       setLyricsFileName: (name) => {
         log.info('Lyrics file changed (label-only)', { name });
         // Label-only: never decides contentMode or bibleVersion. Socket echo is display label.
@@ -499,30 +459,6 @@ const useLyricsStore = create(
       updateOutputAction: (id, updates) => set((state) => ({
         outputActions: state.outputActions.map((a) => a.id === id ? { ...a, ...updates } : a),
       })),
-      httpActionButtons: [],
-      setHttpActionButtons: (buttons) => set({ httpActionButtons: Array.isArray(buttons) ? buttons : [] }),
-      addHttpActionButton: () => set((state) => ({
-        httpActionButtons: [
-          ...(Array.isArray(state.httpActionButtons) ? state.httpActionButtons : []),
-          {
-            id: crypto.randomUUID?.() || String(Date.now() + Math.random()),
-            label: 'HTTP',
-            url: 'http://localhost:8080/trigger',
-            method: 'POST',
-            headers: '{"Content-Type":"application/json"}',
-            body: '',
-            // No variables by default: the action fires immediately. Adding a
-            // variable makes the button prompt for input before each request.
-            variables: [],
-          },
-        ],
-      })),
-      removeHttpActionButton: (id) => set((state) => ({
-        httpActionButtons: (state.httpActionButtons || []).filter((b) => b.id !== id),
-      })),
-      updateHttpActionButton: (id, updates) => set((state) => ({
-        httpActionButtons: (state.httpActionButtons || []).map((b) => b.id === id ? { ...b, ...updates } : b),
-      })),
       setOutput1Enabled: (enabled) => set({ output1Enabled: enabled }),
       setOutput2Enabled: (enabled) => set({ output2Enabled: enabled }),
       setStageEnabled: (enabled) => set({ stageEnabled: enabled }),
@@ -555,15 +491,6 @@ const useLyricsStore = create(
       clearPendingSavedVersion: () => set({ pendingSavedVersion: null }),
       setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),
       setShowControlDockExpanded: (expanded) => set({ showControlDockExpanded: !!expanded }),
-      setMetronomeSettings: (settings) => set({ metronomeSettings: { ...defaultMetronomeSettings(), ...(settings || {}) } }),
-      setMcpSettings: (settings) => set((state) => ({
-        mcpSettings: {
-          ...defaultMcpSettings(),
-          ...(state.mcpSettings || {}),
-          ...(settings && typeof settings === 'object' ? settings : {}),
-        },
-      })),
-
       setDefaultLayout: (layout) => set({ defaultLayout: layout }),
       setUiScale: (scale) => set({ uiScale: Math.min(150, Math.max(75, Math.round(scale) || 100)) }),
       setSettingsCollapsed: (collapsed) => set({ settingsCollapsed: collapsed }),
@@ -573,7 +500,6 @@ const useLyricsStore = create(
       setAutoGroupLines: (enabled) => set({ autoGroupLines: !!enabled }),
       setEnableLyricSplitting: (enabled) => set({ enableLyricSplitting: !!enabled }),
       setHotReloadEnabled: (enabled) => set({ hotReloadEnabled: !!enabled }),
-      setFHintEnabled: (enabled) => set({ fHintEnabled: !!enabled }),
       setFreeNotesEnabled: (enabled) => {
         const isEnabled = !!enabled;
         log.info('setFreeNotesEnabled', { enabled: isEnabled });
@@ -589,11 +515,6 @@ const useLyricsStore = create(
         const isEnabled = !!enabled;
         log.info('setLyricContentSearchEnabled', { enabled: isEnabled });
         set({ lyricContentSearchEnabled: isEnabled });
-      },
-      setSchedulerEnabled: (enabled) => {
-        const isEnabled = !!enabled;
-        log.info('setSchedulerEnabled', { enabled: isEnabled });
-        set({ schedulerEnabled: isEnabled });
       },
       setPreviewMultiview: (prefs) => {
         const next = normalizePreviewMultiview(prefs);
@@ -873,7 +794,6 @@ const useLyricsStore = create(
       partialize: (state) => ({
         lyrics: state.lyrics,
         rawLyricsContent: state.rawLyricsContent,
-        chordChart: state.chordChart || null,
         selectedLine: state.selectedLine,
         showSelectedLineHighlight: state.showSelectedLineHighlight,
         previewMode: state.previewMode ?? false,
@@ -884,8 +804,6 @@ const useLyricsStore = create(
         isOutputOn: state.isOutputOn,
         showState: state.showState || 'LIVE',
         showControlDockExpanded: state.showControlDockExpanded ?? true,
-        metronomeSettings: { ...defaultMetronomeSettings(), ...(state.metronomeSettings || {}) },
-        mcpSettings: { ...defaultMcpSettings(), ...(state.mcpSettings || {}) },
         tickerQueue: Array.isArray(state.tickerQueue) ? state.tickerQueue : [],
         tickerActiveId: state.tickerActiveId ?? null,
         announcementTargetOutputKey: state.announcementTargetOutputKey || 'all',
@@ -919,15 +837,12 @@ const useLyricsStore = create(
         hotReloadEnabled: state.hotReloadEnabled ?? true,
         autoTurnOnOutput: state.autoTurnOnOutput,
         outputActions: state.outputActions,
-        httpActionButtons: Array.isArray(state.httpActionButtons) ? state.httpActionButtons : [],
         defaultLayout: state.defaultLayout,
         uiScale: state.uiScale,
-        fHintEnabled: state.fHintEnabled ?? true,
         contentMode: normalizeContentMode(state.contentMode),
         freeNotesDrafts: Array.isArray(state.freeNotesDrafts) ? state.freeNotesDrafts : [],
         freeNotesEnabled: state.freeNotesEnabled ?? false,
         lyricContentSearchEnabled: state.lyricContentSearchEnabled ?? true,
-        schedulerEnabled: state.schedulerEnabled ?? false,
         previewMultiview: normalizePreviewMultiview(state.previewMultiview),
         bibleVerseEditorEnabled: state.bibleVerseEditorEnabled ?? false,
         bibleTextScopeEnabled: state.bibleTextScopeEnabled ?? false,
@@ -1004,23 +919,11 @@ const useLyricsStore = create(
               }
             }
           }
-          if (state.fHintEnabled === undefined) state.fHintEnabled = true;
-          if (state.schedulerEnabled === undefined) state.schedulerEnabled = false;
           if (state.showSelectedLineHighlight === undefined) state.showSelectedLineHighlight = true;
           if (state.showState === undefined || !['LIVE', 'CLEAR', 'BLACKOUT', 'LOGO'].includes(state.showState)) {
             state.showState = state.isOutputOn === false ? 'BLACKOUT' : 'LIVE';
           }
           if (state.showControlDockExpanded === undefined) state.showControlDockExpanded = true;
-          if (!state.metronomeSettings) state.metronomeSettings = defaultMetronomeSettings();
-          else state.metronomeSettings = { ...defaultMetronomeSettings(), ...state.metronomeSettings };
-          if (!state.mcpSettings || typeof state.mcpSettings !== 'object') {
-            state.mcpSettings = defaultMcpSettings();
-          } else {
-            state.mcpSettings = {
-              enabled: state.mcpSettings.enabled !== false,
-              allowRemote: state.mcpSettings.allowRemote === true,
-            };
-          }
           if (!Array.isArray(state.tickerQueue)) state.tickerQueue = [];
           if (state.tickerActiveId === undefined) state.tickerActiveId = null;
           if (!state.announcementTargetOutputKey) state.announcementTargetOutputKey = 'all';
@@ -1031,11 +934,6 @@ const useLyricsStore = create(
           if (state.autoGroupLines === undefined) state.autoGroupLines = true;
           if (state.bibleVerseEditorEnabled === undefined) state.bibleVerseEditorEnabled = false;
           if (state.bibleTextScopeEnabled === undefined) state.bibleTextScopeEnabled = false;
-          if (!Array.isArray(state.httpActionButtons)) state.httpActionButtons = [];
-          // Buttons saved before dynamic input existed have no `variables` key.
-          state.httpActionButtons = state.httpActionButtons.map((b) => (
-            b && typeof b === 'object' && !Array.isArray(b.variables) ? { ...b, variables: [] } : b
-          ));
           if (!Array.isArray(state.customOutputs)) state.customOutputs = [];
           if (!state.customOutputSettings || typeof state.customOutputSettings !== 'object') state.customOutputSettings = {};
           if (!state.customOutputEnabled || typeof state.customOutputEnabled !== 'object') state.customOutputEnabled = {};

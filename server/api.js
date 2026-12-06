@@ -24,9 +24,6 @@ import {
   setSelectedLineInternal,
   getStateFingerprint,
   buildLightState,
-  getScheduleSnapshot,
-  loadScheduleInternal,
-  controlScheduleInternal,
   getAppConfigSnapshot,
   updateAppConfigInternal,
   resetAppConfigSectionInternal,
@@ -460,7 +457,6 @@ router.get('/setlist/search', (req, res) => {
   }
 });
 
-// ---- Service run-sheet clock (scheduler) for mobile ----
 router.get('/service-log/today', async (req, res) => {
   try {
     const snapshot = await todayServiceLog();
@@ -474,34 +470,6 @@ router.get('/service-log/today', async (req, res) => {
     res.json({ success: true, ...rest, timestamp: Date.now() });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
-  }
-});
-
-router.get('/schedule', (req, res) => {
-  try {
-    res.json({ success: true, ...getScheduleSnapshot(), timestamp: Date.now() });
-  } catch (e) {
-    res.status(500).json({ success: false, error: e.message });
-  }
-});
-
-router.post('/schedule/load', (req, res) => {
-  try {
-    const snapshot = loadScheduleInternal(req.body);
-    res.json({ success: true, ...snapshot });
-  } catch (e) {
-    res.status(400).json({ success: false, error: e.message });
-  }
-});
-
-router.post('/schedule/control', (req, res) => {
-  try {
-    const { action, ...rest } = req.body || {};
-    if (!action) return res.status(400).json({ success: false, error: 'action required (start, pause, resume, stop, next, prev, replan, reconcile)' });
-    const snapshot = controlScheduleInternal(String(action), rest);
-    res.json({ success: true, ...snapshot });
-  } catch (e) {
-    res.status(400).json({ success: false, error: e.message });
   }
 });
 

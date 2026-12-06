@@ -226,28 +226,6 @@ import('./main/serviceVerseLogIpc.js')
     log.warn('Service verse log unavailable:', error?.message || error);
   });
 
-// Hardware MIDI + OSC automation. Optional drivers only: a missing native
-// module, busy ports, or absent hardware must never prevent boot — the
-// controllers report a clean disabled state with a settings note instead.
-import('./main/hardwareControl.js')
-  .then(({ initHardwareControl }) => {
-    initHardwareControl({ getMainWindow });
-  })
-  .catch((error) => {
-    log.warn('Hardware control unavailable:', error?.message || error);
-  });
-
-// NDI video-over-IP output (feature #11). Disabled-safe by construction: a
-// missing NDI runtime only ever surfaces as an honest per-output `error`
-// snapshot — boot and build are identical with or without NDI installed.
-import('./main/ndi/index.js')
-  .then(({ initNdiOutput }) => {
-    initNdiOutput({ getMainWindow });
-  })
-  .catch((error) => {
-    log.warn('NDI output unavailable:', error?.message || error);
-  });
-
 app.whenReady().then(async () => {
   try { Menu.setApplicationMenu(null); } catch { }
   // Before the loading window (and every later window) exists: without

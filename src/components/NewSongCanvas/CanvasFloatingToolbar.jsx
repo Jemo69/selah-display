@@ -1,5 +1,5 @@
 import React from 'react';
-import { CaseSensitive, CaseUpper, CaseLower, Guitar, ListOrdered } from 'lucide-react';
+import { CaseSensitive, CaseUpper, CaseLower, ListOrdered } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Tooltip } from '@/components/ui/tooltip';
 import { CASING_MODES } from '@/utils/textCasing';
@@ -16,7 +16,6 @@ const CanvasFloatingToolbar = ({
   vimState = 'normal',
   onToggleVim = null,
   onApplyCasing = null,
-  onStripChords = null,
   onInsertSection = null,
 }) => {
   log.debug('CanvasFloatingToolbar render', { vimMode, vimState, disabled });
@@ -93,27 +92,6 @@ const CanvasFloatingToolbar = ({
         >
           <CaseLower className="w-4 h-4" />
           <span className="hidden lg:inline text-xs">Sentence</span>
-        </Button>
-      </Tooltip>
-
-      <div className={dividerClass} aria-hidden="true" />
-
-      <Tooltip content="Strip chords — remove [Am] chords and chord-only lines, keep lyrics" side="bottom">
-        <Button
-          onClick={() => {
-            if (disabled || typeof onStripChords !== 'function') return;
-            onStripChords();
-          }}
-          disabled={disabled}
-          variant="ghost"
-          size="sm"
-          className={ghostClass}
-          title="Strip chords"
-          aria-label="Strip chords from lyrics"
-          data-testid="canvas-strip-chords"
-        >
-          <Guitar className="w-4 h-4" />
-          <span className="hidden lg:inline text-xs">Strip chords</span>
         </Button>
       </Tooltip>
 

@@ -10,7 +10,6 @@
  *     indexed pipeline used by the file navigator.
  *   - Speech verse detector: inverted-index `scoreVerses`.
  *   - Speech next-lyric lane: Fuse.js `rankNextLyric`.
- *   - Online lyrics metadata ranking: `mergeResults`.
  *
  * Usage:
  *   node scripts/benchmark-search.mjs
@@ -38,7 +37,6 @@ import {
 import { createNavigatorTokenIndex } from '../shared/navigatorTokenIndex.js';
 import { buildVerseIndex } from '../src/speech/verseIndex.js';
 import { scoreVerses } from '../src/speech/verseScore.js';
-import { mergeResults } from '../main/lyricsProviders/searchAlgorithm.js';
 
 // Fuse.js is a normal app dependency, but keep the benchmark runnable in a
 // production-only install. The next-lyric lane reports itself as skipped when
@@ -471,64 +469,6 @@ function benchNextLyric(hymns) {
 }
 
 // ---------------------------------------------------------------------------
-// 5. Online lyrics metadata ranking
-// ---------------------------------------------------------------------------
-function benchOnlineLyrics(hymns) {
-  const items = hymns.map((h) => ({ title: h.title, artist: h.author || '', provider: 'openhymnal' }));
-  // mergeResults runs the full known-artist inference on every call. That is
-  // the real path, and it is expensive; keep the benchmark honest but bounded.
-  const qLimit = Math.min(args.queries, 10);
-  const byTitle = new Map(items.map((item) => [item.title, item]));
-  const makeTypo = (title) => {
-    const words = title.split(/\s+/);
-    const longest = words.reduce((a, b) => (a.length >= b.length ? a : b));
-    if (longest.length < 5) return null;
-    const mid = Math.floor(longest.length / 2);
-    return title.replace(longest, longest.slice(0, mid) + longest.slice(mid + 1));
-  };
-  const exact = sample(items, qLimit).map((item) => ({ query: item.title, truth: item.title }));
-  const combined = sample(items, qLimit).map((item) => ({
-    query: `${item.title} by ${item.artist}`,
-    truth: item.title,
-  }));
-  const typos = [];
-  for (const item of sample(items, qLimit)) {
-    const typo = makeTypo(item.title);
-    if (typo) typos.push({ query: typo, truth: item.title });
-  }
-  const artists = sample(items.filter((i) => i.artist), qLimit).map((item) => ({
-    query: item.artist,
-    truth: item.artist,
-  }));
-
-  const run = (q) => mergeResults([{ provider: 'openhymnal', results: items }], { query: q, limit: 5 });
-  const exactRun = scoreRun(exact, run, (q) => q.truth);
-  const combinedRun = scoreRun(combined, run, (q) => q.truth);
-  const typoRun = scoreRun(typos, run, (q) => q.truth);
-
-  // Artist queries: the expected answer is any title by that artist.
-  const artistLatencies = [];
-  let artistTop3 = 0;
-  for (const q of artists) {
-    const t0 = performance.now();
-    const results = mergeResults([{ provider: 'openhymnal', results: items }], { query: q.query, limit: 5 });
-    artistLatencies.push(performance.now() - t0);
-    if ((results || []).slice(0, 3).some((item) => item.artist === q.truth)) artistTop3++;
-  }
-  return {
-    corpus: `${items.length} titles`,
-    exact: exactRun,
-    combined: combinedRun,
-    typo: typoRun,
-    artist: {
-      queries: artists.length,
-      top3: pct(artistTop3, artists.length),
-      ...latency(artistLatencies),
-    },
-  };
-}
-
-// ---------------------------------------------------------------------------
 // Inventory
 // ---------------------------------------------------------------------------
 const SEARCH_INVENTORY = [
@@ -568,13 +508,6 @@ const SEARCH_INVENTORY = [
     measured: 'Next-lyric table',
   },
   {
-    surface: 'Online lyrics provider results',
-    entry: 'main/lyricsProviders/index.js → main/lyricsProviders/searchAlgorithm.js',
-    engine: 'Known-artist inference + multi-tier fuzzy relevance + provider merge',
-    corpus: 'provider result chunks',
-    measured: 'Online metadata table',
-  },
-  {
     surface: 'In-song quick find',
     entry: 'src/hooks/useSearch.js',
     engine: 'Case-insensitive substring scan over loaded lyric lines',
@@ -594,20 +527,6 @@ const SEARCH_INVENTORY = [
     engine: 'Remote provider query',
     corpus: 'network',
     measured: 'Inventory only (network-dependent)',
-  },
-  {
-    surface: 'EasyWorship import song picker',
-    entry: 'src/components/EasyWorshipImportModal.jsx',
-    engine: 'Case-insensitive title/author substring filter',
-    corpus: 'imported song list',
-    measured: 'Inventory only (UI filter, not a ranked engine)',
-  },
-  {
-    surface: 'MCP configuration search',
-    entry: 'server/mcpCore.js',
-    engine: 'Config key lookup, not text search',
-    corpus: 'app config',
-    measured: 'Inventory only (not a user search surface)',
   },
 ];
 
@@ -659,10 +578,6 @@ const nextLyric = benchNextLyric(hymns);
 if (nextLyric.skipped) console.log(`  skipped: ${nextLyric.skipped}`);
 else console.log(`  top1 ${nextLyric.top1.toFixed(1)}%  match ${nextLyric.matchRate.toFixed(1)}%  median ${nextLyric.medianMs}ms`);
 
-console.log('\nOnline lyrics metadata...');
-const online = benchOnlineLyrics(hymns);
-console.log(`  exact ${online.exact.top1.toFixed(1)}%  combined ${online.combined.top1.toFixed(1)}%  typo ${online.typo.top1.toFixed(1)}%`);
-
 const data = {
   generatedAt: new Date().toISOString(),
   kind: 'search',
@@ -676,7 +591,6 @@ const data = {
   speech,
   speechStress,
   nextLyric,
-  online,
   inventory: SEARCH_INVENTORY,
   elapsedMs: Number((performance.now() - started).toFixed(1)),
 };

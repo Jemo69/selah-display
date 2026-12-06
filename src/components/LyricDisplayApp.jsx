@@ -1,6 +1,6 @@
 import React, { useRef, useEffect, useCallback, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { RefreshCw, FolderOpen, FileText, FilePlusCorner, Edit, ListMusic, Globe, Plus, Info, FileMusic, Play, ChevronDown, ChevronUp, Square, Sparkles, Volume2, VolumeX, Moon, Sun, Settings, BookText, BookOpen, Database, MoreHorizontal, PanelLeftClose, PanelLeftOpen, GripVertical, Maximize2, Minimize2, Trash2, AlertTriangle, X, Monitor, HeartPulse, GraduationCap } from 'lucide-react';
+import { RefreshCw, FolderOpen, FileText, FilePlusCorner, Edit, ListMusic, Plus, Info, FileMusic, Play, ChevronDown, ChevronUp, Square, Sparkles, Volume2, VolumeX, Moon, Sun, Settings, BookText, BookOpen, MoreHorizontal, PanelLeftClose, PanelLeftOpen, GripVertical, Maximize2, Minimize2, Trash2, AlertTriangle, X, Monitor, HeartPulse } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { useLyricsState, useOutputState, useOutputAutomationState, useOutput1Settings, useOutput2Settings, useStageSettings, useDarkModeState, useSetlistState, useIsDesktopApp, useAutoplaySettings, useIntelligentAutoplayState, useOutputRegistry, useSidebarState, useSettingsState, useHeaderState, useFreeNotesEnabled, useBibleVerseEditorEnabled, useShowControlState, useTickerState } from '../hooks/useStoreSelectors';
 import { useControlSocket } from '../context/ControlSocketProvider';
@@ -11,7 +11,6 @@ const logger = createLogger('LyricDisplayApp');
 import useFileUpload from '../hooks/useFileUpload';
 import useMultipleFileUpload from '../hooks/useMultipleFileUpload';
 import useSetlistLoader from '../hooks/SetlistModal/useSetlistLoader';
-import AuthStatusIndicator from './AuthStatusIndicator';
 import ConnectionBackoffBanner from './ConnectionBackoffBanner';
 import ConnectedOutputsStrip from './ConnectedOutputsStrip';
 import LyricsList from './LyricsList';
@@ -38,44 +37,30 @@ import { sanitizeParallelPayload } from '../utils/bibleParallel.js';
 import { slugifyOutputName, isReservedOutputSlug } from '../utils/outputs';
 import { runAllOutputActions } from '../utils/outputAutomation';
 import { parseLrcContent } from '../../shared/lyricsParsing.js';
-import { parseScheduleDocument } from '../../shared/scheduleMath.js';
 import { orderBibleMetadata, searchBibleExperimental } from 'shared/bible';
 import { useAutoplayManager } from '../hooks/useAutoplayManager';
 import { useSyncOutputs } from '../hooks/useSyncOutputs';
 import { useLyricsLoader } from '../hooks/LyricDisplayApp/useLyricsLoader';
 import { useKeyboardShortcuts } from '../hooks/LyricDisplayApp/useKeyboardShortcuts';
-import { useHardwareCommands } from '../hooks/useHardwareCommands';
 import { useElectronListeners } from '../hooks/LyricDisplayApp/useElectronListeners';
 import { useLyricsHotReload } from '../hooks/useLyricsHotReload';
 import { useResponsiveWidth } from '../hooks/LyricDisplayApp/useResponsiveWidth';
 import { useDragAndDrop } from '../hooks/LyricDisplayApp/useDragAndDrop';
 import useBibleStore from '../context/BibleStore';
-import OnboardingModal from './Onboarding/OnboardingModal';
-import SpotlightTour from './Onboarding/SpotlightTour';
-import ShortcutsOverlay from './Onboarding/ShortcutsOverlay';
-import { hasSeenOnboarding } from './Onboarding/onboardingContent';
-import { useOnboardStore } from '../context/OnboardStore';
 import useLyricsStore from '../context/LyricsStore';
 import { usePerformanceSettings } from '../hooks/useStoreSelectors';
 import BibleControlPanel from './Bible/BibleControlPanel';
 import ShowControlDock from './ShowControlDock';
-import MetronomeBar from './MetronomeBar';
 import SermonAssistPanel from './Speech/SermonAssistPanel';
 import BibleChapterEditorModal, { BIBLE_CHAPTER_EDITOR_EVENT } from './Bible/BibleChapterEditorModal';
 import FreeNoteControlPanel from './FreeNote/FreeNoteControlPanel';
-import { HttpActionButtons } from './HttpActionButton';
 import { useOutputTemplateSync } from '../hooks/useOutputTemplateSync';
 import { CONTENT_MODE_BIBLE, CONTENT_MODE_SONG, CONTENT_MODE_FREENOTE } from '../utils/contentMode.js';
 import useSessionHydration from '../hooks/useSessionHydration';
 
 const SetlistModal = React.lazy(() => import('./SetlistModal'));
-const OnlineLyricsSearchModal = React.lazy(() => import('./OnlineLyricsSearchModal'));
 const OnlineBibleSearchModal = React.lazy(() => import('./OnlineBibleSearchModal'));
-const RccgTphbSongModal = React.lazy(() => import('./RccgTphbSongModal'));
-const EasyWorshipImportModal = React.lazy(() => import('./EasyWorshipImportModal'));
-const PresentationImportModal = React.lazy(() => import('./PresentationImportModal'));
 const DraftApprovalModal = React.lazy(() => import('./DraftApprovalModal'));
-const SchedulePanel = React.lazy(() => import('./SchedulePanel'));
 
 const LazyBoundary = ({ children }) => (
     <React.Suspense fallback={null}>{children}</React.Suspense>
@@ -88,7 +73,7 @@ const LyricDisplayApp = () => {
     const { isOutputOn, setIsOutputOn, autoTurnOnOutput } = useOutputState();
     const showSelectedLineHighlight = useLyricsStore((state) => state.showSelectedLineHighlight ?? true);
     const setShowSelectedLineHighlight = useLyricsStore((state) => state.setShowSelectedLineHighlight);
-    const { lyrics, lyricsFileName, rawLyricsContent, chordChart, selectedLine, lyricsTimestamps, pendingSavedVersion, selectLine, setLyrics, setLyricsSections, setLineToSection, setRawLyricsContent, setChordChart, setLyricsFileName, setBibleVersion, setSongMetadata, setLyricsTimestamps, clearPendingSavedVersion, addToLyricsHistory, songMetadata } = useLyricsState();
+    const { lyrics, lyricsFileName, rawLyricsContent, selectedLine, lyricsTimestamps, pendingSavedVersion, selectLine, setLyrics, setLyricsSections, setLineToSection, setRawLyricsContent, setLyricsFileName, setBibleVersion, setSongMetadata, setLyricsTimestamps, clearPendingSavedVersion, addToLyricsHistory, songMetadata } = useLyricsState();
     const autoGroupLines = useLyricsStore((s) => s.autoGroupLines);
     const { settings: performanceSettings } = usePerformanceSettings();
     const { settings: output1Settings, updateSettings: updateOutput1Settings } = useOutput1Settings();
@@ -168,7 +153,7 @@ const LyricDisplayApp = () => {
     const scrollableSettingsRef = useRef(null);
     useMenuShortcuts(navigate, fileInputRef);
 
-    const { socket, emitOutputToggle, emitShowState, emitTickerAdd, emitTickerRemove, emitTickerClear, emitTickerShow, emitLineUpdate, emitLyricsLoad, emitStyleUpdate, emitSetlistAdd, emitSetlistClear, emitSetlistLoad, emitAutoplayStateUpdate, emitOutputRegistryUpdate, emitBibleVerseLoaded, emitFreeNoteLoaded, emitContentModeUpdate, emitFileNameUpdate, emitContentLoaded, connectionStatus, authStatus, forceReconnect, refreshAuthToken, isConnected, isAuthenticated, ready } = useControlSocket();
+    const { socket, emitOutputToggle, emitShowState, emitTickerAdd, emitTickerRemove, emitTickerClear, emitTickerShow, emitLineUpdate, emitLyricsLoad, emitStyleUpdate, emitSetlistAdd, emitSetlistClear, emitSetlistLoad, emitAutoplayStateUpdate, emitOutputRegistryUpdate, emitBibleVerseLoaded, emitFreeNoteLoaded, emitContentModeUpdate, emitFileNameUpdate, emitContentLoaded, isConnected, isAuthenticated, ready } = useControlSocket();
     const { hasHydrated } = useSessionHydration();
     const { applyForMode: applyModeTemplates } = useOutputTemplateSync();
     const { outputActions } = useOutputAutomationState();
@@ -355,12 +340,6 @@ const LyricDisplayApp = () => {
                 bibleId: bibleState.activeBibleId,
             }
             : null;
-        try {
-            const ob = useOnboardStore.getState();
-            ob.completeTask('bible');
-            ob.logAction(`Opened Bible: ${verseData.reference || 'verse'}`);
-        } catch { /* ignore */ }
-
         queueMicrotask(() => {
             // Recent Verses is the record of what was sent. Skip same-verse
             // slide navigation so stepping through slides doesn't churn it.
@@ -511,49 +490,8 @@ const LyricDisplayApp = () => {
         emitStyleUpdate,
     });
 
-    const [onlineLyricsModalOpen, setOnlineLyricsModalOpen] = React.useState(false);
     const [onlineBibleModalOpen, setOnlineBibleModalOpen] = React.useState(false);
-    const [rccgTphbModalOpen, setRccgTphbModalOpen] = React.useState(false);
-    const [easyWorshipModalOpen, setEasyWorshipModalOpen] = React.useState(false);
-    const [presentationModalOpen, setPresentationModalOpen] = React.useState(false);
     const [bibleChapterEditorOpen, setBibleChapterEditorOpen] = React.useState(false);
-    const [onboardingOpen, setOnboardingOpen] = React.useState(false);
-    const [onboardingMode, setOnboardingMode] = React.useState('tour');
-    const [spotlightOpen, setSpotlightOpen] = React.useState(false);
-    const [shortcutsOpen, setShortcutsOpen] = React.useState(false);
-    // Onboard event bridge: Preferences > Onboard section + `?` shortcut can open these.
-    React.useEffect(() => {
-        const openOnboarding = (e) => { setOnboardingMode(e?.detail?.mode === 'ai' ? 'ai' : 'tour'); setOnboardingOpen(true); };
-        const openSpotlight = () => setSpotlightOpen(true);
-        const openShortcuts = () => setShortcutsOpen(true);
-        window.addEventListener('selah-open-onboarding', openOnboarding);
-        window.addEventListener('selah-open-spotlight', openSpotlight);
-        window.addEventListener('selah-open-shortcuts', openShortcuts);
-        return () => {
-            window.removeEventListener('selah-open-onboarding', openOnboarding);
-            window.removeEventListener('selah-open-spotlight', openSpotlight);
-            window.removeEventListener('selah-open-shortcuts', openShortcuts);
-        };
-    }, []);
-    // `?` opens the shortcut cheat-sheet (when not typing).
-    React.useEffect(() => {
-        const onKey = (e) => {
-            if (e.key !== '?' || e.shiftKey === false) return;
-            const t = e.target;
-            if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-            setShortcutsOpen(true);
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, []);
-    React.useEffect(() => {
-        if (!hasSeenOnboarding()) {
-            const t = setTimeout(() => { setOnboardingMode('tour'); setOnboardingOpen(true); }, 800);
-            return () => clearTimeout(t);
-        }
-    }, []);
-    // Explain mode legend for teaching: plain-language toolbar guide.
-    const explainMode = useOnboardStore((s) => s.explainMode);
     const headerContainerRef = useRef(null);
 
     const { containerRef: lyricsContainerRef, searchQuery, highlightedLineIndex, currentMatchIndex, totalMatches, handleSearch: baseHandleSearch, clearSearch, navigateToNextMatch, navigateToPreviousMatch } = useSearch(lyrics);
@@ -648,7 +586,6 @@ const LyricDisplayApp = () => {
         isAuthenticated,
         ready,
         lyrics,
-        chordChart,
         selectedLine,
         isOutputOn,
         showState,
@@ -662,12 +599,11 @@ const LyricDisplayApp = () => {
         showToast
     });
 
-    const { processLoadedLyrics, handleImportFromLibrary: baseHandleImportFromLibrary } = useLyricsLoader({
+    const { processLoadedLyrics } = useLyricsLoader({
         setLyrics,
         setLyricsSections,
         setLineToSection,
         setRawLyricsContent,
-        setChordChart,
         setLyricsTimestamps,
         selectLine,
         setLyricsFileName,
@@ -679,19 +615,9 @@ const LyricDisplayApp = () => {
         showToast
     });
 
-    const handleImportFromLibrary = React.useCallback(async (params) => {
-        const result = await baseHandleImportFromLibrary(params, lyrics);
-        if (result) {
-            trackAction('song_loaded');
-        }
-        return result;
-    }, [baseHandleImportFromLibrary, lyrics, trackAction]);
-
     useElectronListeners({
         processLoadedLyrics,
         showToast,
-        setEasyWorshipModalOpen,
-        setPresentationModalOpen,
         setlistFiles,
         setSetlistFiles,
         emitSetlistAdd,
@@ -852,11 +778,6 @@ const LyricDisplayApp = () => {
 
     const handleOpenSetlist = () => {
         setSetlistModalOpen(true);
-        try { const ob = useOnboardStore.getState(); ob.completeTask('setlist'); ob.logAction('Opened setlist'); } catch { /* ignore */ }
-    };
-
-    const handleOpenOnlineLyricsSearch = () => {
-        setOnlineLyricsModalOpen(true);
     };
 
     const handleOpenOnlineBibleSearch = () => {
@@ -866,14 +787,6 @@ const LyricDisplayApp = () => {
     const handleCloseOnlineBibleSearch = () => {
         setOnlineBibleModalOpen(false);
     };
-
-    const handleCloseOnlineLyricsSearch = () => {
-        setOnlineLyricsModalOpen(false);
-    };
-
-    const handleOpenRccgTphbDb = useCallback(() => {
-        setRccgTphbModalOpen(true);
-    }, []);
 
     // Bible chapter editor (Alt+Shift+Enter) — Bible panel only.
     const contentTypeRef = useRef(contentType);
@@ -897,21 +810,6 @@ const LyricDisplayApp = () => {
             await loadSetlist(file);
             return;
         }
-        // Run-sheet files (.ldsch) go to the scheduler panel, not the lyric loader.
-        if (fileName.endsWith('.ldsch')) {
-            try {
-                const parsed = parseScheduleDocument(await file.text());
-                if (parsed.ok) {
-                    window.dispatchEvent(new CustomEvent('schedule-file-load', { detail: { parsed } }));
-                } else {
-                    showToast({ title: 'Run-sheet not loaded', message: parsed.error, variant: 'error' });
-                }
-            } catch {
-                showToast({ title: 'Run-sheet not loaded', message: 'Could not read that .ldsch file.', variant: 'error' });
-            }
-            return;
-        }
-
         const success = await handleFileUpload(file);
         if (success) {
             clearSearch();
@@ -923,12 +821,6 @@ const LyricDisplayApp = () => {
         selectLine(index);
         emitLineUpdate(index);
         trackAction('lyrics_edited');
-        try {
-            const ob = useOnboardStore.getState();
-            ob.completeTask('fire');
-            ob.logAction(`Fired slide ${typeof index === 'number' ? index + 1 : index} of “${lyricsFileName || 'lyrics'}”`);
-        } catch { /* ignore */ }
-
         // Auto turn on display if enabled
         if (autoTurnOnOutput && !isOutputOn) {
             setOutputState(true);
@@ -990,12 +882,6 @@ const LyricDisplayApp = () => {
         setShowState(next);
         emitShowState?.(next);
         triggerOutputAutomation(next === 'LIVE');
-        try {
-            const ob = useOnboardStore.getState();
-            if (next === 'LIVE') ob.completeTask('live');
-            if (next === 'CLEAR') ob.completeTask('clear');
-            ob.logAction(`Show state → ${next}`);
-        } catch { /* ignore */ }
         if (next === 'LIVE') {
             trackAction('output_opened');
         }
@@ -1185,8 +1071,6 @@ const LyricDisplayApp = () => {
         totalMatches,
         highlightedLineIndex,
         handleOpenSetlist,
-        handleOpenOnlineLyricsSearch,
-        handleOpenRccgTphbDb,
         handleOpenFileDialog: openFileDialog,
         handleCreateNewSong,
         handleEditLyrics,
@@ -1199,22 +1083,6 @@ const LyricDisplayApp = () => {
         bibleIds,
         setActiveBible
     });
-
-    // Hardware MIDI + OSC automation: bridge main-process commands onto the
-    // same handlers as manual control (socket permission checks unchanged).
-    // A live ref keeps hardware callbacks fresh without re-subscribing.
-    const hardwareCommandsRef = React.useRef(null);
-    hardwareCommandsRef.current = {
-        hasLyrics,
-        lyrics,
-        selectedLine,
-        handleLineSelect,
-        handleToggle,
-        handleClearOutput,
-        handleNavigateSetlistPrevious,
-        handleNavigateSetlistNext,
-    };
-    useHardwareCommands(hardwareCommandsRef);
 
     const iconButtonClass = (disabled = false) => {
         const base = 'p-2.5 font-medium sanctuary-icon-button';
@@ -1243,15 +1111,6 @@ const LyricDisplayApp = () => {
     return (
         <>
             {!isBibleMode && <ConnectionBackoffBanner darkMode={darkMode} />}
-            {onboardingOpen && (
-                <OnboardingModal darkMode={darkMode} initialMode={onboardingMode} onClose={() => setOnboardingOpen(false)} />
-            )}
-            {spotlightOpen && (
-                <SpotlightTour darkMode={darkMode} onClose={() => setSpotlightOpen(false)} />
-            )}
-            {shortcutsOpen && (
-                <ShortcutsOverlay darkMode={darkMode} onClose={() => setShortcutsOpen(false)} />
-            )}
             {isDesktopApp && !isBibleMode && (
                 <LazyBoundary>
                     <DraftApprovalModal darkMode={darkMode} />
@@ -1295,7 +1154,7 @@ const LyricDisplayApp = () => {
                             {/* Header — workspace library tabs + live template mode declarer */}
                             <div className="mb-3 flex min-w-0 flex-wrap items-center gap-1.5">
                                 {/* Content Type Toggle */}
-                                <div data-onboard="library" className="flex min-w-0 flex-1 rounded-lg border border-border bg-background/60 p-0.5 gap-0.5">
+                                <div className="flex min-w-0 flex-1 rounded-lg border border-border bg-background/60 p-0.5 gap-0.5">
                                         <button
                                             onClick={() => handleLibrarySelect('lyrics')}
                                             className={`min-w-0 flex-1 truncate rounded-md px-2 py-1 text-xs font-semibold transition-colors ${contentType === 'lyrics'
@@ -1331,7 +1190,7 @@ const LyricDisplayApp = () => {
 
                                     {/* Live declarer — compact amber pill declaring active output template mode */}
                                     <Tooltip content={<span>Declare what is on display. Applies your Song{freeNotesEnabled ? ', Bible, or Free Notes' : ' or Bible'} templates now — the app won't decide for you.</span>} side="bottom">
-                                        <div data-onboard="live" role="group" aria-label="Currently showing" className={`flex shrink-0 items-center gap-0.5 rounded-lg border p-0.5 ${darkMode ? 'border-amber-500/50 bg-background/60' : 'border-amber-400 bg-amber-50'}`}>
+                                        <div role="group" aria-label="Currently showing" className={`flex shrink-0 items-center gap-0.5 rounded-lg border p-0.5 ${darkMode ? 'border-amber-500/50 bg-background/60' : 'border-amber-400 bg-amber-50'}`}>
                                             <button
                                                 onClick={() => handleDeclareContentMode('song')}
                                                 title="Showing a song — apply Song templates"
@@ -1398,7 +1257,7 @@ const LyricDisplayApp = () => {
                             </div>
 
                             {/* Quick tools + connection */}
-                            <div data-onboard="toolbar" className="mb-3 flex flex-wrap items-center gap-1 rounded-lg border border-border bg-secondary/35 px-1.5 py-1">
+                            <div className="mb-3 flex flex-wrap items-center gap-1 rounded-lg border border-border bg-secondary/35 px-1.5 py-1">
                                 <Tooltip content={<span>View and manage your song setlist (up to 50 songs) - <strong>Ctrl+Shift+S</strong></span>} side="bottom">
                                     <button
                                         className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
@@ -1417,16 +1276,6 @@ const LyricDisplayApp = () => {
                                     >
                                         <RefreshCw className="w-3.5 h-3.5 shrink-0" />
                                         <span>Sync</span>
-                                    </button>
-                                </Tooltip>
-
-                                <Tooltip content="Take the guided tour or get an AI setup prompt" side="bottom">
-                                    <button
-                                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-                                        aria-label="Open onboarding and setup help"
-                                        onClick={() => { setOnboardingMode('tour'); setOnboardingOpen(true); }}
-                                    >
-                                        <GraduationCap className="w-3.5 h-3.5" />
                                     </button>
                                 </Tooltip>
 
@@ -1459,32 +1308,12 @@ const LyricDisplayApp = () => {
                                             <button
                                                 className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-left transition-colors hover:bg-accent hover:text-accent-foreground"
                                                 onClick={() => {
-                                                    handleOpenOnlineLyricsSearch();
-                                                    setSidebarOverflowOpen(false);
-                                                }}
-                                            >
-                                                <Globe className="w-4 h-4" />
-                                                Online lyrics search
-                                            </button>
-                                            <button
-                                                className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-left transition-colors hover:bg-accent hover:text-accent-foreground"
-                                                onClick={() => {
                                                     handleOpenOnlineBibleSearch();
                                                     setSidebarOverflowOpen(false);
                                                 }}
                                             >
                                                 <BookOpen className="w-4 h-4" />
                                                 Bible search &amp; import
-                                            </button>
-                                            <button
-                                                className="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-sm text-left transition-colors hover:bg-accent hover:text-accent-foreground"
-                                                onClick={() => {
-                                                    setRccgTphbModalOpen(true);
-                                                    setSidebarOverflowOpen(false);
-                                                }}
-                                            >
-                                                <span className="flex items-center gap-3"><Database className="w-4 h-4" />RCCGTPHB song DB</span>
-                                                <span className="text-[11px] text-gray-400">Ctrl+Shift+D</span>
                                             </button>
                                             <button
                                                 className="flex w-full items-center gap-3 rounded-md px-3 py-2 text-sm text-left transition-colors hover:bg-accent hover:text-accent-foreground"
@@ -1524,24 +1353,9 @@ const LyricDisplayApp = () => {
                                         </div>
                                     </PopoverContent>
                                 </Popover>
-
-                                <div className="ml-auto">
-                                    <AuthStatusIndicator
-                                        authStatus={authStatus}
-                                        connectionStatus={connectionStatus}
-                                        onRetry={forceReconnect}
-                                        onRefreshToken={refreshAuthToken}
-                                        darkMode={darkMode}
-                                    />
-                                </div>
                             </div>
 
                             {/* Display on/off toggle */}
-                            {explainMode && (
-                                <div data-onboard="explain" className={`mb-4 rounded-xl border p-3 text-xs leading-relaxed ${darkMode ? 'border-blue-500/40 bg-blue-950/30 text-blue-200' : 'border-blue-300 bg-blue-50 text-blue-900'}`}>
-                                    <span className="font-bold">💡 Explain mode:</span> Songs/Bible tabs pick <em>what to browse</em>; the amber pill declares <em>what's live</em>. Click a lyric row to show it. The dock below cuts between LIVE, CLEAR, BLACKOUT, LOGO. Turn this off in Preferences → Onboard.
-                                </div>
-                            )}
                             <div
                                 className="mb-3 flex items-center gap-2 rounded-lg border border-border bg-secondary/35 px-2.5 py-1.5 text-xs text-foreground"
                                 title={isOutputOn ? 'Display output is ON. Toggle to blackout all screens.' : 'Display output is OFF. Toggle to turn screens back on.'}
@@ -1561,7 +1375,7 @@ const LyricDisplayApp = () => {
                             </div>
                             {/* Show control: Live / Clear / Blackout / Logo + announcements (feature #18),
                                 wrapped in a collapsible dock so the block can be folded away. */}
-                            <div data-onboard="show">
+                            <div >
                             <ShowControlDock
                                 showState={showState}
                                 onSelect={handleShowState}
@@ -1578,9 +1392,6 @@ const LyricDisplayApp = () => {
                                 disabled={!isConnected || !isAuthenticated || !ready}
                             />
                             </div>
-                            {/* Metronome — ported from FreeShow. A single horizontal row so it
-                                spends width, not height, in the operator sidebar. */}
-                            <MetronomeBar darkMode={darkMode} />
                             <input
                                 type="file"
                                 accept=".txt,.lrc"
@@ -1707,7 +1518,7 @@ const LyricDisplayApp = () => {
 
                         {/* Scrollable Settings Panel */}
                         <div
-                            data-onboard="outputs"
+                            
                             ref={scrollableSettingsRef}
                             className="flex-1 min-h-0 overflow-visible px-5 relative"
                             onScroll={(e) => {
@@ -1796,7 +1607,6 @@ const LyricDisplayApp = () => {
                                                 </button>
                                             </div>
                                         )}
-                                        <HttpActionButtons darkMode={darkMode} />
                                     </div>
                                 </div>
                                 {!isBibleMode && (!freeNotesEnabled || contentType !== 'freenote') && hasLyrics && (
@@ -1983,7 +1793,7 @@ const LyricDisplayApp = () => {
                                         <PreviewSafetyBar darkMode={darkMode} onFirePreview={handleFirePreview} />
                                     </div>
                                 <div
-                                    data-onboard="slides"
+                                    
                                     ref={lyricsContainerRef}
                                     className="flex-1 overflow-y-auto"
                                     onDrop={handleDrop}
@@ -2067,11 +1877,6 @@ const LyricDisplayApp = () => {
                     </LazyBoundary>
                 )}
 
-                {/* Service run-sheet clock (feature #01, beta) — self-gated by preference */}
-                <LazyBoundary>
-                    <SchedulePanel darkMode={!!darkMode} />
-                </LazyBoundary>
-
                 {/* Online Bible Search & Import Modal (conditionally mounted
                     like every other modal; unmounting aborts in-flight work). */}
                 {onlineBibleModalOpen && (
@@ -2080,59 +1885,6 @@ const LyricDisplayApp = () => {
                             isOpen={onlineBibleModalOpen}
                             onClose={handleCloseOnlineBibleSearch}
                             darkMode={darkMode}
-                        />
-                    </LazyBoundary>
-                )}
-
-                {/* Online Lyrics Search Modal */}
-                {onlineLyricsModalOpen && (
-                    <LazyBoundary>
-                        <OnlineLyricsSearchModal
-                            isOpen={onlineLyricsModalOpen}
-                            onClose={handleCloseOnlineLyricsSearch}
-                            darkMode={darkMode}
-                            onImportLyrics={handleImportFromLibrary}
-                        />
-                    </LazyBoundary>
-                )}
-
-                {/* RCCGTPHB Song Database Modal */}
-                {rccgTphbModalOpen && (
-                    <LazyBoundary>
-                        <RccgTphbSongModal
-                            isOpen={rccgTphbModalOpen}
-                            onClose={() => setRccgTphbModalOpen(false)}
-                            darkMode={darkMode}
-                            onImportLyrics={handleImportFromLibrary}
-                            emitSetlistAdd={emitSetlistAdd}
-                            selectLine={selectLine}
-                            emitLineUpdate={emitLineUpdate}
-                            isDesktopApp={isDesktopApp}
-                        />
-                    </LazyBoundary>
-                )}
-
-                {/* EasyWorship Import Modal */}
-                {easyWorshipModalOpen && (
-                    <LazyBoundary>
-                        <EasyWorshipImportModal
-                            isOpen={easyWorshipModalOpen}
-                            onClose={() => setEasyWorshipModalOpen(false)}
-                            darkMode={darkMode}
-                        />
-                    </LazyBoundary>
-                )}
-
-                {/* Document & Presentation Import Modal (feature #06) */}
-                {presentationModalOpen && (
-                    <LazyBoundary>
-                        <PresentationImportModal
-                            isOpen={presentationModalOpen}
-                            onClose={() => setPresentationModalOpen(false)}
-                            darkMode={darkMode}
-                            onImportLyrics={handleImportFromLibrary}
-                            emitSetlistAdd={emitSetlistAdd}
-                            isDesktopApp={isDesktopApp}
                         />
                     </LazyBoundary>
                 )}
