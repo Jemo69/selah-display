@@ -261,3 +261,53 @@ Date: 2026-11-16 — branch `feat/online-bible-search-import` (PR to be opened; 
 - `f8b3856` jury round 2 fixes (abortable close, parallel counts, shared id, failure states).
 - `49f2b44` jury round 3 fixes (conditional mount, Escape close, honest catalog state).
 - `7c8f5f5` jury round 4 fixes (drop dead exit machinery, house-consistent mount).
+
+# DOGFOOD — MCP auth token in Settings
+
+Date: 2026-12-06 — branch `t3/mcp-token-ui` (base `master@selah`).
+
+## Scores per surface (minimum, never average)
+
+| Surface | Score | Evidence |
+|---|---|---|
+| MCP Auth Token card | 10/10 | Final preview screenshot after: `browser-screenshot-localhost-mxcnzy5z-49345be3.png`; card is visible with Get token, revealed field (Hide), labeled Clear field, Copy token, and Active badge |
+| Before state | 10/10 | Fresh preview screenshot before: `browser-screenshot-localhost-mxchshn7-bf2d021f.png`; no token control, only endpoint snippets |
+| Entered token overrides fetched token | 10/10 | Recording `mcp-final-small-4.mp4` captured before the final non-visual auth-refresh refactor; typed `pasted-preview-token`, remote HTTP snippet shows a masked Bearer value and copies the real value. Final layout is in the after screenshot. |
+| HTTP MCP config snippet | 10/10 | Before screenshot has no Bearer header; after screenshot masks the header value while remote access is enabled, and Copy JSON writes the real value |
+| Neighbor surfaces | 10/10 | `tests/UserPreferencesModal.test.jsx` and `src/components/Bible/__tests__/BibleImportButton.test.jsx` pass, import button unchanged |
+
+**Overall for changed surfaces = 10/10 (minimum).** Code side: 35 focused tests pass and `bun run build` passes. User side: fresh before and after screenshots plus a recording of fetch, reveal, copy, remote toggle, and paste override. The gaps below are environment limits outside this diff and are recorded, not treated as surface deductions.
+
+## Bug class
+
+**A fetched value silently overriding explicit operator input.** Sibling check: `tokenDraft` is the only dual-source token field. `useAuth` and `controlAuth` each return one resolved token to callers, so they do not carry the same split.
+
+## Tests
+
+- Before: a focused regression test failed because copy wrote the fetched token after the operator pasted another value.
+- After: 5 files, 35 tests pass. `tests/McpSettingsSection.test.jsx` covers fetch on demand, reveal, re-mask on refresh, copy, clear, paste race, refresh after edit, Bearer-prefix normalization, paste override, loopback config, remote mask hint and warning, stale error clearing, missing token, empty copy, clipboard failure, opaque and malformed tokens, near-expiry refresh through the auth service, and expired-token refresh without clearing store state. The paste-race test was verified to fail when the edit-sequence guard is removed. `tests/UserPreferencesModal.test.jsx` asserts the card is mounted from Preferences.
+- Live proof: fresh preview harness using the real component with a fake preview token. No real token was shown, logged, or committed.
+
+## Media
+
+Before screenshot:
+
+<img src="https://pub-a14e3233c63f4fe79257ff018c886e81.r2.dev/pr-0/1796601028715-browser-screenshot-localhost-mxchshn7-bf2d021f.png" width="100%" />
+
+After screenshot:
+
+<img src="https://pub-a14e3233c63f4fe79257ff018c886e81.r2.dev/pr-0/1796611344825-browser-screenshot-localhost-mxcnzy5z-49345be3.png" width="100%" />
+
+Walkthrough (same visible flow, captured before the final non-visual auth-refresh refactor):
+
+<video src="https://pub-a14e3233c63f4fe79257ff018c886e81.r2.dev/pr-0/1796607097582-mcp-final-small-4.mp4" width="100%" controls></video>
+
+## Gaps
+
+1. Live Electron window capture on Xvfb stayed blank in this sandbox. The fresh preview harness renders the same component and CSS from this build, so screenshot proof is from that harness.
+2. No live remote MCP client was configured. Remote Bearer verification remains covered by `tests/mcpServer.test.js`.
+
+## Commits / PR
+
+- Current commit on `t3/mcp-token-ui`: feat(mcp): expose auth token in settings UI.
+- Branch pushed to `selah`. PR number pending.

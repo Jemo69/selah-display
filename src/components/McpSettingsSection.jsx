@@ -1,20 +1,39 @@
 import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Switch } from '@/components/ui/switch';
-import { Check, Copy, Plug, RefreshCw, ShieldAlert, Terminal } from 'lucide-react';
+import { Check, Copy, KeyRound, Plug, RefreshCw, ShieldAlert, Terminal, X } from 'lucide-react';
 import useLyricsStore, { defaultMcpSettings } from '../context/LyricsStore';
 import { ControlSocketContext } from '../context/ControlSocketProvider';
 import useToast from '../hooks/useToast';
+import useAuth from '../hooks/useAuth';
+import { Input } from '@/components/ui/input';
+import { getControlAuthToken } from '../utils/controlAuth';
 import { resolveBackendOrigin } from '../utils/network';
 
 const DEFAULT_HTTP_MCP_URL = 'http://127.0.0.1:4000/mcp';
 const DEFAULT_STDIO_PATH = 'server/mcp.js';
+
+const readTokenExpiry = (value) => {
+  try {
+    const [, payload] = value.split('.');
+    if (!payload) return null;
+    const normalized = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+    const decoded = JSON.parse(atob(padded));
+    return Number.isFinite(decoded.exp) ? new Date(decoded.exp * 1000) : null;
+  } catch {
+    return null;
+  }
+};
+
+const normalizeTokenInput = (value) => value.trim().replace(/^Bearer\s+/i, '');
 
 const McpSettingsSection = ({ darkMode }) => {
   const mcpSettings = useLyricsStore((s) => s.mcpSettings) || defaultMcpSettings();
   const setMcpSettings = useLyricsStore((s) => s.setMcpSettings);
   const socketCtx = React.useContext(ControlSocketContext);
   const { showToast } = useToast();
+  const { ensureValidToken } = useAuth();
 
   const enabled = mcpSettings.enabled !== false;
   const allowRemote = mcpSettings.allowRemote === true;
@@ -30,6 +49,21 @@ const McpSettingsSection = ({ darkMode }) => {
   const [stdioScriptPath, setStdioScriptPath] = React.useState(DEFAULT_STDIO_PATH);
   const [probeState, setProbeState] = React.useState({ status: 'idle', toolsCount: null, error: null });
   const [copiedKey, setCopiedKey] = React.useState(null);
+  const [tokenDraft, setTokenDraft] = React.useState('');
+  const [tokenState, setTokenState] = React.useState({ status: 'idle', error: null });
+  const [tokenRevealed, setTokenRevealed] = React.useState(false);
+  const [tokenNotice, setTokenNotice] = React.useState(null);
+  const [now, setNow] = React.useState(() => Date.now());
+  const tokenDraftRef = React.useRef('');
+  const tokenDraftEditSeqRef = React.useRef(0);
+  const tokenInputRef = React.useRef(null);
+  const tokenExpiry = React.useMemo(() => readTokenExpiry(tokenDraft), [tokenDraft]);
+  const tokenExpired = Boolean(tokenExpiry && tokenExpiry.getTime() <= now);
+
+  React.useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -44,6 +78,49 @@ const McpSettingsSection = ({ darkMode }) => {
       .catch(() => {});
     return () => { cancelled = true; };
   }, []);
+
+  // Mount does not fetch. Clicking Get token reads the same Bearer credential
+  // the control panel uses, and may mint a fresh desktop JWT through the bridge.
+  const loadMcpToken = React.useCallback(async () => {
+    setTokenState((prev) => ({ ...prev, status: 'loading', error: null }));
+    setTokenNotice(null);
+    const startEditSeq = tokenDraftEditSeqRef.current;
+    const missingMessage = () => (tokenDraftRef.current.trim()
+      ? 'The app token could not be read. The pasted value will still be used.'
+      : 'No MCP auth token available. Paste one or try again after signing in.');
+    try {
+      let token = await getControlAuthToken();
+      const resolvedExpiry = readTokenExpiry(token || '');
+      if (token && window.electronAPI && resolvedExpiry && resolvedExpiry.getTime() <= Date.now() + 5 * 60 * 1000) {
+        try {
+          token = await ensureValidToken('desktop') || token;
+        } catch {
+          // Keep the still-readable token instead of destroying auth state.
+        }
+      }
+      if (token) {
+        const refreshedExpiry = readTokenExpiry(token);
+        if (refreshedExpiry && refreshedExpiry.getTime() <= Date.now()) {
+          setTokenState({ status: 'error', error: 'Token service returned an expired token. Check the desktop clock and try again.' });
+          return null;
+        }
+        setTokenState({ status: 'ready', error: null });
+        if (tokenDraftEditSeqRef.current !== startEditSeq) {
+          setTokenNotice('Kept your edited value.');
+          return null;
+        }
+        tokenDraftRef.current = token;
+        setTokenDraft(token);
+        setTokenRevealed(false);
+        return token;
+      }
+      setTokenState({ status: 'error', error: missingMessage() });
+      return null;
+    } catch (error) {
+      setTokenState({ status: 'error', error: error?.message || missingMessage() });
+      return null;
+    }
+  }, [ensureValidToken]);
 
   const probeServer = React.useCallback(async () => {
     if (!enabled) {
@@ -117,17 +194,46 @@ const McpSettingsSection = ({ darkMode }) => {
         : 'Only loopback (127.0.0.1 / localhost) clients can reach /mcp.',
       variant: nextRemote ? 'warning' : 'info',
     });
+    if (nextRemote && !tokenDraft.trim() && tokenState.status !== 'loading') {
+      void loadMcpToken();
+    }
   };
 
+  const handleGetToken = React.useCallback(async () => {
+    const token = await loadMcpToken();
+    if (token) {
+      showToast({ title: 'MCP auth token ready', message: 'Copy it into your AI client MCP configuration.', variant: 'success' });
+    }
+  }, [loadMcpToken, showToast]);
+
   const httpConfigSnippet = React.useMemo(
-    () => JSON.stringify({
-      mcpServers: {
-        selah: {
-          url: httpUrl,
+    () => {
+      const serverConfig = { url: httpUrl };
+      const token = normalizeTokenInput(tokenDraft);
+      // Remote MCP clients must present the Bearer token. Loopback configs stay clean.
+      if (allowRemote && token) {
+        serverConfig.headers = { Authorization: `Bearer ${token}` };
+      }
+      return JSON.stringify({
+        mcpServers: {
+          selah: {
+            ...serverConfig,
+          },
         },
-      },
-    }, null, 2),
-    [httpUrl]
+      }, null, 2);
+    },
+    [allowRemote, httpUrl, tokenDraft]
+  );
+
+  const visibleHttpConfigSnippet = React.useMemo(
+    () => {
+      const serverConfig = { url: httpUrl };
+      if (allowRemote && normalizeTokenInput(tokenDraft)) {
+        serverConfig.headers = { Authorization: 'Bearer ••••' };
+      }
+      return JSON.stringify({ mcpServers: { selah: serverConfig } }, null, 2);
+    },
+    [allowRemote, httpUrl, tokenDraft]
   );
 
   const stdioConfigSnippet = React.useMemo(
@@ -142,14 +248,14 @@ const McpSettingsSection = ({ darkMode }) => {
     [stdioScriptPath]
   );
 
-  const copyValue = async (key, value, label) => {
+  const copyValue = async (key, value, label, fallbackMessage = 'Select and copy the snippet manually.') => {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1800);
       showToast({ title: `${label} copied`, message: 'Paste into your AI client MCP configuration.', variant: 'success' });
     } catch {
-      showToast({ title: 'Copy failed', message: 'Select and copy the snippet manually.', variant: 'error' });
+      showToast({ title: 'Copy failed', message: fallbackMessage, variant: 'error' });
     }
   };
 
@@ -284,6 +390,130 @@ const McpSettingsSection = ({ darkMode }) => {
         </div>
       )}
 
+      <div
+        className={`rounded-xl border p-4 space-y-3 ${darkMode ? 'bg-[#282946]/40 border-[#282946]' : 'bg-white border-gray-200'}`}
+        data-testid="mcp-auth-token-card"
+        aria-busy={tokenState.status === 'loading'}
+      >
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-2 min-w-0">
+            <KeyRound className="w-4 h-4 shrink-0 mt-0.5 text-gray-500" />
+            <div>
+              <div className={`text-sm font-medium ${darkMode ? 'text-white' : 'text-gray-900'}`}>
+                MCP Auth Token
+              </div>
+              <p className={`text-xs mt-0.5 leading-relaxed ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+                The Bearer token an AI client sends to <span className="font-mono">/mcp</span>. Click Get token to read it, or paste one. Only remote and LAN clients need it.
+              </p>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={handleGetToken}
+            disabled={tokenState.status === 'loading'}
+            data-testid="mcp-auth-token-get"
+            className="h-7 px-2.5 text-xs shrink-0"
+          >
+            {tokenState.status === 'loading' ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <KeyRound className="w-3.5 h-3.5" />}
+            {tokenState.status === 'loading' ? 'Getting…' : 'Get token'}
+          </Button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Input
+            ref={tokenInputRef}
+            type={tokenRevealed ? 'text' : 'password'}
+            value={tokenDraft}
+            onChange={(event) => {
+              tokenDraftEditSeqRef.current += 1;
+              const nextValue = normalizeTokenInput(event.target.value);
+              tokenDraftRef.current = nextValue;
+              setTokenDraft(nextValue);
+              setTokenNotice(null);
+              setTokenState((prev) => (prev.error ? { status: 'idle', error: null } : prev));
+            }}
+            placeholder="Paste MCP bearer token"
+            autoComplete="off"
+            spellCheck={false}
+            aria-label="MCP auth token"
+            data-testid="mcp-auth-token-input"
+            className={`h-9 text-xs font-mono ${darkMode ? 'bg-gray-950 border-gray-800 text-gray-200' : 'bg-white'}`}
+          />
+          {tokenDraft ? (
+            <>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setTokenRevealed((revealed) => !revealed)}
+                aria-label={tokenRevealed ? 'Hide MCP auth token' : 'Reveal MCP auth token'}
+                title={tokenRevealed ? 'Hide token' : 'Reveal token'}
+                data-testid="mcp-auth-token-reveal"
+                className="h-9 px-2 text-xs shrink-0"
+              >
+                {tokenRevealed ? 'Hide' : 'Reveal'}
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  tokenDraftEditSeqRef.current += 1;
+                  tokenDraftRef.current = '';
+                  setTokenDraft('');
+                  setTokenRevealed(false);
+                  setTokenNotice(null);
+                  setTokenState({ status: 'idle', error: null });
+                  requestAnimationFrame(() => tokenInputRef.current?.focus());
+                }}
+                aria-label="Clear MCP auth token field"
+                title="Clear field only; the stored token stays valid"
+                data-testid="mcp-auth-token-clear"
+                className="h-9 px-2 text-xs shrink-0 flex items-center gap-1"
+              >
+                <X className="w-3.5 h-3.5" />
+                Clear field
+              </Button>
+            </>
+          ) : null}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const value = normalizeTokenInput(tokenDraft);
+              if (value) {
+                copyValue('mcp-token', value, 'MCP token', 'Select and copy the token manually.');
+              } else {
+                showToast({ title: 'No token yet', message: 'Fetch the MCP auth token first, then copy it.', variant: 'info' });
+              }
+            }}
+            className="h-9 px-2.5 text-xs shrink-0"
+          >
+            {copiedKey === 'mcp-token' ? <Check className="w-3.5 h-3.5 mr-1 text-emerald-500" /> : <Copy className="w-3.5 h-3.5 mr-1" />}
+            {copiedKey === 'mcp-token' ? 'Copied' : 'Copy token'}
+          </Button>
+        </div>
+
+        <p className={`text-[11px] leading-relaxed ${darkMode ? 'text-gray-400' : 'text-gray-500'}`} data-testid="mcp-auth-token-helper">
+          This is Selah's admin/API Bearer credential, not an MCP-only token. {!tokenDraft.trim() ? 'Click Get token to read it.' : tokenExpired ? 'This token has expired. Click Get token to fetch a fresh one.' : tokenExpiry ? (tokenExpiry.getTime() - now <= 5 * 60 * 1000 ? `Expires soon, ${tokenExpiry.toLocaleString()}.` : `Expires ${tokenExpiry.toLocaleString()}.`) : 'This token has no readable expiry.'}
+        </p>
+
+        {tokenNotice ? (
+          <p className={`text-[11px] ${darkMode ? 'text-gray-400' : 'text-gray-600'}`} data-testid="mcp-auth-token-notice">
+            {tokenNotice}
+          </p>
+        ) : null}
+
+        {tokenState.status === 'error' ? (
+          <p role="alert" className={`text-xs ${darkMode ? 'text-red-300' : 'text-red-600'}`} data-testid="mcp-auth-token-error">
+            {tokenState.error}
+          </p>
+        ) : null}
+      </div>
+
       <div className={`rounded-xl border p-4 space-y-3 ${darkMode ? 'bg-[#282946]/40 border-[#282946]' : 'bg-white border-gray-200'}`}>
         <div className="flex items-center justify-between gap-2">
           <div>
@@ -298,7 +528,7 @@ const McpSettingsSection = ({ darkMode }) => {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => copyValue('http', httpConfigSnippet, 'HTTP MCP config')}
+            onClick={() => copyValue('http', httpConfigSnippet, 'HTTP MCP config', allowRemote && normalizeTokenInput(tokenDraft) ? 'Manual copy is masked. Use Copy token for the credential.' : 'Select and copy the snippet manually.')}
             className="h-7 px-2.5 text-xs shrink-0"
           >
             {copiedKey === 'http' ? <Check className="w-3.5 h-3.5 mr-1 text-emerald-500" /> : <Copy className="w-3.5 h-3.5 mr-1" />}
@@ -306,8 +536,18 @@ const McpSettingsSection = ({ darkMode }) => {
           </Button>
         </div>
         <pre className={`rounded-lg border p-3 text-[11px] font-mono overflow-x-auto ${darkMode ? 'bg-gray-950 border-gray-800 text-gray-200' : 'bg-gray-50 border-gray-200 text-gray-800'}`}>
-          {httpConfigSnippet}
+          {visibleHttpConfigSnippet}
         </pre>
+        {allowRemote && tokenDraft.trim() ? (
+          <p className={`text-[11px] ${darkMode ? 'text-gray-400' : 'text-gray-600'}`} data-testid="mcp-http-mask-hint">
+            Displayed Bearer is masked. Copy JSON writes the real token.
+          </p>
+        ) : null}
+        {allowRemote && !tokenDraft.trim() ? (
+          <p className={`text-xs ${darkMode ? 'text-amber-300' : 'text-amber-700'}`} data-testid="mcp-remote-token-warning">
+            Remote clients need a token. Fetch or paste one before copying this config.
+          </p>
+        ) : null}
       </div>
 
       <div className={`rounded-xl border p-4 space-y-3 ${darkMode ? 'bg-[#282946]/40 border-[#282946]' : 'bg-white border-gray-200'}`}>
