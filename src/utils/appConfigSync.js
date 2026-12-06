@@ -1,6 +1,8 @@
-import useLyricsStore from '../context/LyricsStore';
+import useLyricsStore, { defaultMcpSettings } from '../context/LyricsStore';
 import useBibleStore from '../context/BibleStore';
 import useSpeechStore from '../context/SpeechStore';
+import { useOnboardStore } from '../context/OnboardStore';
+import useRccgTphbStore from '../context/RccgTphbStore';
 import { createDefaultAppConfig, mergeAppConfig, sanitizeAppConfigPatch } from '../../shared/appConfig.js';
 
 let isApplyingRemoteConfig = false;
@@ -16,12 +18,15 @@ export function extractAppConfigFromStores() {
   const lyrics = useLyricsStore.getState();
   const bible = useBibleStore.getState();
   const speech = useSpeechStore.getState();
+  const onboard = useOnboardStore.getState();
+  const rccg = useRccgTphbStore.getState();
 
   const raw = {
     interface: {
       darkMode: Boolean(lyrics.darkMode),
       defaultLayout: lyrics.defaultLayout || 'bible-sidebar',
       uiScale: Number(lyrics.uiScale) || 100,
+      fHintEnabled: lyrics.fHintEnabled !== false,
       sidebarCollapsed: Boolean(lyrics.sidebarCollapsed),
       settingsCollapsed: Boolean(lyrics.settingsCollapsed),
       sidebarWidth: Number(lyrics.sidebarWidth) || 430,
@@ -79,6 +84,7 @@ export function extractAppConfigFromStores() {
     },
     experimental: {
       freeNotesEnabled: Boolean(lyrics.freeNotesEnabled),
+      schedulerEnabled: Boolean(lyrics.schedulerEnabled),
       bibleVerseEditorEnabled: Boolean(lyrics.bibleVerseEditorEnabled),
       bibleTextScopeEnabled: Boolean(lyrics.bibleTextScopeEnabled),
     },
@@ -88,13 +94,24 @@ export function extractAppConfigFromStores() {
       startFromFirst: lyrics.autoplaySettings?.startFromFirst !== false,
       skipBlankLines: lyrics.autoplaySettings?.skipBlankLines !== false,
     },
+    onboard: {
+      role: onboard.role || 'all',
+      explainMode: Boolean(onboard.explainMode),
+    },
+    database: {
+      baseUrl: rccg.baseUrl || '',
+    },
+    mcp: {
+      ...defaultMcpSettings(),
+      ...(lyrics.mcpSettings || {}),
+    },
   };
 
   return mergeAppConfig(createDefaultAppConfig(), sanitizeAppConfigPatch(raw, null, { strict: false }));
 }
 
 /**
- * Apply a validated config patch received from the backend to the desktop stores.
+ * Apply a validated config patch received from the backend/MCP to the desktop stores.
  */
 export function applyAppConfigPatchToStores(rawPatch) {
   if (!rawPatch || typeof rawPatch !== 'object') return false;
@@ -107,12 +124,15 @@ export function applyAppConfigPatchToStores(rawPatch) {
     const lyrics = useLyricsStore.getState();
     const bible = useBibleStore.getState();
     const speech = useSpeechStore.getState();
+    const onboard = useOnboardStore.getState();
+    const rccg = useRccgTphbStore.getState();
 
     if (patch.interface) {
       const i = patch.interface;
       if ('darkMode' in i) lyrics.setDarkMode?.(i.darkMode);
       if ('defaultLayout' in i) lyrics.setDefaultLayout?.(i.defaultLayout);
       if ('uiScale' in i) lyrics.setUiScale?.(i.uiScale);
+      if ('fHintEnabled' in i) lyrics.setFHintEnabled?.(i.fHintEnabled);
       if ('sidebarCollapsed' in i) lyrics.setSidebarCollapsed?.(i.sidebarCollapsed);
       if ('settingsCollapsed' in i) lyrics.setSettingsCollapsed?.(i.settingsCollapsed);
       if ('sidebarWidth' in i) lyrics.setSidebarWidth?.(i.sidebarWidth);
@@ -167,6 +187,7 @@ export function applyAppConfigPatchToStores(rawPatch) {
     if (patch.experimental) {
       const e = patch.experimental;
       if ('freeNotesEnabled' in e) lyrics.setFreeNotesEnabled?.(e.freeNotesEnabled);
+      if ('schedulerEnabled' in e) lyrics.setSchedulerEnabled?.(e.schedulerEnabled);
       if ('bibleVerseEditorEnabled' in e) lyrics.setBibleVerseEditorEnabled?.(e.bibleVerseEditorEnabled);
       if ('bibleTextScopeEnabled' in e) lyrics.setBibleTextScopeEnabled?.(e.bibleTextScopeEnabled);
     }
@@ -176,6 +197,20 @@ export function applyAppConfigPatchToStores(rawPatch) {
         ...(lyrics.autoplaySettings || {}),
         ...patch.autoplay,
       });
+    }
+
+    if (patch.onboard) {
+      const o = patch.onboard;
+      if ('role' in o) onboard.setRole?.(o.role);
+      if ('explainMode' in o) onboard.setExplainMode?.(o.explainMode);
+    }
+
+    if (patch.database && 'baseUrl' in patch.database) {
+      rccg.setBaseUrl?.(patch.database.baseUrl || '');
+    }
+
+    if (patch.mcp) {
+      lyrics.setMcpSettings?.(patch.mcp);
     }
 
     return true;
@@ -209,6 +244,8 @@ export function subscribeAppConfigChanges(onChange, { debounceMs = 150 } = {}) {
     useLyricsStore.subscribe(scheduleEmit),
     useBibleStore.subscribe(scheduleEmit),
     useSpeechStore.subscribe(scheduleEmit),
+    useOnboardStore.subscribe(scheduleEmit),
+    useRccgTphbStore.subscribe(scheduleEmit),
   ];
 
   return () => {

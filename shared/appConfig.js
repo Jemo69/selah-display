@@ -18,6 +18,7 @@ export const VALID_BIBLE_SPLIT_METHODS = [
 ];
 export const VALID_SPEECH_WHERE = ['local', 'network', 'cloud'];
 export const VALID_SPEECH_ENGINE_MODES = ['prod', 'test'];
+export const VALID_ONBOARD_ROLES = ['all', 'operator', 'preacher', 'streamer', 'musician'];
 
 export const APP_CONFIG_SECTIONS = [
   'interface',
@@ -27,6 +28,8 @@ export const APP_CONFIG_SECTIONS = [
   'performance',
   'experimental',
   'autoplay',
+  'onboard',
+  'mcp',
 ];
 
 const isPlainObject = (value) =>
@@ -61,6 +64,7 @@ export function createDefaultAppConfig() {
       darkMode: false,
       defaultLayout: 'bible-sidebar',
       uiScale: 100,
+      fHintEnabled: true,
       sidebarCollapsed: false,
       settingsCollapsed: false,
       sidebarWidth: 430,
@@ -118,6 +122,7 @@ export function createDefaultAppConfig() {
     },
     experimental: {
       freeNotesEnabled: false,
+      schedulerEnabled: false,
       bibleVerseEditorEnabled: false,
       bibleTextScopeEnabled: false,
     },
@@ -126,6 +131,14 @@ export function createDefaultAppConfig() {
       loop: true,
       startFromFirst: true,
       skipBlankLines: true,
+    },
+    onboard: {
+      role: 'all',
+      explainMode: false,
+    },
+    mcp: {
+      enabled: true,
+      allowRemote: false,
     },
   };
 }
@@ -159,6 +172,7 @@ export function sanitizeAppConfigSection(section, rawPatch, baseSection = null, 
   switch (section) {
     case 'interface': {
       assignBool('darkMode');
+      assignBool('fHintEnabled');
       assignBool('sidebarCollapsed');
       assignBool('settingsCollapsed');
       assignBool('headerCompact');
@@ -344,6 +358,7 @@ export function sanitizeAppConfigSection(section, rawPatch, baseSection = null, 
 
     case 'experimental': {
       assignBool('freeNotesEnabled');
+      assignBool('schedulerEnabled');
       assignBool('bibleVerseEditorEnabled');
       assignBool('bibleTextScopeEnabled');
       break;
@@ -358,6 +373,21 @@ export function sanitizeAppConfigSection(section, rawPatch, baseSection = null, 
       assignBool('loop');
       assignBool('startFromFirst');
       assignBool('skipBlankLines');
+      break;
+    }
+
+    case 'onboard': {
+      if ('role' in rawPatch) {
+        if (VALID_ONBOARD_ROLES.includes(rawPatch.role)) out.role = rawPatch.role;
+        else if (strict) throw new Error(`onboard.role must be one of: ${VALID_ONBOARD_ROLES.join(', ')}`);
+      }
+      assignBool('explainMode');
+      break;
+    }
+
+    case 'mcp': {
+      assignBool('enabled');
+      assignBool('allowRemote');
       break;
     }
   }

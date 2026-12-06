@@ -329,8 +329,21 @@ class ShowStateNotifier extends Notifier<ShowState> {
           }
         }
         break;
+      case 'scheduleState':
+        if (event.data is Map) {
+          final snap = ScheduleSnapshot.fromJson(
+              Map<String, dynamic>.from(event.data as Map));
+          state = state.copyWith(
+            scheduleLoaded: snap.loaded,
+            scheduleStatus: snap.status,
+            scheduleName: snap.name,
+          );
+          ref.read(scheduleProvider.notifier).ingest(snap);
+        }
+        break;
       case 'setlistError':
       case 'tickerError':
+      case 'scheduleError':
       case 'permissionError':
       case 'authError':
       case 'draftError':
@@ -361,6 +374,43 @@ final showStateProvider =
 /// Latest async server error for snackbars (permission / validation).
 final lastServerErrorProvider = StateProvider<String?>((ref) => null);
 final lastServerNoticeProvider = StateProvider<String?>((ref) => null);
+
+/// Authoritative scheduler snapshot (full detail for the Schedule tab).
+class ScheduleNotifier extends Notifier<ScheduleSnapshot> {
+  @override
+  ScheduleSnapshot build() => const ScheduleSnapshot();
+
+  void ingest(ScheduleSnapshot snap) => state = snap;
+
+  Future<String?> control(String action, {Map<String, dynamic>? extra}) async {
+    final api = ref.read(serverApiProvider);
+    if (api == null) return 'Not paired to a server';
+    try {
+      state = await api.scheduleControl(action, extra: extra);
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach the server';
+    }
+  }
+
+  Future<String?> refresh() async {
+    final api = ref.read(serverApiProvider);
+    if (api == null) return 'Not paired';
+    try {
+      state = await api.scheduleGet();
+      return null;
+    } on ApiException catch (e) {
+      return e.message;
+    } catch (_) {
+      return 'Could not reach the server';
+    }
+  }
+}
+
+final scheduleProvider =
+    NotifierProvider<ScheduleNotifier, ScheduleSnapshot>(ScheduleNotifier.new);
 
 /// REST fallback poll: when the socket drops, poll /api/v1/sync every few
 /// seconds so NEXT/PREV and line highlights keep working on Tailscale.

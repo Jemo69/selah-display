@@ -8,6 +8,12 @@ import { createLogger } from '../../utils/logger.js';
 const logger = createLogger('ModalProvider');
 
 const PreServiceHealthModal = React.lazy(() => import('../PreServiceHealthModal'));
+const PreviewOutputsModal = React.lazy(() => import('../PreviewOutputsModal'));
+const ControlPanelHelp = React.lazy(() => import('../HelpContent').then((module) => ({ default: module.ControlPanelHelp })));
+const OutputSettingsHelp = React.lazy(() => import('../HelpContent').then((module) => ({ default: module.OutputSettingsHelp })));
+const SongCanvasHelp = React.lazy(() => import('../HelpContent').then((module) => ({ default: module.SongCanvasHelp })));
+const StageDisplayHelp = React.lazy(() => import('../HelpContent').then((module) => ({ default: module.StageDisplayHelp })));
+const MobileControllerHelp = React.lazy(() => import('../HelpContent').then((module) => ({ default: module.MobileControllerHelp })));
 const SongInfoModal = React.lazy(() => import('../SongInfoModal'));
 const DisplayDetectionModal = React.lazy(() => import('../DisplayDetectionModal'));
 const AutoplaySettings = React.lazy(() => import('../AutoplaySettings'));
@@ -15,10 +21,16 @@ const IntelligentAutoplayInfo = React.lazy(() => import('../IntelligentAutoplayI
 const OutputTemplatesModal = React.lazy(() => import('../OutputTemplatesModal'));
 const StageTemplatesModal = React.lazy(() => import('../StageTemplatesModal'));
 const SaveTemplateModal = React.lazy(() => import('../SaveTemplateModal'));
+const AboutAppModal = React.lazy(() => import('../AboutAppModal'));
 const SetlistExportModal = React.lazy(() => import('../SetlistExportModal'));
 const UserPreferencesModal = React.lazy(() => import('../UserPreferencesModal'));
 
 export const ModalContext = createContext(null);
+
+const OnboardingFromModal = ({ modal, isDark, closeModal }) => {
+  const OnboardingModal = React.lazy(() => import('../Onboarding/OnboardingModal'));
+  return <OnboardingModal darkMode={isDark} initialMode={modal.initialMode || 'tour'} onClose={() => closeModal(modal.id)} />;
+};
 
 let modalIdSeq = 1;
 const animationDuration = 220;
@@ -335,6 +347,29 @@ export function ModalProvider({ children, isDark = false }) {
                       {modal.component === 'PreServiceHealth' && (
                         <PreServiceHealthModal darkMode={isDark} />
                       )}
+                      {modal.component === 'PreviewOutputs' && (
+                        <PreviewOutputsModal darkMode={isDark} />
+                      )}
+                      {modal.component === 'ControlPanelHelp' && (
+                        <ControlPanelHelp darkMode={isDark} />
+                      )}
+                      {modal.component === 'OutputSettingsHelp' && (
+                        <OutputSettingsHelp darkMode={isDark} />
+                      )}
+                      {modal.component === 'SongCanvasHelp' && (
+                        <SongCanvasHelp darkMode={isDark} />
+                      )}
+                      {modal.component === 'StageDisplayHelp' && (
+                        <StageDisplayHelp darkMode={isDark} />
+                      )}
+                      {modal.component === 'MobileControllerHelp' && (
+                        <MobileControllerHelp darkMode={isDark} />
+                      )}
+                      {modal.component === 'Onboarding' && (
+                        <React.Suspense fallback={null}>
+                          <OnboardingFromModal modal={modal} isDark={isDark} closeModal={closeModal} />
+                        </React.Suspense>
+                      )}
                       {modal.component === 'SongInfoModal' && (
                         <SongInfoModal darkMode={isDark} />
                       )}
@@ -434,6 +469,13 @@ export function ModalProvider({ children, isDark = false }) {
                           settings={modal.settings}
                           onSave={modal.onSave}
                           close={(value) => closeModal(modal.id, value)}
+                        />
+                      )}
+                      {modal.component === 'AboutApp' && (
+                        <AboutAppModal
+                          darkMode={isDark}
+                          version={modal.version}
+                          onClose={(result) => closeModal(modal.id, result)}
                         />
                       )}
                       {modal.component === 'SetlistExport' && (

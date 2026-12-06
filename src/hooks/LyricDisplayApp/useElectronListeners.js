@@ -7,6 +7,8 @@ const log = createLogger('ElectronListeners');
 export const useElectronListeners = ({
   processLoadedLyrics,
   showToast,
+  setEasyWorshipModalOpen,
+  setPresentationModalOpen,
   setlistFiles,
   setSetlistFiles,
   emitSetlistAdd,
@@ -42,6 +44,35 @@ export const useElectronListeners = ({
     window.addEventListener('lyrics-opened', listener);
     return () => window.removeEventListener('lyrics-opened', listener);
   }, [processLoadedLyrics]);
+
+  useEffect(() => {
+    const handler = () => setEasyWorshipModalOpen(true);
+    let off;
+
+    try {
+      if (window?.electronAPI?.onOpenEasyWorshipImport) {
+        off = window.electronAPI.onOpenEasyWorshipImport(handler);
+      }
+    } catch { }
+
+    window.addEventListener('open-easyworship-import', handler);
+
+    return () => {
+      try {
+        if (typeof off === 'function') off();
+      } catch { }
+      window.removeEventListener('open-easyworship-import', handler);
+    };
+  }, [setEasyWorshipModalOpen]);
+
+  useEffect(() => {
+    if (typeof setPresentationModalOpen !== 'function') return;
+    const handler = () => setPresentationModalOpen(true);
+    window.addEventListener('open-presentation-import', handler);
+    return () => {
+      window.removeEventListener('open-presentation-import', handler);
+    };
+  }, [setPresentationModalOpen]);
 
   useEffect(() => {
     if (!window?.electronAPI?.onOpenSetlistFromPath) return;

@@ -3,6 +3,7 @@ import useLyricsStore from '../../context/LyricsStore';
 import { createLogger } from '../../utils/logger';
 import { parseLyricsFileAsync } from '../../utils/asyncLyricsParser';
 import { detectArtistFromFilename } from '../../utils/artistDetection';
+import { parseChordProSource } from '../../../shared/chords.js';
 
 const log = createLogger('LyricsLoader');
 
@@ -11,6 +12,7 @@ export const useLyricsLoader = ({
   setLyricsSections = () => { },
   setLineToSection = () => { },
   setRawLyricsContent,
+  setChordChart,
   setLyricsTimestamps,
   selectLine,
   setLyricsFileName,
@@ -47,8 +49,12 @@ export const useLyricsLoader = ({
       const enableSplitting = hasExplicit ? (globalSplitting && Boolean(explicitSplitFlag)) : globalSplitting;
 
       const sourceText = typeof content === 'string' ? content : '';
+      const chordSource = finalType === 'txt'
+        ? parseChordProSource(sourceText)
+        : { chart: null, lyricsText: sourceText };
+      const chordChart = chordSource.chart?.sections?.length ? chordSource.chart : null;
       const parsed = await parseLyricsFileAsync(null, {
-        rawText: sourceText,
+        rawText: chordSource.lyricsText,
         fileType: finalType,
         name: finalFileName,
         path: filePath,
@@ -61,6 +67,7 @@ export const useLyricsLoader = ({
       }
 
       const processedLines = parsed.processedLines;
+      setChordChart(chordChart);
       const rawText = sourceText || parsed.rawText;
       const timestamps = parsed.timestamps || [];
       const sections = parsed.sections || [];
@@ -107,7 +114,7 @@ export const useLyricsLoader = ({
         setSongMetadata(metadata);
       }
 
-      emitLyricsLoad(processedLines);
+      emitLyricsLoad(chordChart ? { lyrics: processedLines, chords: chordChart } : processedLines);
       // queued emits handle pending connection — use provider queue when available
       try {
         if (finalBaseName) {
@@ -142,7 +149,60 @@ export const useLyricsLoader = ({
       });
       return false;
     }
-  }, [emitLyricsLoad, emitFileNameUpdate, emitContentLoaded, selectLine, setLyrics, setRawLyricsContent, setLyricsFileName, setSongMetadata, setLyricsTimestamps, showToast, socket]);
+  }, [emitLyricsLoad, emitFileNameUpdate, emitContentLoaded, selectLine, setLyrics, setRawLyricsContent, setChordChart, setLyricsFileName, setSongMetadata, setLyricsTimestamps, showToast, socket]);
 
-  return { processLoadedLyrics };
+  const handleImportFromLibrary = useCallback(async ({ providerId, providerName, lyric }, lyrics) => {
+    log.debug('Importing from library:', providerName || providerId);
+    if (!lyric || typeof lyric.content !== 'string' || !lyric.content.trim()) {
+      showToast({
+        title: 'Import failed',
+        message: 'The selected provider did not return lyric content.',
+        variant: 'error',
+      });
+      return false;
+    }
+
+    const baseNamePieces = [lyric.title || 'Untitled Song', lyric.artist || providerName || providerId];
+    const fallbackFileName = baseNamePieces.filter(Boolean).join(' - ');
+
+    const hasLrcTimestamps = /^\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/.test(lyric.content.trim());
+    const fileType = hasLrcTimestamps ? 'lrc' : 'txt';
+
+    const success = await processLoadedLyrics(
+      {
+        content: lyric.content,
+        fileName: lyric.title || fallbackFileName,
+        fileType,
+        enableOnlineLyricsSplitting: !hasLrcTimestamps,
+      },
+      {
+        fallbackFileName,
+        toastTitle: 'Lyrics imported',
+        toastMessage: `Loaded from ${providerName || providerId}.`,
+        providerId,
+      }
+    );
+
+    if (success) {
+      const album = lyric.album || lyric.albumName || null;
+
+      const metadata = {
+        title: lyric.title || 'Untitled Song',
+        artists: lyric.artist ? [lyric.artist] : [],
+        album: album,
+        year: lyric.year || lyric.metadata?.year || null,
+        lyricLines: lyrics.length,
+        origin: providerName || providerId,
+        filePath: null
+      };
+      setSongMetadata(metadata);
+    }
+
+    return success;
+  }, [processLoadedLyrics, showToast, setSongMetadata]);
+
+  return {
+    processLoadedLyrics,
+    handleImportFromLibrary
+  };
 };
