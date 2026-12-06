@@ -13,12 +13,12 @@ const normalizePath = (p) => {
  * Hot reload the currently loaded lyrics file when it changes on disk.
  * - Electron only (needs a real filePath + main-process watcher).
  * - Toggleable via `hotReloadEnabled` in LyricsStore (default ON).
- * - Preserves the selected line across reloads and re-emits it so
- *   outputs/projector stay on the same slide.
+ * - Refreshes the content only: an update never re-presents, so the
+ *   operator keeps explicit control over when the (possibly rewritten)
+ *   lyrics go to a screen.
  */
 export const useLyricsHotReload = ({
   processLoadedLyrics,
-  emitLineUpdate,
   showToast,
 } = {}) => {
   const filePath = useLyricsStore((s) => s.songMetadata?.filePath || '');
@@ -90,8 +90,7 @@ export const useLyricsHotReload = ({
         reloadInFlight.current = true;
         lastReloadAt.current = now;
 
-        const prevSelected = store.selectedLine;
-        const ok = await processLoadedLyrics(
+        await processLoadedLyrics(
           {
             content: payload.content,
             fileName: payload.fileName,
@@ -105,19 +104,10 @@ export const useLyricsHotReload = ({
             toastVariant: 'info',
           },
         );
-
-        if (ok && Number.isInteger(prevSelected) && prevSelected !== null) {
-          const next = useLyricsStore.getState();
-          const maxIdx = (next.lyrics?.length || 1) - 1;
-          const clamped = Math.min(Math.max(prevSelected, 0), Math.max(maxIdx, 0));
-          next.selectLine?.(clamped);
-          try {
-            if (typeof emitLineUpdate === 'function') emitLineUpdate(clamped);
-            else if (window.__controlSocketContext?.socket?.connected) {
-              window.__controlSocketContext.socket.emit('lineUpdate', { index: clamped });
-            }
-          } catch { }
-        }
+        // An update reloads the content but never re-presents it. The
+        // operator must explicitly fire the (possibly rewritten) lyrics again;
+        // processLoadedLyrics leaves the selection cleared, so a stale
+        // pre-update slide cannot re-render against the new text.
       } catch (err) {
         log.warn('Hot reload failed:', err?.message || err);
       } finally {
@@ -141,7 +131,7 @@ export const useLyricsHotReload = ({
       try { offChanged?.(); } catch { }
       try { offRemoved?.(); } catch { }
     };
-  }, [processLoadedLyrics, emitLineUpdate, showToast]);
+  }, [processLoadedLyrics, showToast]);
 
   return { hotReloadEnabled, canWatch };
 };

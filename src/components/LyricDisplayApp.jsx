@@ -701,7 +701,6 @@ const LyricDisplayApp = () => {
 
     useLyricsHotReload({
         processLoadedLyrics,
-        emitLineUpdate,
         showToast,
     });
 
@@ -2084,8 +2083,6 @@ const LyricDisplayApp = () => {
                             darkMode={darkMode}
                             onImportLyrics={handleImportFromLibrary}
                             emitSetlistAdd={emitSetlistAdd}
-                            selectLine={selectLine}
-                            emitLineUpdate={emitLineUpdate}
                             isDesktopApp={isDesktopApp}
                         />
                     </LazyBoundary>

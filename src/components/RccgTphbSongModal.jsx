@@ -10,7 +10,7 @@ import { createLogger } from '../utils/logger.js';
 
 const logger = createLogger('RccgTphb');
 
-const RccgTphbSongModal = ({ isOpen, onClose, darkMode, onImportLyrics, emitSetlistAdd, selectLine, emitLineUpdate, isDesktopApp }) => {
+const RccgTphbSongModal = ({ isOpen, onClose, darkMode, onImportLyrics, emitSetlistAdd, isDesktopApp }) => {
   logger.info('RccgTphbSongModal mounted', { isOpen });
   const [visible, setVisible] = useState(false);
   const [exiting, setExiting] = useState(false);
@@ -195,15 +195,6 @@ const RccgTphbSongModal = ({ isOpen, onClose, darkMode, onImportLyrics, emitSetl
 
     const title = songData.title || 'Untitled Song';
 
-    if (action === 'display') {
-      if (selectLine && emitLineUpdate) {
-        setTimeout(() => {
-          selectLine(0);
-          emitLineUpdate(0);
-        }, 50);
-      }
-    }
-
     if (action === 'setlist' && isDesktopApp && emitSetlistAdd) {
       const rawContent = useLyricsStore.getState().rawLyricsContent;
       if (rawContent) {
@@ -299,7 +290,7 @@ const RccgTphbSongModal = ({ isOpen, onClose, darkMode, onImportLyrics, emitSetl
               RCCGTPHB Song Database
             </h2>
             <p className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
-              {screen === 'apikey' ? 'Enter your API credentials to connect' : 'Click a song to display it'}
+              {screen === 'apikey' ? 'Enter your API credentials to connect' : 'Click a song to load it'}
             </p>
           </div>
           <div className="flex items-center gap-2">

@@ -51,10 +51,16 @@ describe('useLyricsHotReload on/off', () => {
     expect(changedHandlers.size).toBe(1);
   });
 
-  it('reloads on disk change and preserves the selected line', async () => {
+  it('reloads on disk change without re-presenting the selected line', async () => {
     setupElectronMock();
-    const processLoadedLyrics = vi.fn(async () => true);
+    const processLoadedLyrics = vi.fn(async () => {
+      useLyricsStore.getState().selectLine?.(null);
+      return true;
+    });
     const emitLineUpdate = vi.fn();
+    window.__controlSocketContext = {
+      socket: { connected: true, emit: vi.fn() },
+    };
     useLyricsStore.setState({ selectedLine: 1 });
 
     renderHook(() => useLyricsHotReload({ processLoadedLyrics, emitLineUpdate }));
@@ -76,9 +82,11 @@ describe('useLyricsHotReload on/off', () => {
       filePath: '/tmp/test.txt',
       fileType: 'txt',
     });
-    // Selection restored + re-emitted so outputs stay on the same slide.
-    expect(useLyricsStore.getState().selectedLine).toBe(1);
-    expect(emitLineUpdate).toHaveBeenCalledWith(1);
+    // An update reloads content only — never re-presents automatically.
+    expect(useLyricsStore.getState().selectedLine).toBeNull();
+    expect(emitLineUpdate).not.toHaveBeenCalled();
+    expect(window.__controlSocketContext.socket.emit).not.toHaveBeenCalled();
+    delete window.__controlSocketContext;
   });
 
   it('ignores disk changes when toggled off', async () => {

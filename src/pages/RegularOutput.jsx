@@ -203,7 +203,10 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
       setParallelBible(null);
       const lyrics = Array.isArray(newLyrics) ? newLyrics : Array.isArray(newLyrics?.lyrics) ? newLyrics.lyrics : [];
       setLyrics(lyrics);
-      selectLine(0); // Default to first line when new lyrics are loaded
+      // Content arrival is not presentation — only an explicit lineUpdate
+      // (user fire, autoplay schedule, verse send, reconnect restore) may
+      // render a slide. Nothing loaded silently jumps the display.
+      selectLine(null);
     };
 
     const handleBibleVerse = (payload) => {

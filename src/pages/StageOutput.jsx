@@ -171,7 +171,9 @@ const StageOutput = ({ outputKey = 'stage', displayName = 'Stage' }) => {
                     setChordChart(newLyrics.chords && typeof newLyrics.chords === 'object' ? newLyrics.chords : null);
                 } catch {}
             }
-            selectLine(0);
+            // Content arrival is not presentation — only an explicit
+            // lineUpdate may render a slide here. See useSocketEvents.
+            selectLine(null);
             useLyricsStore.getState().setLyricsFileName('');
         };
 
