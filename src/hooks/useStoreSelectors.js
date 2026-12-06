@@ -23,7 +23,6 @@ export const useLyricsState = () =>
             setLyricsSections: state.setLyricsSections,
             setLineToSection: state.setLineToSection,
             setRawLyricsContent: state.setRawLyricsContent,
-            setChordChart: state.setChordChart,
             setLyricsFileName: state.setLyricsFileName,
             setBibleVersion: state.setBibleVersion,
             setSongMetadata: state.setSongMetadata,
@@ -265,19 +264,6 @@ export const useOutputAutomationState = () =>
         shallow
     );
 
-export const useHttpActionButtonsState = () =>
-    useStoreWithEqualityFn(
-        useLyricsStore,
-        (state) => ({
-            buttons: state.httpActionButtons || [],
-            setButtons: state.setHttpActionButtons,
-            addButton: state.addHttpActionButton,
-            removeButton: state.removeHttpActionButton,
-            updateButton: state.updateHttpActionButton,
-        }),
-        shallow
-    );
-
 export const useCanAddToSetlist = () =>
     useLyricsStore(
         (state) =>
@@ -319,16 +305,6 @@ export const usePerformanceSettings = () =>
         shallow
     );
 
-export const useFHintEnabled = () =>
-    useStoreWithEqualityFn(
-        useLyricsStore,
-        (state) => ({
-            enabled: state.fHintEnabled ?? true,
-            setEnabled: state.setFHintEnabled,
-        }),
-        shallow
-    );
-
 export const useFreeNotesEnabled = () =>
     useStoreWithEqualityFn(
         useLyricsStore,
@@ -345,16 +321,6 @@ export const useLyricContentSearchEnabled = () =>
         (state) => ({
             enabled: state.lyricContentSearchEnabled ?? true,
             setEnabled: state.setLyricContentSearchEnabled,
-        }),
-        shallow
-    );
-
-export const useSchedulerEnabled = () =>
-    useStoreWithEqualityFn(
-        useLyricsStore,
-        (state) => ({
-            enabled: state.schedulerEnabled ?? false,
-            setEnabled: state.setSchedulerEnabled,
         }),
         shallow
     );

@@ -167,9 +167,6 @@ class ShowState {
     this.output2Enabled = true,
     this.stageEnabled = true,
     this.setlist = const [],
-    this.scheduleLoaded = false,
-    this.scheduleStatus = 'idle',
-    this.scheduleName = '',
     this.fingerprint = '',
   });
 
@@ -187,12 +184,6 @@ class ShowState {
   final bool output2Enabled;
   final bool stageEnabled;
   final List<SetlistItem> setlist;
-
-  /// Run-sheet clock (scheduler) summary — mirrors the authoritative
-  /// server snapshot without the full segment plan.
-  final bool scheduleLoaded;
-  final String scheduleStatus;
-  final String scheduleName;
 
   /// Last-seen light-sync fingerprint for delta polling.
   final String fingerprint;
@@ -226,9 +217,6 @@ class ShowState {
     bool? output2Enabled,
     bool? stageEnabled,
     List<SetlistItem>? setlist,
-    bool? scheduleLoaded,
-    String? scheduleStatus,
-    String? scheduleName,
     String? fingerprint,
   }) =>
       ShowState(
@@ -248,9 +236,6 @@ class ShowState {
         output2Enabled: output2Enabled ?? this.output2Enabled,
         stageEnabled: stageEnabled ?? this.stageEnabled,
         setlist: setlist ?? this.setlist,
-        scheduleLoaded: scheduleLoaded ?? this.scheduleLoaded,
-        scheduleStatus: scheduleStatus ?? this.scheduleStatus,
-        scheduleName: scheduleName ?? this.scheduleName,
         fingerprint: fingerprint ?? this.fingerprint,
       );
 
@@ -278,9 +263,6 @@ class ShowState {
       setlist: rawSetlist != null
           ? rawSetlist.whereType<Map>().map((e) => SetlistItem.fromJson(Map<String, dynamic>.from(e))).toList(growable: false)
           : setlist,
-      scheduleLoaded: data['scheduleLoaded'] is bool ? data['scheduleLoaded'] as bool : scheduleLoaded,
-      scheduleStatus: data['scheduleStatus']?.toString() ?? scheduleStatus,
-      scheduleName: data['scheduleName']?.toString() ?? scheduleName,
       fingerprint: data['fingerprint']?.toString() ?? fingerprint,
       clearTickerActiveId: data.containsKey('tickerActiveId') && data['tickerActiveId'] == null,
     );
@@ -319,18 +301,6 @@ class ShowState {
           .whereType<Map>()
           .map((e) => SetlistItem.fromJson(Map<String, dynamic>.from(e)))
           .toList(growable: false),
-      scheduleLoaded: data['scheduleLoaded'] == true ||
-          (data['schedule'] is Map && (data['schedule'] as Map)['loaded'] == true),
-      scheduleStatus: (data['scheduleStatus'] ??
-              (data['schedule'] is Map ? (data['schedule'] as Map)['status'] : null) ??
-              'idle')
-          .toString(),
-      scheduleName: (data['scheduleName'] ??
-              (data['schedule'] is Map && (data['schedule'] as Map)['schedule'] is Map
-                  ? ((data['schedule'] as Map)['schedule'] as Map)['name']
-                  : null) ??
-              '')
-          .toString(),
       fingerprint: (data['fingerprint'] ?? '').toString(),
     );
   }
@@ -356,9 +326,6 @@ class LightState {
     this.isOutputOn = false,
     this.showState = 'LIVE',
     this.setlist = const [],
-    this.scheduleLoaded = false,
-    this.scheduleStatus = 'idle',
-    this.scheduleName = '',
     this.fingerprint = '',
     this.output1Enabled = true,
     this.output2Enabled = true,
@@ -371,9 +338,6 @@ class LightState {
   final bool isOutputOn;
   final String showState;
   final List<SetlistItem> setlist;
-  final bool scheduleLoaded;
-  final String scheduleStatus;
-  final String scheduleName;
   final String fingerprint;
   final bool output1Enabled;
   final bool output2Enabled;
@@ -386,9 +350,6 @@ class LightState {
         'isOutputOn': isOutputOn,
         'showState': showState,
         'setlist': setlist.map((s) => {'id': s.id, 'displayName': s.displayName, 'fileType': s.fileType}).toList(),
-        'scheduleLoaded': scheduleLoaded,
-        'scheduleStatus': scheduleStatus,
-        'scheduleName': scheduleName,
         'fingerprint': fingerprint,
         'output1Enabled': output1Enabled,
         'output2Enabled': output2Enabled,
@@ -409,9 +370,6 @@ class LightState {
           .whereType<Map>()
           .map((e) => SetlistItem.fromJson(Map<String, dynamic>.from(e)))
           .toList(growable: false),
-      scheduleLoaded: json['scheduleLoaded'] == true,
-      scheduleStatus: (json['scheduleStatus'] ?? 'idle').toString(),
-      scheduleName: (json['scheduleName'] ?? '').toString(),
       fingerprint: (json['fingerprint'] ?? '').toString(),
       output1Enabled: json['output1Enabled'] != false,
       output2Enabled: json['output2Enabled'] != false,
@@ -506,49 +464,3 @@ class SetlistSearchResult {
   }
 }
 
-/// Run-sheet clock snapshot (authoritative server state).
-class ScheduleSnapshot {
-  const ScheduleSnapshot({
-    this.loaded = false,
-    this.status = 'idle',
-    this.name = '',
-    this.itemIndex = 0,
-    this.itemCount = 0,
-    this.currentItemName = '',
-    this.remainingMs,
-    this.endEpochMs,
-    this.raw = const {},
-  });
-
-  final bool loaded;
-  final String status;
-  final String name;
-  final int itemIndex;
-  final int itemCount;
-  final String currentItemName;
-  final int? remainingMs;
-  final int? endEpochMs;
-  final Map<String, dynamic> raw;
-
-  static ScheduleSnapshot fromJson(Map<String, dynamic> json) {
-    final sched = json['schedule'];
-    final schedMap = sched is Map ? Map<String, dynamic>.from(sched) : null;
-    final items = schedMap?['items'];
-    final idx = (json['itemIndex'] as num?)?.toInt() ?? 0;
-    String currentName = '';
-    if (items is List && idx >= 0 && idx < items.length && items[idx] is Map) {
-      currentName = ((items[idx] as Map)['name'] ?? '').toString();
-    }
-    return ScheduleSnapshot(
-      loaded: json['loaded'] == true,
-      status: (json['status'] ?? 'idle').toString(),
-      name: (schedMap?['name'] ?? '').toString(),
-      itemIndex: idx,
-      itemCount: items is List ? items.length : 0,
-      currentItemName: currentName,
-      remainingMs: (json['remainingMs'] as num?)?.toInt(),
-      endEpochMs: (json['endEpochMs'] as num?)?.toInt(),
-      raw: Map<String, dynamic>.from(json),
-    );
-  }
-}

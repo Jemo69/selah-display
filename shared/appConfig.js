@@ -1,9 +1,8 @@
 /**
  * Shared application configuration schema, defaults, and sanitizers.
  *
- * Used by both the Express/MCP server (`server/`) and the desktop renderer
- * (`src/`) so MCP config reads/writes and UI preference controls share one
- * validated contract without duplicating rules.
+ * Used by both the Express server (`server/`) and the desktop renderer
+ * (`src/`) so preference controls share one validated contract.
  */
 
 export const VALID_DEFAULT_LAYOUTS = ['songs', 'bible', 'bible-sidebar'];
@@ -15,14 +14,10 @@ export const VALID_BIBLE_SPLIT_METHODS = [
   'legacy-punctuation',
   'geometry-punctuation',
   'tag-safe',
-  // Historical alias kept so older MCP configs keep validating. The
-  // dispatcher maps it to legacy-punctuation.
   'hybrid-legacy-punctuation',
 ];
 export const VALID_SPEECH_WHERE = ['local', 'network', 'cloud'];
 export const VALID_SPEECH_ENGINE_MODES = ['prod', 'test'];
-export const VALID_ONBOARD_ROLES = ['all', 'operator', 'preacher', 'streamer', 'musician'];
-export const VALID_CLICK_SOUNDS = ['metal', 'wood', 'custom'];
 
 export const APP_CONFIG_SECTIONS = [
   'interface',
@@ -32,10 +27,6 @@ export const APP_CONFIG_SECTIONS = [
   'performance',
   'experimental',
   'autoplay',
-  'metronome',
-  'onboard',
-  'database',
-  'mcp',
 ];
 
 const isPlainObject = (value) =>
@@ -63,7 +54,6 @@ const optionalStringOrNull = (value, maxLen = 256) => {
 /**
  * Factory returning a fresh default configuration tree.
  * Invariant: `speech.enabled` and experimental switches default to `false`;
- * `mcp.enabled` defaults to `true` (localhost-only until `mcp.allowRemote` is enabled).
  */
 export function createDefaultAppConfig() {
   return {
@@ -71,7 +61,6 @@ export function createDefaultAppConfig() {
       darkMode: false,
       defaultLayout: 'bible-sidebar',
       uiScale: 100,
-      fHintEnabled: true,
       sidebarCollapsed: false,
       settingsCollapsed: false,
       sidebarWidth: 430,
@@ -129,7 +118,6 @@ export function createDefaultAppConfig() {
     },
     experimental: {
       freeNotesEnabled: false,
-      schedulerEnabled: false,
       bibleVerseEditorEnabled: false,
       bibleTextScopeEnabled: false,
     },
@@ -138,27 +126,6 @@ export function createDefaultAppConfig() {
       loop: true,
       startFromFirst: true,
       skipBlankLines: true,
-    },
-    metronome: {
-      tempo: 120,
-      beats: 4,
-      volume: 1,
-      clickSound: 'metal',
-      clickSoundHi: '',
-      clickSoundLo: '',
-      audioOutput: '',
-      audioChannel: '',
-    },
-    onboard: {
-      role: 'all',
-      explainMode: false,
-    },
-    database: {
-      baseUrl: '',
-    },
-    mcp: {
-      enabled: true,
-      allowRemote: false,
     },
   };
 }
@@ -192,7 +159,6 @@ export function sanitizeAppConfigSection(section, rawPatch, baseSection = null, 
   switch (section) {
     case 'interface': {
       assignBool('darkMode');
-      assignBool('fHintEnabled');
       assignBool('sidebarCollapsed');
       assignBool('settingsCollapsed');
       assignBool('headerCompact');
@@ -378,7 +344,6 @@ export function sanitizeAppConfigSection(section, rawPatch, baseSection = null, 
 
     case 'experimental': {
       assignBool('freeNotesEnabled');
-      assignBool('schedulerEnabled');
       assignBool('bibleVerseEditorEnabled');
       assignBool('bibleTextScopeEnabled');
       break;
@@ -393,64 +358,6 @@ export function sanitizeAppConfigSection(section, rawPatch, baseSection = null, 
       assignBool('loop');
       assignBool('startFromFirst');
       assignBool('skipBlankLines');
-      break;
-    }
-
-    case 'metronome': {
-      if ('tempo' in rawPatch) {
-        const val = Number(rawPatch.tempo);
-        if (Number.isFinite(val)) out.tempo = clampInt(val, 20, 300, base.tempo ?? 120);
-        else if (strict) throw new Error('metronome.tempo must be a number (20-300)');
-      }
-      if ('beats' in rawPatch) {
-        const val = Number(rawPatch.beats);
-        if (Number.isFinite(val)) out.beats = clampInt(val, 1, 16, base.beats ?? 4);
-        else if (strict) throw new Error('metronome.beats must be an integer (1-16)');
-      }
-      if ('volume' in rawPatch) {
-        const val = Number(rawPatch.volume);
-        if (Number.isFinite(val)) out.volume = clampNumber(val, 0, 1, base.volume ?? 1);
-        else if (strict) throw new Error('metronome.volume must be a number (0-1)');
-      }
-      if ('clickSound' in rawPatch) {
-        if (VALID_CLICK_SOUNDS.includes(rawPatch.clickSound)) out.clickSound = rawPatch.clickSound;
-        else if (strict) throw new Error(`metronome.clickSound must be one of: ${VALID_CLICK_SOUNDS.join(', ')}`);
-      }
-      for (const strKey of ['clickSoundHi', 'clickSoundLo', 'audioOutput', 'audioChannel']) {
-        if (strKey in rawPatch) {
-          if (typeof rawPatch[strKey] === 'string') out[strKey] = rawPatch[strKey].slice(0, 256);
-          else if (rawPatch[strKey] === null) out[strKey] = '';
-          else if (strict) throw new Error(`metronome.${strKey} must be a string`);
-        }
-      }
-      break;
-    }
-
-    case 'onboard': {
-      if ('role' in rawPatch) {
-        if (VALID_ONBOARD_ROLES.includes(rawPatch.role)) out.role = rawPatch.role;
-        else if (strict) throw new Error(`onboard.role must be one of: ${VALID_ONBOARD_ROLES.join(', ')}`);
-      }
-      assignBool('explainMode');
-      break;
-    }
-
-    case 'database': {
-      if ('baseUrl' in rawPatch) {
-        if (typeof rawPatch.baseUrl === 'string') {
-          out.baseUrl = rawPatch.baseUrl.trim().replace(/\/+$/, '').slice(0, 256);
-        } else if (rawPatch.baseUrl === null) {
-          out.baseUrl = '';
-        } else if (strict) {
-          throw new Error('database.baseUrl must be a string');
-        }
-      }
-      break;
-    }
-
-    case 'mcp': {
-      assignBool('enabled');
-      assignBool('allowRemote');
       break;
     }
   }

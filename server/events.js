@@ -12,7 +12,6 @@ import {
   TICKER_MAX_QUEUE,
   DEFAULT_SHOW_STATE,
 } from '../shared/showControl.js';
-import { isChordChart, parseChordProSource } from '../shared/chords.js';
 import {
   APP_CONFIG_SECTIONS,
   createDefaultAppConfig,
@@ -22,7 +21,6 @@ import {
 } from '../shared/appConfig.js';
 import createServerLogger from './logger.js';
 import { logServiceVerse } from './serviceVerseLog.js';
-import { scheduler, startScheduleTickLoop } from './realtime/timerScheduler.js';
 import { outputPresence } from './realtime/outputPresence.js';
 import {
   CLEARABLE_KEYS,
@@ -65,7 +63,6 @@ let currentLyricsFileName = '';
 let currentSelectedLine = null;
 let currentLyricsSections = [];
 let currentLineToSection = {};
-let currentChordChart = null;
 let currentOutput1Settings = {};
 let currentOutput2Settings = {};
 let currentStreamSettings = {};
@@ -157,7 +154,6 @@ function notifySessionStateChanged() {
 }
 
 function computeStateFingerprint() {
-  const schedule = scheduler.getSnapshot();
   const parts = [
     currentLyrics.length,
     currentLyricsTimestamps.length,
@@ -181,13 +177,9 @@ function computeStateFingerprint() {
     JSON.stringify(currentCustomOutputSettings),
     JSON.stringify(currentCustomOutputEnabled),
     currentLyricsSections.length,
-    currentChordChart ? 1 : 0,
     JSON.stringify(currentModeTemplates),
     currentContentMode,
     currentBibleVersion,
-    // Stable schedule identity only (never remainingMs/updatedAt — the
-    // live countdown ticks every second and must not dirty the 60s sync).
-    schedule.loaded ? `${schedule.schedule?.name}|${schedule.schedule?.items?.length}|${schedule.status}|${schedule.itemIndex}|${schedule.endEpochMs}` : 'no-schedule',
   ];
   return parts.join('|');
 }
@@ -524,7 +516,6 @@ export function getCurrentLyricsState() {
     selectedLine: currentSelectedLine,
     sections: currentLyricsSections,
     lineToSection: currentLineToSection,
-    chordChart: currentChordChart,
     isOutputOn: currentIsOutputOn,
     showState: currentShowState,
     ticker: getTickerState(),
@@ -612,56 +603,29 @@ export function reorderSetlistInternal(orderedIds) {
   return setlistFiles;
 }
 
-/** Parse a local song into an operator chord chart and clean audience lyrics. */
 export function parseSongText(rawText, options = {}) {
   const source = typeof rawText === 'string' ? rawText : '';
   try {
-    const { chart, lyricsText } = parseChordProSource(source);
-    const processedLines = processRawTextToLines(lyricsText, {
+    const processedLines = processRawTextToLines(source, {
       enableNormalGrouping: options.enableNormalGrouping,
       enableSplitting: options.enableSplitting,
     });
     const derived = deriveSectionsFromProcessedLines(processedLines);
     return {
-      chart: chart?.sections?.length ? chart : null,
-      lyricsText,
       processedLines,
       sections: derived.sections || [],
       lineToSection: derived.lineToSection || {},
     };
   } catch (err) {
-    // Fail closed. Falling back to raw ChordPro could leak chord markup to
-    // audience outputs, so surface no lyrics until the source can be parsed.
-    log.warn('ChordPro parse failed; audience lyrics withheld:', err?.message || err);
-    return {
-      chart: null,
-      lyricsText: '',
-      processedLines: [],
-      sections: [],
-      lineToSection: {},
-    };
+    log.warn('Lyrics parse failed; withheld:', err?.message || err);
+    return { processedLines: [], sections: [], lineToSection: {} };
   }
 }
 
-/** Returns null for lyric-only songs so every downstream view stays unchanged. */
-function parseChordChartFromText(rawText) {
-  return parseSongText(rawText).chart;
-}
 
-function emitChordChartToStages(chart = currentChordChart) {
-  if (!ioInstance) return;
-  for (const client of connectedClients.values()) {
-    if (client.type === 'stage' && client.socket?.connected) {
-      client.socket.emit('chordChartLoaded', isChordChart(chart) ? chart : null);
-    }
-  }
-}
-
-/** Broadcast clean lyrics everywhere, then send chart data only to Stage. */
 function emitLyricsLoadToClients(lines) {
   if (!ioInstance) return;
   ioInstance.emit('lyricsLoad', lines);
-  emitChordChartToStages(currentChordChart);
 }
 
 export function loadSetlistFileInternal(fileId, options = {}) {
@@ -672,7 +636,6 @@ export function loadSetlistFileInternal(fileId, options = {}) {
   let sanitizedRawContent = file.content;
   let sections = [];
   let lineToSection = {};
-  let chordChart = null;
   const { enableNormalGrouping, enableSplitting } = options;
   const isLrc = (file.fileType === 'lrc') ||
     (typeof file.originalName === 'string' && file.originalName.toLowerCase().endsWith('.lrc'));
@@ -687,7 +650,6 @@ export function loadSetlistFileInternal(fileId, options = {}) {
     const parsedSong = parseSongText(file.content, { enableNormalGrouping, enableSplitting });
     processedLines = parsedSong.processedLines;
     timestamps = [];
-    chordChart = parsedSong.chart;
     sections = parsedSong.sections;
     lineToSection = parsedSong.lineToSection;
   }
@@ -698,7 +660,6 @@ export function loadSetlistFileInternal(fileId, options = {}) {
   currentLyricsFileName = cleanDisplayName;
   currentLyricsSections = sections;
   currentLineToSection = lineToSection;
-  currentChordChart = chordChart;
   // setlist files can be bible-type if metadata says so
   const isBibleFile = file.metadata?.type === 'bible' || file.metadata?.bibleId || file.metadata?.bible;
   currentContentMode = isBibleFile ? 'bible' : 'song';
@@ -789,7 +750,6 @@ export function loadRawTextInternal(title, content, options = {}) {
   currentLyricsTimestamps = [];
   currentLyricsSections = parsedSong.sections;
   currentLineToSection = parsedSong.lineToSection;
-  currentChordChart = options?.contentMode === 'bible' ? null : parsedSong.chart;
   currentSelectedLine = null;
   currentLyricsFileName = title || 'Untitled';
   const requestedMode = options?.contentMode === 'bible' ? 'bible' : options?.contentMode === 'song' ? 'song' : null;
@@ -846,12 +806,6 @@ export function restoreSessionStateInternal(snapshot = {}) {
       ? snapshot.currentLineToSection
       : {};
     currentSelectedLine = Number.isInteger(snapshot.currentSelectedLine) ? snapshot.currentSelectedLine : null;
-    // Restore the chord chart when present; fall back to re-parsing the saved
-    // raw text so pre-chart snapshots still chart correctly. Lyric-only songs
-    // restore with a null chart, unchanged from before.
-    currentChordChart = isChordChart(snapshot.currentChordChart)
-      ? snapshot.currentChordChart
-      : parseChordChartFromText(snapshot.currentRawLyricsContent);
     restoredAnything = true;
   }
 
@@ -927,15 +881,6 @@ export function restoreSessionStateInternal(snapshot = {}) {
   if (snapshot.stageTimerState && typeof snapshot.stageTimerState === 'object') {
     currentStageTimerState = sanitizeRestoredStageTimer(snapshot.stageTimerState);
     restoredAnything = true;
-  }
-  // Service run-sheet clock: a reboot mid-service resumes paused with
-  // remaining time intact — never silently running (see timerScheduler).
-  if (snapshot.schedule && typeof snapshot.schedule === 'object' && snapshot.schedule.loaded === true) {
-    try {
-      if (scheduler.restoreSnapshot(snapshot.schedule)) restoredAnything = true;
-    } catch (error) {
-      log.warn('Schedule snapshot restore failed (non-critical):', error?.message || error);
-    }
   }
   if (Array.isArray(snapshot.currentStageMessages) && snapshot.currentStageMessages.length > 0) {
     currentStageMessages = snapshot.currentStageMessages;
@@ -1158,12 +1103,6 @@ export function toggleOutputInternal(on) {
 
 export default function registerSocketEvents(io, { hasPermission }) {
   ioInstance = io;
-  // Authoritative run-sheet clock emits through the socket server; the
-  // 1s tick loop is process-wide (started once, unref'd).
-  scheduler.setEmitter((event, payload) => {
-    try { io.emit(event, payload); } catch { }
-  });
-  startScheduleTickLoop();
   if (typeof global !== 'undefined') {
     global.ioInstance = io;
   }
@@ -1506,15 +1445,9 @@ export default function registerSocketEvents(io, { hasPermission }) {
         return;
       }
 
-      // Accept the additive chord-chart envelope { lyrics, chords } from newer
-      // control panels; older clients still send a bare array. The server
-      // keeps the canonical array in currentLyrics and the chart separately.
-      const incomingIsEnvelope = lyrics && typeof lyrics === 'object' && !Array.isArray(lyrics);
-      const incomingLines = incomingIsEnvelope
-        ? (Array.isArray(lyrics.lyrics) ? lyrics.lyrics : [])
-        : (Array.isArray(lyrics) ? lyrics : []);
+      const incomingLines = Array.isArray(lyrics) ? lyrics : [];
       currentLyrics = incomingLines;
-      currentChordChart = incomingIsEnvelope && isChordChart(lyrics.chords) ? lyrics.chords : null;
+      currentLyrics = incomingLines;
       currentLyricsTimestamps = [];
       const derived = deriveSectionsFromProcessedLines(currentLyrics);
       currentLyricsSections = derived.sections || [];
@@ -1524,7 +1457,7 @@ export default function registerSocketEvents(io, { hasPermission }) {
       currentContentMode = 'song';
       currentBibleVersion = '';
       currentBibleParallel = null;
-      log.info(`Lyrics loaded by ${clientType} client:`, currentLyrics?.length, 'lines', currentChordChart ? 'with chord chart' : 'lyric-only');
+      log.info(`Lyrics loaded by ${clientType} client:`, currentLyrics?.length, 'lines');
       emitLyricsLoadToClients(currentLyrics);
       io.emit('lyricsTimestampsUpdate', currentLyricsTimestamps);
       io.emit('lyricsSectionsUpdate', { sections: currentLyricsSections, lineToSection: currentLineToSection });
@@ -1576,7 +1509,6 @@ export default function registerSocketEvents(io, { hasPermission }) {
       }
       currentSelectedLine = Number.isInteger(payload?.slideIndex) ? payload.slideIndex : 0;
       currentLyricsFileName = reference;
-      currentChordChart = null; // bible content is never a chord chart
       currentContentFileName = reference;
       currentContentMode = 'bible';
       currentBibleVersion = bible || currentBibleVersion || 'bible';
@@ -1633,7 +1565,6 @@ export default function registerSocketEvents(io, { hasPermission }) {
       currentContentFileName = title;
       currentContentMode = 'freenote';
       currentBibleVersion = '';
-      currentChordChart = null; // free notes are never chord charts
       currentBibleParallel = null;
 
       log.info(`Free note loaded by ${clientType} client: ${title} (${slides.length} slides)`);
@@ -1872,65 +1803,6 @@ export default function registerSocketEvents(io, { hasPermission }) {
       notifySessionStateChanged();
     });
 
-    // Service run-sheet clock (feature #01). Mutations require
-    // output:control; reads ride on currentState + scheduleState broadcasts.
-    socket.on('scheduleLoad', (doc) => {
-      if (!hasPermission(socket, 'output:control')) {
-        socket.emit('permissionError', 'Insufficient permissions to load a service schedule');
-        return;
-      }
-      try {
-        const snapshot = scheduler.load(doc);
-        log.info(`Schedule loaded by ${clientType} client: "${snapshot.schedule?.name}"`);
-        io.emit('scheduleState', snapshot);
-        notifySessionStateChanged();
-      } catch (error) {
-        log.warn('scheduleLoad error:', error.message);
-        socket.emit('scheduleError', error.message);
-      }
-    });
-
-    socket.on('scheduleControl', (payload) => {
-      if (!hasPermission(socket, 'output:control')) {
-        socket.emit('permissionError', 'Insufficient permissions to control the service schedule');
-        return;
-      }
-      const action = payload?.action;
-      try {
-        let snapshot = null;
-        if (action === 'start') snapshot = scheduler.start();
-        else if (action === 'pause') snapshot = scheduler.pause();
-        else if (action === 'resume') snapshot = scheduler.resume();
-        else if (action === 'stop') snapshot = scheduler.stop();
-        else if (action === 'next') snapshot = scheduler.next();
-        else if (action === 'prev') snapshot = scheduler.prev();
-        else if (action === 'replan') snapshot = scheduler.replan(payload?.startEpochMs);
-        else if (action === 'reconcile') {
-          snapshot = scheduler.reconcile({
-            actualStartEpochMs: payload?.actualStartEpochMs,
-            strategy: payload?.strategy === 'shift' ? 'shift' : 'compress',
-          });
-        } else {
-          socket.emit('scheduleError', `Unknown schedule action: ${action}`);
-          return;
-        }
-        log.info(`Schedule ${action} by ${clientType} client`);
-        io.emit('scheduleState', snapshot);
-        notifySessionStateChanged();
-      } catch (error) {
-        log.warn(`scheduleControl(${action}) error:`, error.message);
-        socket.emit('scheduleError', error.message);
-      }
-    });
-
-    socket.on('requestSchedule', () => {
-      if (!hasPermission(socket, 'lyrics:read')) {
-        socket.emit('permissionError', 'Insufficient permissions to read the service schedule');
-        return;
-      }
-      socket.emit('scheduleState', scheduler.getSnapshot());
-    });
-
     socket.on('outputMetrics', ({ output, metrics }) => {
       if (!(clientType === 'output1' || clientType === 'output2')) {
         socket.emit('permissionError', 'Insufficient permissions to publish metrics');
@@ -2040,13 +1912,12 @@ export default function registerSocketEvents(io, { hasPermission }) {
       }
 
       const parsedSong = rawText ? parseSongText(rawText) : null;
-      currentLyrics = parsedSong?.chart ? parsedSong.processedLines : (processedLines || []);
+      currentLyrics = parsedSong?.processedLines || processedLines || [];
       currentSelectedLine = null;
       currentLyricsFileName = title || '';
       const derived = deriveSectionsFromProcessedLines(currentLyrics);
-      currentLyricsSections = parsedSong?.chart ? parsedSong.sections : (derived.sections || []);
-      currentLineToSection = parsedSong?.chart ? parsedSong.lineToSection : (derived.lineToSection || {});
-      currentChordChart = parsedSong?.chart || null;
+      currentLyricsSections = parsedSong?.sections || derived.sections || [];
+      currentLineToSection = parsedSong?.lineToSection || derived.lineToSection || {};
 
       log.info(`Desktop client approved draft: "${title}" (${currentLyrics.length} lines)`);
 
@@ -2269,16 +2140,11 @@ export function buildCurrentState(clientInfo) {
     bibleVersion: currentBibleVersion,
     bibleParallel: currentBibleParallel,
     modeTemplates: currentModeTemplates,
-    schedule: scheduler.getSnapshot(),
     isDesktopClient: clientInfo?.type === 'desktop',
     clientPermissions: clientInfo?.permissions || [],
     timestamp,
     syncTimestamp: timestamp,
   };
-
-  if (clientInfo?.type === 'desktop' || clientInfo?.type === 'stage') {
-    state.chords = currentChordChart;
-  }
 
   if (clientInfo?.type === 'desktop') {
     state.appConfig = getAppConfigSnapshot();
@@ -2320,7 +2186,6 @@ export function buildLightState(clientInfo) {
     lastModified: file.lastModified,
     addedAt: file.addedAt,
   }));
-  const schedule = (() => { try { return scheduler.getSnapshot(); } catch { return { loaded: false }; } })();
   return {
     lyrics: currentLyrics,
     lyricsCount: currentLyrics.length,
@@ -2337,42 +2202,9 @@ export function buildLightState(clientInfo) {
     setlistCount: summary.length,
     contentMode: currentContentMode,
     bibleVersion: currentBibleVersion,
-    scheduleLoaded: Boolean(schedule?.loaded),
-    scheduleStatus: schedule?.status || 'idle',
-    scheduleName: schedule?.schedule?.name || '',
     fingerprint: getStateFingerprint(),
     timestamp: Date.now(),
   };
-}
-
-export function getScheduleSnapshot() {
-  try { return scheduler.getSnapshot(); } catch (e) { return { loaded: false, error: e?.message || String(e) }; }
-}
-
-export function loadScheduleInternal(doc) {
-  const snapshot = scheduler.load(doc);
-  if (ioInstance) ioInstance.emit('scheduleState', snapshot);
-  notifySessionStateChanged();
-  return snapshot;
-}
-
-export function controlScheduleInternal(action, payload = {}) {
-  let snapshot = null;
-  if (action === 'start') snapshot = scheduler.start();
-  else if (action === 'pause') snapshot = scheduler.pause();
-  else if (action === 'resume') snapshot = scheduler.resume();
-  else if (action === 'stop') snapshot = scheduler.stop();
-  else if (action === 'next') snapshot = scheduler.next();
-  else if (action === 'prev') snapshot = scheduler.prev();
-  else if (action === 'replan') snapshot = scheduler.replan(payload?.startEpochMs);
-  else if (action === 'reconcile') snapshot = scheduler.reconcile({
-    actualStartEpochMs: payload?.actualStartEpochMs,
-    strategy: payload?.strategy === 'shift' ? 'shift' : 'compress',
-  });
-  else throw new Error(`Unknown schedule action: ${action}`);
-  if (ioInstance) ioInstance.emit('scheduleState', snapshot);
-  notifySessionStateChanged();
-  return snapshot;
 }
 
 export function buildStateSummary(clientInfo) {

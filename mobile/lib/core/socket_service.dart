@@ -134,7 +134,6 @@ class SocketService {
       // Light first: <4KB snapshot so a 1KB lyric appears instantly on
       // slow church Wi-Fi / Tailscale; full setlist content is lazy.
       socket.emit('requestLightState');
-      socket.emit('requestSchedule');
       _publish(ConnectionStatus(phase: ConnectionPhase.connected));
       _flushQueue();
       _startHeartbeat();
@@ -209,8 +208,6 @@ class SocketService {
       'freeNoteLoaded',
       'contentModeUpdate',
       'contentLoaded',
-      'scheduleState',
-      'scheduleError',
       'draftSubmitted',
       'draftApproved',
       'draftRejected',
