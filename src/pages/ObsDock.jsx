@@ -71,7 +71,7 @@ const ObsDock = () => {
       if (!state || typeof state !== 'object') return;
       if (Array.isArray(state.lyrics)) setLyrics(state.lyrics);
       if (typeof state.lyricsFileName === 'string') setLyricsFileName(state.lyricsFileName);
-      if (typeof state.selectedLine === 'number' || state.selectedLine == null) setSelectedLine(state.selectedLine);
+      if (typeof state.selectedLine === 'number' || state.selectedLine === null) setSelectedLine(state.selectedLine);
       if (typeof state.isOutputOn === 'boolean') setIsOutputOn(state.isOutputOn);
     });
     socket.on('lyricsLoad', (payload) => {

@@ -127,6 +127,8 @@ const LiteController = () => {
           <p className="text-2xl sm:text-3xl font-bold text-center leading-snug px-2">
             {currentLine}
           </p>
+        ) : hasLyrics ? (
+          <p className="text-lg text-[#55464B] text-center">Lyrics loaded — select a line to present.</p>
         ) : (
           <p className="text-lg text-[#55464B] text-center">No lyrics loaded</p>
         )}
@@ -146,7 +148,7 @@ const LiteController = () => {
         </span>
         <button
           onClick={handleNext}
-          disabled={!hasLyrics || selectedLine >= lyrics.length - 1}
+          disabled={!hasLyrics || (selectedLine != null && selectedLine >= lyrics.length - 1)}
           className="flex-1 max-w-[140px] py-3 rounded-lg text-base font-semibold transition-colors duration-150 min-h-[44px] disabled:opacity-30 disabled:cursor-not-allowed bg-[#1A1C40] text-[#D8DEE0] border border-[#282946] hover:bg-[#282946] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DDBD3]"
         >
           Next
