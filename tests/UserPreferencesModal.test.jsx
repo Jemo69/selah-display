@@ -44,4 +44,12 @@ describe('UserPreferencesModal', () => {
     expect(screen.getByLabelText('Trim long verses in translation previews').getAttribute('data-state')).toBe('unchecked');
   });
 
+  it('mounts the MCP auth token control in the MCP section', () => {
+    useLyricsStore.setState({ mcpSettings: { enabled: true, allowRemote: false } });
+    render(<UserPreferencesModal darkMode={false} onClose={() => {}} initialSection="mcp" />);
+
+    expect(screen.getByTestId('mcp-auth-token-get')).toBeTruthy();
+    expect(screen.getByTestId('mcp-auth-token-input')).toBeTruthy();
+  });
+
 });
