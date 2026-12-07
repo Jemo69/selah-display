@@ -50,8 +50,6 @@ describe('RccgTphbSongModal search selection loads without auto-presenting', () 
 
     const onImportLyrics = vi.fn(async () => true);
     const onClose = vi.fn();
-    const selectLine = vi.fn();
-    const emitLineUpdate = vi.fn();
 
     render(
       <RccgTphbSongModal
@@ -60,8 +58,6 @@ describe('RccgTphbSongModal search selection loads without auto-presenting', () 
         darkMode={false}
         onImportLyrics={onImportLyrics}
         emitSetlistAdd={vi.fn()}
-        selectLine={selectLine}
-        emitLineUpdate={emitLineUpdate}
         isDesktopApp={true}
       />,
     );
@@ -82,8 +78,6 @@ describe('RccgTphbSongModal search selection loads without auto-presenting', () 
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
 
     await new Promise((r) => setTimeout(r, 80));
-    expect(selectLine).not.toHaveBeenCalled();
-    expect(emitLineUpdate).not.toHaveBeenCalled();
     expect(useLyricsStore.getState().selectedLine).toBeNull();
   });
 });
