@@ -62,6 +62,7 @@ describe('bible verse socket sync (output displays)', () => {
     expect(st.lyricsFileName).toBe(REF);
     expect(st.lyrics).toHaveLength(1);
     expect(st.lyrics[0]).toContain(BODY);
+    expect(st.selectedLine).toBe(0);
   });
 
   it('keeps the verse body on the control panel echo path too', () => {
@@ -88,5 +89,6 @@ describe('bible verse socket sync (output displays)', () => {
     const st = useLyricsStore.getState();
     expect(st.lyricsFileName).toBe(REF);
     expect(st.lyrics[0]).toContain(BODY);
+    expect(st.selectedLine).toBe(0);
   });
 });

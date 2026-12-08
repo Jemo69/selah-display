@@ -71,17 +71,23 @@ const ObsDock = () => {
       if (!state || typeof state !== 'object') return;
       if (Array.isArray(state.lyrics)) setLyrics(state.lyrics);
       if (typeof state.lyricsFileName === 'string') setLyricsFileName(state.lyricsFileName);
-      if (typeof state.selectedLine === 'number' || state.selectedLine == null) setSelectedLine(state.selectedLine);
+      if (typeof state.selectedLine === 'number' || state.selectedLine === null) setSelectedLine(state.selectedLine);
       if (typeof state.isOutputOn === 'boolean') setIsOutputOn(state.isOutputOn);
     });
-    socket.on('lyricsLoad', (lines) => {
-      if (Array.isArray(lines)) setLyrics(lines);
+    socket.on('lyricsLoad', (payload) => {
+      const incomingLines = Array.isArray(payload)
+        ? payload
+        : (Array.isArray(payload?.lyrics) ? payload.lyrics : null);
+      if (incomingLines) {
+        setLyrics(incomingLines);
+        setSelectedLine(null);
+      }
     });
     socket.on('fileNameUpdate', (name) => {
       if (typeof name === 'string') setLyricsFileName(name);
     });
     socket.on('lineUpdate', ({ index } = {}) => {
-      if (typeof index === 'number') setSelectedLine(index);
+      if (index === null || typeof index === 'number') setSelectedLine(index ?? null);
     });
     socket.on('outputToggle', (state) => {
       setIsOutputOn(state === true || state === 'true' || state === 1);
@@ -270,6 +276,8 @@ const ObsDock = () => {
           <div className="flex-shrink-0 px-3 py-4 min-h-[96px] flex items-center justify-center border-b-2 border-white" aria-live="polite">
             {hasLyrics && currentLine ? (
               <p className="text-2xl font-black text-center leading-snug">{currentLine}</p>
+            ) : hasLyrics ? (
+              <p className="text-base text-neutral-400 text-center">Lyrics loaded — select a line to present.</p>
             ) : (
               <p className="text-base text-neutral-400 text-center">No lyrics loaded — load a song on the desktop app.</p>
             )}
@@ -279,7 +287,7 @@ const ObsDock = () => {
             <button
               type="button"
               onClick={handlePrev}
-              disabled={!hasLyrics || selectedLine == null || selectedLine <= 0}
+              disabled={!hasLyrics || (selectedLine != null && selectedLine <= 0)}
               aria-label="Previous line"
               className={`flex-1 py-4 min-h-[56px] rounded-lg text-lg font-black border-2 border-white disabled:opacity-30 ${FOCUS_RING} bg-neutral-900`}
             >

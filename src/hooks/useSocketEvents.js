@@ -230,7 +230,13 @@ const useSocketEvents = (role) => {
         setChordChart(chords);
       } catch { /* ignore */ }
       setLyricsTimestamps([]);
-      selectLine(lyrics.length > 0 ? 0 : null);
+      // Content arrival never presents. A bare lyricsLoad (search-result
+      // import, library load, or hot-reload refresh) only replaces the
+      // content; the operator picks the slide explicitly via lineUpdate.
+      // Reconnect selection is restored by currentState / explicit lineUpdate,
+      // and Bible verses and free notes re-select right after this handler
+      // through their own lineUpdate fan-out.
+      selectLine(null);
       applySections(sections, lineToSection, lyrics);
     });
 

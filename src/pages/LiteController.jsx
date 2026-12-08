@@ -33,12 +33,16 @@ const LiteController = () => {
   );
 
   const handlePrev = useCallback(() => {
-    if (!hasLyrics || selectedLine <= 0) return;
+    if (!hasLyrics) return;
+    if (selectedLine == null) return handleLineSelect(0);
+    if (selectedLine <= 0) return;
     handleLineSelect(selectedLine - 1);
   }, [hasLyrics, selectedLine, handleLineSelect]);
 
   const handleNext = useCallback(() => {
-    if (!hasLyrics || selectedLine >= lyrics.length - 1) return;
+    if (!hasLyrics) return;
+    if (selectedLine == null) return handleLineSelect(0);
+    if (selectedLine >= lyrics.length - 1) return;
     handleLineSelect(selectedLine + 1);
   }, [hasLyrics, selectedLine, lyrics, handleLineSelect]);
 
@@ -123,6 +127,8 @@ const LiteController = () => {
           <p className="text-2xl sm:text-3xl font-bold text-center leading-snug px-2">
             {currentLine}
           </p>
+        ) : hasLyrics ? (
+          <p className="text-lg text-[#55464B] text-center">Lyrics loaded — select a line to present.</p>
         ) : (
           <p className="text-lg text-[#55464B] text-center">No lyrics loaded</p>
         )}
@@ -132,17 +138,17 @@ const LiteController = () => {
       <div className="flex items-center justify-center gap-4 px-4 py-3 flex-shrink-0 border-t border-[#282946]">
         <button
           onClick={handlePrev}
-          disabled={!hasLyrics || selectedLine <= 0}
+          disabled={!hasLyrics || (selectedLine != null && selectedLine <= 0)}
           className="flex-1 max-w-[140px] py-3 rounded-lg text-base font-semibold transition-colors duration-150 min-h-[44px] disabled:opacity-30 disabled:cursor-not-allowed bg-[#1A1C40] text-[#D8DEE0] border border-[#282946] hover:bg-[#282946] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DDBD3]"
         >
           Previous
         </button>
         <span className="text-sm text-[#55464B] tabular-nums min-w-[60px] text-center">
-          {hasLyrics ? `${(selectedLine ?? 0) + 1} / ${lyrics.length}` : '0 / 0'}
+          {hasLyrics ? `${selectedLine != null ? selectedLine + 1 : '—'} / ${lyrics.length}` : '0 / 0'}
         </span>
         <button
           onClick={handleNext}
-          disabled={!hasLyrics || selectedLine >= lyrics.length - 1}
+          disabled={!hasLyrics || (selectedLine != null && selectedLine >= lyrics.length - 1)}
           className="flex-1 max-w-[140px] py-3 rounded-lg text-base font-semibold transition-colors duration-150 min-h-[44px] disabled:opacity-30 disabled:cursor-not-allowed bg-[#1A1C40] text-[#D8DEE0] border border-[#282946] hover:bg-[#282946] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#7DDBD3]"
         >
           Next
