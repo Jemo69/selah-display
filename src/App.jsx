@@ -18,6 +18,7 @@ import DesktopShell from './components/WindowChrome/DesktopShell';
 import FileNavigatorModal from './components/FileNavigatorModal';
 import FileNavigatorSaveModal from './components/FileNavigatorSaveModal';
 import { canUseFileNavigator } from './utils/fileNavigatorEvents';
+import useShorthandExpansion from './hooks/useShorthandExpansion';
 
 const log = (level, ...args) => {
   console[level](`[${new Date().toISOString()}] [${level.toUpperCase()}] [AppRoot]`, ...args);
@@ -53,6 +54,8 @@ function RouteFallback() {
 
 export default function App() {
   const { darkMode } = useDarkModeState();
+  // Expands saved shorthands in every route's text fields, not just the control panel.
+  useShorthandExpansion();
 
   useEffect(() => {
     log('info', 'App mounted');
