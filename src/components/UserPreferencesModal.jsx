@@ -2,7 +2,7 @@ import React from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
-import { Globe, Trash2, Monitor, Database, Zap, Keyboard, Settings, ScreenShare, AlertTriangle, X, Trash, Layers, Sparkles, Gauge, BookOpen, ListMusic, LayoutPanelLeft, Send, Crosshair, Palette, FlaskConical, FileText, Radio, GraduationCap, Plug } from 'lucide-react';
+import { Globe, Trash2, Monitor, Database, Zap, Keyboard, Settings, ScreenShare, AlertTriangle, X, Trash, Layers, Sparkles, Gauge, BookOpen, ListMusic, LayoutPanelLeft, Send, Crosshair, Palette, FlaskConical, FileText, Radio, GraduationCap, Plug, Plus, ArrowRight } from 'lucide-react';
 import { formatForDisplay } from '@tanstack/hotkeys';
 import useRccgTphbStore from '../context/RccgTphbStore';
 import useToast from '../hooks/useToast';
@@ -22,6 +22,7 @@ import useLyricsStore from '../context/LyricsStore';
 import useBibleStore from '../context/BibleStore';
 import { BIBLE_SPLIT_METHOD_OPTIONS } from '../utils/bibleSplitter';
 import { orderBibleMetadata } from 'shared/bible';
+import { isMatchableShorthand } from '../utils/shorthand.js';
 import { outputTemplates, bibleTemplates, freeNoteTemplates, stageTemplates } from '../utils/outputTemplates';
 import { useOutputTemplateSync } from '../hooks/useOutputTemplateSync';
 import BibleImportButton from './Bible/BibleImportButton';
@@ -1208,6 +1209,10 @@ const ExperimentalSection = ({ darkMode }) => {
   // of truth, and nothing here writes it except the toggle below.
   const sermonAssistEnabled = useSpeechStore((state) => state.enabled);
   const setSermonAssistEnabled = useSpeechStore((state) => state.setEnabled);
+  const shorthandsEnabled = useLyricsStore((state) => state.shorthandsEnabled ?? false);
+  const setShorthandsEnabled = useLyricsStore((state) => state.setShorthandsEnabled);
+  const shorthands = useLyricsStore((state) => state.shorthands);
+  const setShorthands = useLyricsStore((state) => state.setShorthands);
   const { showToast } = useToast();
 
   const handleToggleFreeNotes = (checked) => {
@@ -1258,6 +1263,49 @@ const ExperimentalSection = ({ darkMode }) => {
   // surface reachable; arming capture is a separate press in the rail, which
   // is exactly invariant 4 — "off by default, cold by default" — and the test
   // asserts the app boots with zero device calls even with this switch on.
+  const shorthandRows = Array.isArray(shorthands) ? shorthands : [];
+  // A row that cannot ever match would look active and do nothing. Ask the
+  // matcher's own rule which rows survive, so the warning cannot drift from
+  // the engine that expands text. Indexes, not ids: a hand-edited saved row may
+  // have no id at all.
+  const unmatchableRowIndexes = new Set();
+  const claimedTriggers = new Set();
+  shorthandRows.forEach((row, index) => {
+    const entry = isMatchableShorthand(row);
+    const key = entry ? entry.trigger.toLowerCase() : null;
+    if (!entry || claimedTriggers.has(key)) {
+      unmatchableRowIndexes.add(index);
+    } else {
+      claimedTriggers.add(key);
+    }
+  });
+
+  // Indexed, not id-keyed: a row saved by hand may carry no id, and matching on
+  // `undefined === undefined` would edit or delete every such row at once.
+  const updateShorthand = (index, patch) => {
+    setShorthands(shorthandRows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  };
+
+  const addShorthand = () => {
+    const id = crypto.randomUUID?.() || `sh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    setShorthands([...shorthandRows, { id, trigger: '', expansion: '' }]);
+  };
+
+  const removeShorthand = (index) => {
+    setShorthands(shorthandRows.filter((_, i) => i !== index));
+  };
+
+  const handleToggleShorthands = (checked) => {
+    setShorthandsEnabled(checked);
+    showToast({
+      title: checked ? 'Text shorthands enabled' : 'Text shorthands disabled',
+      message: checked
+        ? 'Type a saved trigger in any text field, then press space, and the full text appears.'
+        : 'Typing a trigger now stays exactly as typed.',
+      variant: checked ? 'success' : 'info'
+    });
+  };
+
   const handleToggleSermonAssist = (checked) => {
     setSermonAssistEnabled(checked);
     showToast({
@@ -1382,6 +1430,129 @@ const ExperimentalSection = ({ darkMode }) => {
             <BookOpen className="w-4 h-4 shrink-0 mt-0.5 text-gray-400" />
             <div>
               <span className="font-semibold">Feature Inactive:</span> Verse search covers the whole Bible and no passage field is shown.
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Text shorthands — type a trigger, get the long text. */}
+      <div
+        data-testid="shorthand-experimental-card"
+        className={`rounded-xl border p-5 space-y-4 transition-all ${darkMode ? 'border-gray-800 bg-gray-900/50' : 'border-gray-200 bg-white'}`}
+      >
+        <div className="flex items-start justify-between gap-4">
+          <div className="space-y-1.5 flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-gray-900'}`}>
+                Text Shorthands
+              </span>
+              <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+                darkMode
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                  : 'bg-amber-100 text-amber-800 border border-amber-300'
+              }`}>
+                Experimental
+              </span>
+              <span className={`text-[10px] font-bold uppercase tracking-widest px-1.5 py-0.5 rounded ${
+                shorthandsEnabled
+                  ? (darkMode ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/20' : 'bg-emerald-100 text-emerald-800 border border-emerald-200')
+                  : (darkMode ? 'bg-gray-800 text-gray-400 border border-gray-700' : 'bg-gray-100 text-gray-500 border border-gray-200')
+              }`}>
+                {shorthandsEnabled ? 'ON' : 'OFF'}
+              </span>
+            </div>
+            <p className={`text-xs leading-relaxed ${darkMode ? 'text-gray-400' : 'text-gray-600'}`}>
+              Save a trigger and the text it stands for. Type the trigger in any text field, press <span className="font-semibold">space</span>, and the long text takes its place. Match is case-insensitive and whole-word only.
+            </p>
+          </div>
+          <Switch
+            checked={shorthandsEnabled}
+            onCheckedChange={handleToggleShorthands}
+            aria-label="Toggle Text Shorthands (experimental)"
+            data-testid="shorthand-experimental-toggle"
+          />
+        </div>
+
+        {/* data-shorthand-skip keeps the expansion listener out of this editor,
+            so typing a trigger here never rewrites the row you are editing. */}
+        <div data-shorthand-skip className="space-y-2">
+          {shorthandRows.length === 0 ? (
+            <p className={`text-xs leading-relaxed rounded-lg border p-3 ${
+              darkMode ? 'bg-gray-950/60 border-gray-800 text-gray-400' : 'bg-gray-50 border-gray-200 text-gray-600'
+            }`}>
+              No shorthands yet. Add one below — for example <span className="font-mono font-semibold">fc</span> becomes <span className="font-semibold">first corrections</span>.
+            </p>
+          ) : (
+            shorthandRows.map((row, index) => (
+              <div key={row.id ?? `row-${index}`} className="space-y-1">
+                <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1.6fr)_auto] items-center gap-2">
+                  <Input
+                    value={row.trigger ?? ''}
+                    onChange={(event) => updateShorthand(index, { trigger: event.target.value.replace(/\s+/g, '') })}
+                    placeholder="fc"
+                    aria-label={`Shorthand ${index + 1} trigger`}
+                    data-testid={`shorthand-trigger-${row.id ?? index}`}
+                    className="font-mono text-sm"
+                  />
+                  <ArrowRight className={`w-3.5 h-3.5 ${darkMode ? 'text-gray-500' : 'text-gray-400'}`} />
+                  <Input
+                    value={row.expansion ?? ''}
+                    onChange={(event) => updateShorthand(index, { expansion: event.target.value })}
+                    placeholder="first corrections"
+                    aria-label={`Shorthand ${index + 1} expansion`}
+                    data-testid={`shorthand-expansion-${row.id ?? index}`}
+                    className="text-sm"
+                  />
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => removeShorthand(index)}
+                    aria-label={`Delete shorthand ${row.trigger || index + 1}`}
+                    data-testid={`shorthand-remove-${row.id ?? index}`}
+                    className={darkMode ? 'text-gray-400 hover:text-red-400 hover:bg-red-500/10' : 'text-gray-500 hover:text-red-600 hover:bg-red-50'}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </Button>
+                </div>
+                {unmatchableRowIndexes.has(index) ? (
+                  <p
+                    data-testid={`shorthand-warning-${row.id ?? index}`}
+                    className={`text-[11px] leading-snug pl-0.5 ${darkMode ? 'text-amber-300/80' : 'text-amber-700'}`}
+                  >
+                    This row will not expand. Fill in a trigger and its text, and keep the trigger unique.
+                  </p>
+                ) : null}
+              </div>
+            ))
+          )}
+
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={addShorthand}
+            data-testid="shorthand-add"
+            className={darkMode ? 'text-[#7DDBD3] hover:bg-[#7DDBD3]/10' : 'text-[#1a5c54] hover:bg-[#7DDBD3]/10'}
+          >
+            <Plus className="w-4 h-4 mr-1.5" /> Add shorthand
+          </Button>
+        </div>
+
+        {shorthandsEnabled ? (
+          <div className={`rounded-lg border p-3 text-xs leading-relaxed flex items-start gap-2.5 ${
+            darkMode ? 'bg-amber-500/10 border-amber-500/30 text-amber-200' : 'bg-amber-50 border-amber-200 text-amber-800'
+          }`}>
+            <Sparkles className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+            <div>
+              <span className="font-semibold">Feature Active:</span> Shorthands expand in songs, notes, search, and every other text field. A trigger only expands when it is the whole word you just typed.
+            </div>
+          </div>
+        ) : (
+          <div className={`rounded-lg border p-3 text-xs leading-relaxed flex items-start gap-2.5 ${
+            darkMode ? 'bg-gray-950/60 border-gray-800 text-gray-400' : 'bg-gray-50 border-gray-200 text-gray-600'
+          }`}>
+            <FileText className="w-4 h-4 shrink-0 mt-0.5 text-gray-400" />
+            <div>
+              <span className="font-semibold">Feature Inactive:</span> Your saved shorthands stay in place but nothing expands while typing.
             </div>
           </div>
         )}

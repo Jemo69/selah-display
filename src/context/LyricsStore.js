@@ -329,6 +329,9 @@ const useLyricsStore = create(
       bibleVerseEditorEnabled: false,
       // Limited text scope for Bible search (experimental) — default OFF.
       bibleTextScopeEnabled: false,
+      // Text shorthands (experimental) — trigger + space expands to full text.
+      shorthandsEnabled: false,
+      shorthands: [],
       mcpSettings: defaultMcpSettings(),
       _lastAppliedModeTemplate: {},
       session: createInitialSession(),
@@ -600,6 +603,16 @@ const useLyricsStore = create(
         const isEnabled = !!enabled;
         log.info('setBibleTextScopeEnabled', { enabled: isEnabled });
         set({ bibleTextScopeEnabled: isEnabled });
+      },
+      setShorthandsEnabled: (enabled) => {
+        const isEnabled = !!enabled;
+        log.info('setShorthandsEnabled', { enabled: isEnabled });
+        set({ shorthandsEnabled: isEnabled });
+      },
+      setShorthands: (list) => {
+        const rows = Array.isArray(list) ? list.filter((row) => row && typeof row === 'object') : [];
+        log.info('setShorthands', { count: rows.length });
+        set({ shorthands: rows });
       },
       setContentMode: (mode) => {
         let normalized = normalizeContentMode(mode);
@@ -903,6 +916,8 @@ const useLyricsStore = create(
         previewMultiview: normalizePreviewMultiview(state.previewMultiview),
         bibleVerseEditorEnabled: state.bibleVerseEditorEnabled ?? false,
         bibleTextScopeEnabled: state.bibleTextScopeEnabled ?? false,
+        shorthandsEnabled: state.shorthandsEnabled ?? false,
+        shorthands: Array.isArray(state.shorthands) ? state.shorthands : [],
         modeTemplates: state.modeTemplates || {
           output1: { enabled: false, song: null, bible: null, freenote: null },
           output2: { enabled: false, song: null, bible: null, freenote: null },
@@ -1001,6 +1016,8 @@ const useLyricsStore = create(
           if (state.autoGroupLines === undefined) state.autoGroupLines = true;
           if (state.bibleVerseEditorEnabled === undefined) state.bibleVerseEditorEnabled = false;
           if (state.bibleTextScopeEnabled === undefined) state.bibleTextScopeEnabled = false;
+          if (typeof state.shorthandsEnabled !== 'boolean') state.shorthandsEnabled = false;
+          if (!Array.isArray(state.shorthands)) state.shorthands = [];
           if (!Array.isArray(state.httpActionButtons)) state.httpActionButtons = [];
           // Buttons saved before dynamic input existed have no `variables` key.
           state.httpActionButtons = state.httpActionButtons.map((b) => (
