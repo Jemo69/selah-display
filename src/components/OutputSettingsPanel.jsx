@@ -1263,6 +1263,52 @@ const OutputSettingsPanel = ({ outputKey }) => {
         </Select>
       </SettingRow>
 
+      <SettingRow
+        icon={Type}
+        label="Song Title"
+        tooltip="Where the song title appears on screen. The title comes from the ChordPro {title:} directive, falling back to the file name."
+        rightClassName="w-full flex flex-col gap-2"
+        darkMode={darkMode}
+      >
+        <Select
+          value={settings.songTitlePosition || 'top-center'}
+          onValueChange={(value) => update('songTitlePosition', value)}
+        >
+          <SelectTrigger
+            className={`w-full ${darkMode
+              ? 'bg-gray-700 border-gray-600 text-gray-200'
+              : 'bg-white border-gray-300'
+              }`}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className={darkMode ? 'bg-gray-700 border-gray-600 text-gray-200' : 'bg-white border-gray-300'}>
+            <SelectItem value="top-center">Top Center</SelectItem>
+            <SelectItem value="top-left">Top Left</SelectItem>
+            <SelectItem value="top-right">Top Right</SelectItem>
+            <SelectItem value="hidden">Hidden</SelectItem>
+          </SelectContent>
+        </Select>
+        <div className="flex items-center gap-2 self-end">
+          <label className={`text-sm ${darkMode ? 'text-gray-200' : 'text-gray-700'}`}>Size (px)</label>
+          <Input
+            type="number"
+            value={settings.songTitleSize ?? 32}
+            onChange={(e) => update(
+              'songTitleSize',
+              sanitizeIntegerInput(e.target.value, settings.songTitleSize ?? 32, { min: 12, max: 200 })
+            )}
+            min="12"
+            max="200"
+            disabled={(settings.songTitlePosition || 'top-center') === 'hidden'}
+            className={`w-16 ${darkMode
+              ? 'bg-gray-700 border-gray-600 text-gray-200'
+              : 'bg-white border-gray-300'
+              } ${(settings.songTitlePosition || 'top-center') === 'hidden' ? 'opacity-50 cursor-not-allowed' : ''}`}
+          />
+        </div>
+      </SettingRow>
+
       <div className="flex items-center justify-between gap-4 mt-4">
         <Tooltip content="Show the Bible translation/version (e.g. KJV) next to the verse reference" side="right">
           <LabelWithIcon icon={Book} text="Show Bible Version" darkMode={darkMode} />

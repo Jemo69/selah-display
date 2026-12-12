@@ -44,7 +44,8 @@ export default function LyricsList({
     setLyricsTimestamps,
     lyricsHistory = [],
     addToLyricsHistory,
-    setSongMetadata
+    setSongMetadata,
+    songMetadata,
   } = useLyricsState();
   const { darkMode } = useDarkModeState();
   const isDesktopApp = useIsDesktopApp();
@@ -1323,6 +1324,19 @@ export default function LyricsList({
     </div>
   );
 
+  // Pinned above the slides so the operator can always read which song is
+  // loaded, without hunting for the file-name field in the header.
+  const songTitle = (songMetadata?.title || '').trim();
+  const songTitleBar = songTitle ? (
+    <div
+      data-testid="lyrics-list-title"
+      className="flex-shrink-0 flex items-baseline gap-2 border-b border-border bg-card px-4 py-2"
+    >
+      <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">Song</span>
+      <span className="min-w-0 truncate text-sm font-semibold text-foreground" title={songTitle}>{songTitle}</span>
+    </div>
+  ) : null;
+
   return (
     <div ref={containerRef} className="relative flex-1 min-h-0 w-full h-full flex flex-col">
       {/* History / Recent Songs Section */}
@@ -1370,6 +1384,7 @@ export default function LyricsList({
           )}
         </div>
       )}
+      {songTitleBar}
       <div className="flex-1 min-h-0 relative">
         {listContent}
       </div>

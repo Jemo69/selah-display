@@ -457,16 +457,40 @@ export function stripChordsFromText(text) {
  * Parse local ChordPro source and return the operator chart plus clean lyrics.
  * Plain lyric files pass through unchanged with a null chart.
  */
+/**
+ * Read only the ChordPro metadata directives, with or without chord symbols.
+ * A file that carries `{title: ...}` but no bracketed chords is still a named
+ * song; the chart stays null because it has no sections to render.
+ */
+export function parseChordProMetadata(text = '') {
+  const metadata = { title: '', artist: '', key: '', capo: '', tempo: '' };
+  const fields = {
+    title: 'title', t: 'title',
+    artist: 'artist', a: 'artist',
+    key: 'key', k: 'key',
+    capo: 'capo',
+    tempo: 'tempo', time: 'tempo', duration: 'tempo',
+  };
+  String(text ?? '').split(/\r?\n/).forEach((line) => {
+    const directive = line.trim().match(DIRECTIVE_RE);
+    if (!directive) return;
+    const field = fields[directive[1].trim().toLowerCase()];
+    if (field) metadata[field] = (directive[2] ?? '').trim();
+  });
+  return metadata;
+}
+
 export function parseChordProSource(text) {
   const source = String(text ?? '');
   const hasChords = hasChordPro(source);
   const hasMetadata = source.split(/\r?\n/).some((line) => line.trim().match(DIRECTIVE_RE));
   if (!hasChords && !hasMetadata) {
-    return { chart: null, lyricsText: source };
+    return { chart: null, lyricsText: source, metadata: parseChordProMetadata(source) };
   }
   return {
     chart: hasChords ? parseChordPro(source) : null,
     lyricsText: stripChordsFromText(source),
+    metadata: parseChordProMetadata(source),
   };
 }
 

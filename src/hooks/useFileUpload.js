@@ -70,6 +70,7 @@ const useFileUpload = () => {
       selectLine(null);
 
       const baseName = file.name.replace(/\.(txt|lrc)$/i, '');
+      const chordProTitle = (chordSource.metadata?.title || '').trim();
       const filePath = additionalOptions.filePath || file?.path || null;
       const store = useLyricsStore.getState();
       if (store.loadSong) {
@@ -82,7 +83,7 @@ const useFileUpload = () => {
           lineToSection: parsed.lineToSection,
           timestamps: parsed.timestamps,
           metadata: {
-            title: (detectArtistFromFilename(baseName).title || baseName),
+            title: (chordProTitle || detectArtistFromFilename(baseName).title || baseName),
             artists: detectArtistFromFilename(baseName).artist ? [detectArtistFromFilename(baseName).artist] : [],
             album: null,
             year: null,
@@ -99,7 +100,7 @@ const useFileUpload = () => {
 
       const detected = detectArtistFromFilename(baseName);
       const metadata = {
-        title: detected.title || baseName,
+        title: chordProTitle || detected.title || baseName,
         artists: detected.artist ? [detected.artist] : [],
         album: null,
         year: null,

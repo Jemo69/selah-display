@@ -102,8 +102,11 @@ export const useLyricsLoader = ({
 
       if (!context.providerId) {
         const detected = detectArtistFromFilename(finalBaseName);
+        // A ChordPro `{title:}` directive is the song's own name and outranks
+        // anything inferred from the filename.
+        const chordProTitle = (chordSource.metadata?.title || '').trim();
         const metadata = {
-          title: detected.title || finalBaseName,
+          title: chordProTitle || detected.title || finalBaseName,
           artists: detected.artist ? [detected.artist] : [],
           album: null,
           year: null,

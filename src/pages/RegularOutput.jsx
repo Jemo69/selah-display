@@ -31,7 +31,7 @@ import {
 const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
   logger.info('RegularOutput mounted', { outputKey, displayName });
   const { socket, isConnected, connectionStatus, isAuthenticated, emitStyleUpdate, emitOutputMetrics } = useSocket(outputKey, 'output1');
-  const { lyrics, selectedLine, lyricsFileName, bibleVersion, setLyrics, setLyricsFileName, selectLine } = useLyricsState();
+  const { lyrics, selectedLine, lyricsFileName, bibleVersion, songMetadata, setLyrics, setLyricsFileName, selectLine } = useLyricsState();
   const { isOutputOn, setIsOutputOn } = useOutputState();
   const { showState } = useShowControlState();
   const { tickerQueue, tickerActiveId } = useTickerState();
@@ -98,6 +98,13 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
   const bibleReferenceText = useMemo(() => sanitizeOutputText(isNoteMode ? '' : parsedReference), [isNoteMode, parsedReference]);
   const showBibleVersion = outputSettings?.showBibleVersion !== false;
   const bibleReferenceDisplay = useMemo(() => (showBibleVersion ? formatBibleReference(bibleReferenceText, bibleVersion) : bibleReferenceText), [showBibleVersion, bibleReferenceText, bibleVersion]);
+  // Song titles come from the ChordPro `{title:}` directive, which the loader
+  // writes into songMetadata.title; the filename is only the fallback there.
+  // Scripture and free notes never show a song title.
+  const songTitleDisplay = useMemo(() => {
+    if (isNoteMode || contentMode !== 'song') return '';
+    return sanitizeOutputText((songMetadata?.title || '').trim());
+  }, [isNoteMode, contentMode, songMetadata?.title]);
   // The band auto-sizer must account for the linked translation too, or a
   // two-translation verse fits the primary text and overflows the band.
   const parallelSecondaryText = useMemo(() => {
@@ -393,6 +400,8 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
     maxFontSize = 300,
     bibleReferencePosition = 'bottom-center',
     bibleReferenceSize = 28,
+    songTitlePosition = 'top-center',
+    songTitleSize = 32,
     streamBandEnabled = false,
     streamBandHeightPercent = 33,
     streamBandBackdrop = 'gradient',
@@ -881,6 +890,20 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
     isNoteMode,
   ]);
 
+  const getSongTitleOverlayStyle = () => {
+    switch (songTitlePosition) {
+      case 'top-left':
+        return { top: '2rem', left: '2rem', textAlign: 'left' };
+      case 'top-right':
+        return { top: '2rem', right: '2rem', textAlign: 'right' };
+      case 'top-center':
+        return { top: '2rem', left: '50%', transform: 'translateX(-50%)', textAlign: 'center' };
+      case 'hidden':
+      default:
+        return null;
+    }
+  };
+
   const getBibleReferenceOverlayStyle = () => {
     switch (bibleReferencePosition) {
       case 'top-left':
@@ -1321,6 +1344,34 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
           )}
         </div>
       </div>
+      {isVisible && songTitleDisplay && !isBlackout && !isLogoSlide && (() => {
+        const overlayStyle = getSongTitleOverlayStyle();
+        if (!overlayStyle) return null;
+        return (
+          <div
+            data-testid="song-title"
+            style={{
+              position: 'absolute',
+              zIndex: 20,
+              color: fontColor,
+              fontFamily: fontStyle,
+              fontSize: `${songTitleSize}px`,
+              fontWeight: bold ? 'bold' : 'normal',
+              fontStyle: italic ? 'italic' : 'normal',
+              textShadow: getTextShadow(),
+              ...textStrokeStyles,
+              pointerEvents: 'none',
+              maxWidth: '75vw',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              ...overlayStyle,
+            }}
+          >
+            {songTitleDisplay}
+          </div>
+        );
+      })()}
       {isVisible && bibleReferenceDisplay && (
         <div
           style={{

@@ -129,12 +129,19 @@ describe('parseChordProSource', () => {
 
   it('strips metadata even when no chord symbols are present', () => {
     const source = '{title: Amazing Grace}\n{key: G}\nAmazing grace';
-    expect(parseChordProSource(source)).toEqual({ chart: null, lyricsText: 'Amazing grace' });
+    const result = parseChordProSource(source);
+    expect(result.chart).toBeNull();
+    expect(result.lyricsText).toBe('Amazing grace');
+    // A file can name its song without carrying a single chord.
+    expect(result.metadata).toMatchObject({ title: 'Amazing Grace', key: 'G' });
   });
 
   it('passes plain lyrics through unchanged', () => {
     const plain = '[Verse 1]\nAmazing grace\nHow sweet the sound';
-    expect(parseChordProSource(plain)).toEqual({ chart: null, lyricsText: plain });
+    const result = parseChordProSource(plain);
+    expect(result.chart).toBeNull();
+    expect(result.lyricsText).toBe(plain);
+    expect(result.metadata.title).toBe('');
   });
 
   it('allows sanitized ChordPro text to become empty', async () => {
