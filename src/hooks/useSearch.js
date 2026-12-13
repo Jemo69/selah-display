@@ -86,6 +86,21 @@ const useSearch = (lyrics) => {
     }
   }, [findAllMatches, scrollToLine]);
 
+  // Jump to one known match instead of the first hit: a file navigator result
+  // already knows which line it matched, so the highlight and the scroll go
+  // there even when an earlier line contains the same word.
+  const highlightKnownMatch = React.useCallback((query, lineIndex) => {
+    const text = String(query || '');
+    if (!text.trim() || lineIndex == null) return;
+    setSearchQuery(text);
+    setHighlightedLineIndex(lineIndex);
+    setCurrentMatchIndex(0);
+    setAllMatchIndices([lineIndex]);
+    setTotalMatches(1);
+    // Wait for the freshly parsed lyrics to paint before measuring rows.
+    setTimeout(() => scrollToLine(lineIndex), 60);
+  }, [scrollToLine]);
+
   const clearSearch = React.useCallback(() => {
     setSearchQuery('');
     setHighlightedLineIndex(null);
@@ -118,6 +133,7 @@ const useSearch = (lyrics) => {
     totalMatches,
     allMatchIndices,
     handleSearch,
+    highlightKnownMatch,
     clearSearch,
     navigateToNextMatch,
     navigateToPreviousMatch,

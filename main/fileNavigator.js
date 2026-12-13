@@ -11,6 +11,7 @@ import {
   createNavigatorPreview,
   createNavigatorSnippetFromLines,
   extractQueryFlatTerms,
+  findNavigatorMatchLineIndex,
   highlightNavigatorSnippetText,
   normalizeNavigatorSearchText,
   parseFileNavigatorQuery,
@@ -746,6 +747,7 @@ async function ensureInitialized() {
 function publicRecord(record, { query = '', matchedField = null, searchContent = true } = {}) {
   let matchSnippet = '';
   let matchSnippetHtml = '';
+  let matchLineIndex = null;
   if (searchContent && query && (record.fileType === 'txt' || record.fileType === 'lrc')) {
     // Lyric v3 fast path: precomputed snippet lines skip re-normalizing
     // the full lyric body per result per keystroke. Falls back to the
@@ -755,6 +757,8 @@ function publicRecord(record, { query = '', matchedField = null, searchContent =
       matchSnippet = fastSnippet;
       if (matchSnippet) {
         matchSnippetHtml = highlightNavigatorSnippetText(matchSnippet, query);
+        const lineIndex = findNavigatorMatchLineIndex(record, query);
+        matchLineIndex = lineIndex >= 0 ? lineIndex : null;
       }
     } else {
       matchSnippet = createNavigatorMatchSnippet(record.contentText, query, record.fileType);
@@ -790,6 +794,10 @@ function publicRecord(record, { query = '', matchedField = null, searchContent =
     matchedField: finalMatchedField,
     matchSnippet,
     matchSnippetHtml,
+    // Where the hit lives, carried to the renderer so opening a result can
+    // scroll to the matched line instead of the top of the file.
+    matchLineIndex,
+    matchQuery: matchLineIndex == null ? null : query,
   };
 }
 

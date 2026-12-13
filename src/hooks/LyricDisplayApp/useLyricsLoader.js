@@ -2,10 +2,37 @@ import { useCallback } from 'react';
 import useLyricsStore from '../../context/LyricsStore';
 import { createLogger } from '../../utils/logger';
 import { parseLyricsFileAsync } from '../../utils/asyncLyricsParser';
+import { getLineSearchText } from '../../utils/parseLyrics';
 import { detectArtistFromFilename } from '../../utils/artistDetection';
 import { parseChordProSource } from '../../../shared/chords.js';
 
 const log = createLogger('LyricsLoader');
+
+// Maps a search hit back onto the lines the list renders. The index comes from
+// the indexer, which counts raw file lines, while the list counts parsed lyric
+// lines (blank lines and structure tags dropped, long lines split). So the
+// stored index is only trusted when the source line it pointed at is still in
+// the file and still holds the query; otherwise the first line containing the
+// query wins, and null means the file changed enough that there is nothing to
+// scroll to.
+export function resolveSearchJumpLine(lyrics, rawText, jump) {
+  if (!Array.isArray(lyrics) || lyrics.length === 0) return null;
+  const query = String(jump?.query || '').trim().toLowerCase();
+  if (!query) return null;
+  const storedIndex = Number.isInteger(jump?.lineIndex) ? jump.lineIndex : -1;
+  const storedRawLine = typeof rawText === 'string' && storedIndex >= 0
+    ? (rawText.split(/\r?\n/)[storedIndex] || '').trim()
+    : '';
+  if (storedRawLine && storedRawLine.toLowerCase().includes(query)) {
+    const listedIndex = lyrics.findIndex((line) => getLineSearchText(line).trim() === storedRawLine);
+    if (listedIndex >= 0) return listedIndex;
+  }
+  if (storedIndex >= 0 && storedIndex < lyrics.length) {
+    if (getLineSearchText(lyrics[storedIndex]).toLowerCase().includes(query)) return storedIndex;
+  }
+  const fallbackIndex = lyrics.findIndex((line) => getLineSearchText(line).toLowerCase().includes(query));
+  return fallbackIndex >= 0 ? fallbackIndex : null;
+}
 
 export const useLyricsLoader = ({
   setLyrics,
@@ -21,9 +48,10 @@ export const useLyricsLoader = ({
   emitFileNameUpdate,
   emitContentLoaded,
   socket,
-  showToast
+  showToast,
+  onSearchJump = null,
 }) => {
-  const processLoadedLyrics = useCallback(async ({ content, fileName, filePath, fileType, enableOnlineLyricsSplitting: fileEnableSplit, enableIntelligentSplitting: fileEnableIntelligent, enableSplitting: fileEnableSplitting }, context = {}) => {
+  const processLoadedLyrics = useCallback(async ({ content, fileName, filePath, fileType, searchJump, enableOnlineLyricsSplitting: fileEnableSplit, enableIntelligentSplitting: fileEnableIntelligent, enableSplitting: fileEnableSplitting }, context = {}) => {
     log.debug('Processing loaded lyrics:', fileName || 'untitled');
     const sanitize = (value) => (value || '')
       .replace(/[<>:"/\\|?*]+/g, ' ')
@@ -136,9 +164,22 @@ export const useLyricsLoader = ({
         }
       } catch { }
 
+      // A navigator search hit opens scrolled to the matched line. When the
+      // file no longer holds the query the load still succeeds, so the note
+      // rides on this one toast instead of a second dialog.
+      let toastMessage = context.toastMessage || `${finalType === 'lrc' ? 'LRC' : 'Text'}: ${finalBaseName}`;
+      if (searchJump) {
+        const jumpLineIndex = resolveSearchJumpLine(processedLines, rawText, searchJump);
+        if (jumpLineIndex == null) {
+          toastMessage = `${toastMessage}. Match not found, opened at the top.`;
+        } else {
+          onSearchJump?.({ lineIndex: jumpLineIndex, query: searchJump.query });
+        }
+      }
+
       showToast({
         title: context.toastTitle || 'Lyrics loaded',
-        message: context.toastMessage || `${finalType === 'lrc' ? 'LRC' : 'Text'}: ${finalBaseName}`,
+        message: toastMessage,
         variant: context.toastVariant || 'success',
       });
 
@@ -152,7 +193,7 @@ export const useLyricsLoader = ({
       });
       return false;
     }
-  }, [emitLyricsLoad, emitFileNameUpdate, emitContentLoaded, selectLine, setLyrics, setRawLyricsContent, setChordChart, setLyricsFileName, setSongMetadata, setLyricsTimestamps, showToast, socket]);
+  }, [emitLyricsLoad, emitFileNameUpdate, emitContentLoaded, selectLine, setLyrics, setRawLyricsContent, setChordChart, setLyricsFileName, setSongMetadata, setLyricsTimestamps, showToast, socket, onSearchJump]);
 
   const handleImportFromLibrary = useCallback(async ({ providerId, providerName, lyric }, lyrics) => {
     log.debug('Importing from library:', providerName || providerId);

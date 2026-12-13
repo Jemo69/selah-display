@@ -554,7 +554,14 @@ const LyricDisplayApp = () => {
     const explainMode = useOnboardStore((s) => s.explainMode);
     const headerContainerRef = useRef(null);
 
-    const { containerRef: lyricsContainerRef, searchQuery, highlightedLineIndex, currentMatchIndex, totalMatches, handleSearch: baseHandleSearch, clearSearch, navigateToNextMatch, navigateToPreviousMatch } = useSearch(lyrics);
+    const { containerRef: lyricsContainerRef, searchQuery, highlightedLineIndex, currentMatchIndex, totalMatches, handleSearch: baseHandleSearch, highlightKnownMatch, clearSearch, navigateToNextMatch, navigateToPreviousMatch } = useSearch(lyrics);
+
+    // Opening a file navigator search hit lands on its matched line; every
+    // other open path has no jump target and leaves the scroll position alone.
+    const handleSearchJump = React.useCallback((jump) => {
+        if (!jump) return;
+        highlightKnownMatch(jump.query, jump.lineIndex);
+    }, [highlightKnownMatch]);
 
     const trackAction = React.useCallback(() => { }, []);
 
@@ -674,7 +681,8 @@ const LyricDisplayApp = () => {
         emitFileNameUpdate,
         emitContentLoaded,
         socket,
-        showToast
+        showToast,
+        onSearchJump: handleSearchJump
     });
 
     const handleImportFromLibrary = React.useCallback(async (params) => {

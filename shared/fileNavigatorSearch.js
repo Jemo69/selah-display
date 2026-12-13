@@ -469,6 +469,28 @@ export function createNavigatorSnippetFromLines(record, query = '', maxCharacter
   if (!lines || !Array.isArray(lines.raw) || !Array.isArray(lines.norm)) return null;
   const { terms } = typeof query === 'string' ? parseFileNavigatorQueryCached(query) : query;
   if (!terms.length) return null;
+  const lineIndex = findNavigatorMatchLineIndex(record, query);
+  const start = lineIndex >= 0 ? Math.max(0, lineIndex - 1) : 0;
+  const end = lineIndex >= 0
+    ? Math.min(lines.raw.length, lineIndex + 3)
+    : Math.min(lines.raw.length, 5);
+  const snippet = lines.raw.slice(start, end).join('\n').trim();
+  if (!snippet) return '';
+  return snippet.length > maxCharacters
+    ? `${snippet.slice(0, Math.max(0, maxCharacters - 3)).trimEnd()}...`
+    : snippet;
+}
+
+// 0-based line, inside the precomputed snippet lines, that the search hit
+// anchors on: the line holding the most distinct query terms, earliest on
+// ties. Returns -1 when the record has no snippet lines or nothing matches.
+// Shared by the snippet builder above and the file navigator's jump target so
+// the line a result previews is the line the file opens on.
+export function findNavigatorMatchLineIndex(record, query = '') {
+  const lines = record?.searchSnippetLines;
+  if (!lines || !Array.isArray(lines.raw) || !Array.isArray(lines.norm)) return -1;
+  const { terms } = typeof query === 'string' ? parseFileNavigatorQueryCached(query) : query;
+  if (!terms.length) return -1;
   // Distinct flat tokens (punctuation-insensitive, like the scorer).
   const seenTerms = new Set();
   const flatTerms = [];
@@ -477,7 +499,7 @@ export function createNavigatorSnippetFromLines(record, query = '', maxCharacter
       if (!seenTerms.has(ft)) { seenTerms.add(ft); flatTerms.push(ft); }
     }
   }
-  if (flatTerms.length === 0) return null;
+  if (flatTerms.length === 0) return -1;
   // Per-line hit counts via token positions: O(terms + occurrences),
   // no per-line string scans. Falls back to the substring line scan
   // when positions are absent (older prepared records, oversized files).
@@ -525,15 +547,7 @@ export function createNavigatorSnippetFromLines(record, query = '', maxCharacter
       }
     }
   }
-  const start = lineIndex >= 0 ? Math.max(0, lineIndex - 1) : 0;
-  const end = lineIndex >= 0
-    ? Math.min(lines.raw.length, lineIndex + 3)
-    : Math.min(lines.raw.length, 5);
-  const snippet = lines.raw.slice(start, end).join('\n').trim();
-  if (!snippet) return '';
-  return snippet.length > maxCharacters
-    ? `${snippet.slice(0, Math.max(0, maxCharacters - 3)).trimEnd()}...`
-    : snippet;
+  return lineIndex;
 }
 
 // Highlight a precomputed plain snippet (no re-derivation): escape then

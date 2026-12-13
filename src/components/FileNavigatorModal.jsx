@@ -20,6 +20,15 @@ function formatModified(ms) {
   }
 }
 
+// Carry a search hit's location through the existing open payload so the
+// loader can scroll to it. Browse, drag-drop and picker opens have no match
+// fields, so they keep opening at the top of the file.
+function withSearchJump(result, item) {
+  const lineIndex = item?.matchLineIndex;
+  if (!result || !Number.isInteger(lineIndex) || lineIndex < 0) return result;
+  return { ...result, searchJump: { lineIndex, query: item.matchQuery || '' } };
+}
+
 function formatSize(bytes) {
   if (!Number.isFinite(bytes) || bytes <= 0) return '';
   if (bytes < 1024) return `${bytes} B`;
@@ -292,7 +301,7 @@ export default function FileNavigatorModal({ darkMode = false }) {
       if (result?.success) {
         const complete = pendingRef.current?.onComplete;
         pendingRef.current = null;
-        complete?.({ canceled: false, filePath: selected.filePath, payload: result });
+        complete?.({ canceled: false, filePath: selected.filePath, payload: withSearchJump(result, selected) });
         setOpen(false);
       } else {
         setActionError(result?.error || 'Could not load the selected lyrics file');
