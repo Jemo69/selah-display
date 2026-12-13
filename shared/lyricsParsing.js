@@ -21,6 +21,14 @@ export const STRUCTURE_TAGS_CONFIG = {
   MODE: 'isolate',
 };
 
+// A trailing `+` on a lyric line is the author's explicit "keep this line with
+// the next one" marker. The marker itself is authoring metadata, so it is
+// removed before the line reaches display, search or storage.
+const CONTINUATION_MARKER_REGEX = /\s*\+\s*$/;
+
+// Four lines is the most a single slide can stay readable at projection sizes.
+export const MAX_GROUP_LINES = 4;
+
 // Common structure tag patterns
 export const STRUCTURE_TAG_PATTERNS = [
   // [Verse], [Verse 1], [Verse 1:], [Chorus], [Chorus: Artist Name], etc.
@@ -74,6 +82,43 @@ export function isTranslationLine(line) {
   if (isPlaceholderLine(trimmed)) return false;
 
   return BRACKET_PAIRS.some(([open, close]) => trimmed.startsWith(open) && trimmed.endsWith(close));
+}
+
+/**
+ * Separate a line from its trailing `+` continuation marker.
+ * @param {string} line
+ * @returns {{ text: string, continued: boolean }}
+ */
+export function extractContinuationMarker(line) {
+  if (!line || typeof line !== 'string') return { text: '', continued: false };
+  const trimmed = line.trim();
+  if (!CONTINUATION_MARKER_REGEX.test(trimmed)) return { text: trimmed, continued: false };
+
+  const text = trimmed.replace(CONTINUATION_MARKER_REGEX, '').trim();
+  // A bare `+` carries no lyric, so it cannot continue anything.
+  return { text, continued: text.length > 0 };
+}
+
+/**
+ * Build the shared normal-group item shape from its lines.
+ * `lines` is the source of truth; `line1`/`line2` stay populated for consumers
+ * that still read the pair fields.
+ * @param {string} id
+ * @param {string[]} lines
+ * @param {number} originalIndex
+ * @returns {object}
+ */
+function createNormalGroup(id, lines, originalIndex) {
+  return {
+    type: 'normal-group',
+    id,
+    lines,
+    line1: lines[0],
+    line2: lines[1] ?? '',
+    displayText: lines.join('\n'),
+    searchText: lines.join(' '),
+    originalIndex,
+  };
 }
 
 /**
@@ -342,6 +387,17 @@ function flattenClusters(clusters, normalGroupEnabled = NORMAL_GROUP_CONFIG.ENAB
           continue;
         }
 
+        const continuedRun = collectContinuedRun(cluster, i);
+        if (continuedRun) {
+          result.push(createNormalGroup(
+            `normal_group_${clusterIndex}_${continuedRun[0].originalIndex}`,
+            continuedRun.map(item => item.line),
+            continuedRun[0].originalIndex
+          ));
+          i += continuedRun.length;
+          continue;
+        }
+
         if (nextItem && nextNextItem && isTranslationLine(nextNextItem.line) && !isTranslationLine(nextItem.line) && !isStructureTag(nextItem.line) && !isStructureTag(nextNextItem.line)) {
           result.push(currentItem.line);
           const translationGroup = {
@@ -367,15 +423,11 @@ function flattenClusters(clusters, normalGroupEnabled = NORMAL_GROUP_CONFIG.ENAB
           !isStructureTag(nextItem.line)
         ) {
 
-          const normalGroup = {
-            type: 'normal-group',
-            id: `normal_group_${clusterIndex}_${currentItem.originalIndex}`,
-            line1: currentItem.line,
-            line2: nextItem.line,
-            displayText: `${currentItem.line}\n${nextItem.line}`,
-            searchText: `${currentItem.line} ${nextItem.line}`,
-            originalIndex: currentItem.originalIndex,
-          };
+          const normalGroup = createNormalGroup(
+            `normal_group_${clusterIndex}_${currentItem.originalIndex}`,
+            [currentItem.line, nextItem.line],
+            currentItem.originalIndex
+          );
           result.push(normalGroup);
           i += 2;
         } else {
@@ -391,6 +443,33 @@ function flattenClusters(clusters, normalGroupEnabled = NORMAL_GROUP_CONFIG.ENAB
   });
 
   return result;
+}
+
+/**
+ * Collect the explicit `+` continuation run that starts at `start`.
+ * A run stops at a blank line (clusters never span one), at MAX_GROUP_LINES, at
+ * the first line without a marker, or at a line that is not plain lyric text.
+ * The marker is explicit intent, so the 45-character pairing heuristic does not
+ * apply here.
+ * @param {Array<{ line: string, originalIndex: number, continued?: boolean }>} cluster
+ * @param {number} start
+ * @returns {Array<{ line: string, originalIndex: number }>|null}
+ */
+function collectContinuedRun(cluster, start) {
+  const run = [];
+  let index = start;
+
+  while (index < cluster.length && run.length < MAX_GROUP_LINES) {
+    const item = cluster[index];
+    if (!item || isTranslationLine(item.line) || isStructureTag(item.line)) break;
+
+    run.push(item);
+    if (!item.continued) break;
+
+    index += 1;
+  }
+
+  return run.length >= 2 ? run : null;
 }
 
 /**
@@ -432,15 +511,7 @@ function mergeAcrossBlankLines(processedLines, normalGroupEnabled = NORMAL_GROUP
       isNormalGroupCandidate(next, normalGroupEnabled)
     ) {
 
-      const crossBlankGroup = {
-        type: 'normal-group',
-        id: `cross_blank_group_${i}`,
-        line1: current,
-        line2: next,
-        displayText: `${current}\n${next}`,
-        searchText: `${current} ${next}`,
-        originalIndex: i,
-      };
+      const crossBlankGroup = createNormalGroup(`cross_blank_group_${i}`, [current, next], i);
       result.push(crossBlankGroup);
       i += 2;
     } else {
@@ -491,34 +562,25 @@ export function processRawTextToLines(rawText = '', options = {}) {
     const processedCluster = [];
 
     for (let i = 0; i < cluster.length; i++) {
-      const line = cluster[i];
-      const nextLine = cluster[i + 1];
-      const nextIsTrans = nextLine && isTranslationLine(nextLine);
+      const { text: line, continued } = extractContinuationMarker(cluster[i]);
+      if (!line) continue;
 
-      if (isTranslationLine(line)) {
-        processedCluster.push(line);
-        continue;
-      }
+      const segments = enableSplitting && !isTranslationLine(line) && line.length > (splitConfig.MAX_LENGTH || 70)
+        ? splitLongLine(line, splitConfig)
+        : [line];
 
-      if (enableSplitting && line.length > (splitConfig.MAX_LENGTH || 70)) {
-        const segments = splitLongLine(line, splitConfig);
-
-        for (let j = 0; j < segments.length - 1; j++) {
-          processedCluster.push(segments[j]);
-        }
-
-        processedCluster.push(segments[segments.length - 1]);
-      } else {
-        processedCluster.push(line);
-      }
+      segments.forEach((segment, segmentIndex) => {
+        processedCluster.push({
+          line: segment,
+          originalIndex: processedCluster.length,
+          // The marker binds this raw line to the next raw line, so only the
+          // last segment of a split line can carry it forward.
+          continued: continued && segmentIndex === segments.length - 1,
+        });
+      });
     }
 
-    const indexedCluster = processedCluster.map((line, idx) => ({
-      line,
-      originalIndex: idx,
-    }));
-
-    finalClusters.push(indexedCluster);
+    finalClusters.push(processedCluster);
   }
 
   const clusteredResult = flattenClusters(finalClusters, enableNormalGrouping);
@@ -608,7 +670,7 @@ export function parseTxtContent(rawText = '', options = {}) {
       return `${line.mainLine}\n${line.translation}`;
     }
     if (line && line.type === 'normal-group') {
-      return `${line.line1}\n${line.line2}`;
+      return (line.lines ?? [line.line1, line.line2]).join('\n');
     }
     return '';
   }).join('\n\n');
@@ -649,6 +711,9 @@ export function parseLrcContent(rawText = '', options = {}) {
     let text = line.replace(TIME_TAG_REGEX, '').trim();
 
     text = preprocessText(text);
+    // LRC lines are already individually timed, so a continuation marker is only
+    // ever cleared here: it must not leak into display or search text.
+    text = extractContinuationMarker(text).text;
 
     if (!text && times.length > 0) {
       text = '♪';
@@ -710,15 +775,7 @@ export function parseLrcContent(rawText = '', options = {}) {
       isNormalGroupCandidate(main.text, enableNormalGrouping) &&
       isNormalGroupCandidate(next.text, enableNormalGrouping)
     ) {
-      const normalGroup = {
-        type: 'normal-group',
-        id: `lrc_normal_group_${i}`,
-        line1: main.text,
-        line2: next.text,
-        displayText: `${main.text}\n${next.text}`,
-        searchText: `${main.text} ${next.text}`,
-        originalIndex: i,
-      };
+      const normalGroup = createNormalGroup(`lrc_normal_group_${i}`, [main.text, next.text], i);
       grouped.push(normalGroup);
       groupedTimestamps.push(main.t !== undefined ? main.t : null);
       i += 1;
