@@ -13,6 +13,11 @@ const useSearch = (lyrics) => {
   const [allMatchIndices, setAllMatchIndices] = React.useState([]);
 
   const containerRef = React.useRef(null);
+  // The jump is applied while the previous lyrics are still in state, so the
+  // match list has to be computed from the lines that render after the load.
+  const lyricsRef = React.useRef(lyrics);
+  lyricsRef.current = lyrics;
+  const jumpTimerRef = React.useRef(null);
 
   const findAllMatches = React.useCallback((query) => {
     if (!query.trim() || !lyrics || lyrics.length === 0) return [];
@@ -86,7 +91,43 @@ const useSearch = (lyrics) => {
     }
   }, [findAllMatches, scrollToLine]);
 
+  // Jump to one known match instead of the first hit: a file navigator result
+  // already knows which line it matched, so the highlight and the scroll go
+  // there even when an earlier line contains the same word. The match list is
+  // recomputed once the freshly parsed lyrics paint, so next/previous and the
+  // "n of m" count describe the new file instead of one fake hit.
+  const highlightKnownMatch = React.useCallback((query, lineIndex) => {
+    const text = String(query || '');
+    if (!text.trim() || lineIndex == null) return;
+    if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+    setSearchQuery(text);
+    setHighlightedLineIndex(lineIndex);
+    setCurrentMatchIndex(0);
+    setAllMatchIndices([]);
+    setTotalMatches(0);
+    jumpTimerRef.current = setTimeout(() => {
+      jumpTimerRef.current = null;
+      const lines = Array.isArray(lyricsRef.current) ? lyricsRef.current : [];
+      const needle = text.toLowerCase();
+      const matches = [];
+      for (let index = 0; index < lines.length; index++) {
+        if (getLineSearchText(lines[index]).toLowerCase().includes(needle)) matches.push(index);
+      }
+      setAllMatchIndices(matches);
+      setTotalMatches(matches.length);
+      const matchIndex = matches.indexOf(lineIndex);
+      setCurrentMatchIndex(matchIndex >= 0 ? matchIndex : 0);
+      scrollToLine(lineIndex);
+    }, 60);
+  }, [scrollToLine]);
+
+  React.useEffect(() => () => {
+    if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+  }, []);
+
   const clearSearch = React.useCallback(() => {
+    if (jumpTimerRef.current) clearTimeout(jumpTimerRef.current);
+    jumpTimerRef.current = null;
     setSearchQuery('');
     setHighlightedLineIndex(null);
     setCurrentMatchIndex(0);
@@ -118,6 +159,7 @@ const useSearch = (lyrics) => {
     totalMatches,
     allMatchIndices,
     handleSearch,
+    highlightKnownMatch,
     clearSearch,
     navigateToNextMatch,
     navigateToPreviousMatch,

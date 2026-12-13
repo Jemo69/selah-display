@@ -9,8 +9,9 @@ import {
   createHighlightedSnippet,
   createNavigatorMatchSnippet,
   createNavigatorPreview,
-  createNavigatorSnippetFromLines,
+  createNavigatorSnippetAtLine,
   extractQueryFlatTerms,
+  findNavigatorMatchLineIndex,
   highlightNavigatorSnippetText,
   normalizeNavigatorSearchText,
   parseFileNavigatorQuery,
@@ -746,15 +747,19 @@ async function ensureInitialized() {
 function publicRecord(record, { query = '', matchedField = null, searchContent = true } = {}) {
   let matchSnippet = '';
   let matchSnippetHtml = '';
+  let matchLineIndex = null;
   if (searchContent && query && (record.fileType === 'txt' || record.fileType === 'lrc')) {
     // Lyric v3 fast path: precomputed snippet lines skip re-normalizing
     // the full lyric body per result per keystroke. Falls back to the
     // pure-function path for oversized files without precomputed lines.
-    const fastSnippet = createNavigatorSnippetFromLines(record, query);
+    // The anchor line is found once and reused for the snippet and the jump.
+    const lineIndex = findNavigatorMatchLineIndex(record, query);
+    const fastSnippet = createNavigatorSnippetAtLine(record, lineIndex);
     if (fastSnippet !== null) {
       matchSnippet = fastSnippet;
       if (matchSnippet) {
         matchSnippetHtml = highlightNavigatorSnippetText(matchSnippet, query);
+        matchLineIndex = lineIndex >= 0 ? lineIndex : null;
       }
     } else {
       matchSnippet = createNavigatorMatchSnippet(record.contentText, query, record.fileType);
@@ -790,6 +795,10 @@ function publicRecord(record, { query = '', matchedField = null, searchContent =
     matchedField: finalMatchedField,
     matchSnippet,
     matchSnippetHtml,
+    // Where the hit lives, carried to the renderer so opening a result can
+    // scroll to the matched line instead of the top of the file.
+    matchLineIndex,
+    matchQuery: matchLineIndex == null ? null : query,
   };
 }
 

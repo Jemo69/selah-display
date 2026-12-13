@@ -554,7 +554,18 @@ const LyricDisplayApp = () => {
     const explainMode = useOnboardStore((s) => s.explainMode);
     const headerContainerRef = useRef(null);
 
-    const { containerRef: lyricsContainerRef, searchQuery, highlightedLineIndex, currentMatchIndex, totalMatches, handleSearch: baseHandleSearch, clearSearch, navigateToNextMatch, navigateToPreviousMatch } = useSearch(lyrics);
+    const { containerRef: lyricsContainerRef, searchQuery, highlightedLineIndex, currentMatchIndex, totalMatches, handleSearch: baseHandleSearch, highlightKnownMatch, clearSearch, navigateToNextMatch, navigateToPreviousMatch } = useSearch(lyrics);
+
+    // Opening a file navigator search hit lands on its matched line. Every
+    // other load reports no jump, which clears the previous search so a stale
+    // query cannot mark a line in the newly loaded song.
+    const handleSearchJump = React.useCallback((jump) => {
+        if (!jump) {
+            clearSearch();
+            return;
+        }
+        highlightKnownMatch(jump.query, jump.lineIndex);
+    }, [highlightKnownMatch, clearSearch]);
 
     const trackAction = React.useCallback(() => { }, []);
 
@@ -674,7 +685,8 @@ const LyricDisplayApp = () => {
         emitFileNameUpdate,
         emitContentLoaded,
         socket,
-        showToast
+        showToast,
+        onSearchJump: handleSearchJump
     });
 
     const handleImportFromLibrary = React.useCallback(async (params) => {
