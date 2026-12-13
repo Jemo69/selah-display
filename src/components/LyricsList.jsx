@@ -21,6 +21,18 @@ const ROW_GAP = 8;
 const VIRTUALIZATION_THRESHOLD = 200;
 const HORIZONTAL_PADDING_PX = 16;
 
+/**
+ * Read the lines of a normal group. `lines` is the source of truth; older groups
+ * only carry the line1/line2 pair, so fall back to it.
+ * @param {{ lines?: string[], line1?: string, line2?: string }|null} line
+ * @returns {string[]}
+ */
+export const getGroupLines = (line) => {
+  if (!line) return [];
+  if (Array.isArray(line.lines) && line.lines.length > 0) return line.lines;
+  return [line.line1, line.line2].filter(Boolean);
+};
+
 export default function LyricsList({
   searchQuery = '',
   highlightedLineIndex = null,
@@ -561,6 +573,7 @@ export default function LyricsList({
   const buildGroup = useCallback((line1, line2, indexPrefix) => ({
     type: 'normal-group',
     id: `manual_group_${indexPrefix}_${Date.now()}`,
+    lines: [line1, line2],
     line1,
     line2,
     displayText: `${line1}\n${line2}`,
@@ -637,13 +650,14 @@ export default function LyricsList({
     if (line?.type !== 'normal-group') return;
 
     const snapshot = takeSnapshot();
+    const groupLines = getGroupLines(line);
     const newLyrics = [...lyrics];
-    newLyrics.splice(index, 1, line.line1, line.line2);
+    newLyrics.splice(index, 1, ...groupLines);
     const timestampsAligned = Array.isArray(lyricsTimestamps) && lyricsTimestamps.length === lyrics.length;
     const nextTimestamps = timestampsAligned ? [...lyricsTimestamps] : lyricsTimestamps;
     if (timestampsAligned) {
       const groupTimestamp = lyricsTimestamps[index];
-      nextTimestamps.splice(index, 1, groupTimestamp ?? null, groupTimestamp ?? null);
+      nextTimestamps.splice(index, 1, ...groupLines.map(() => groupTimestamp ?? null));
     }
     const nextSelectedLine = remapSelectedLineAfterUngroup(selectedLine, index);
 
@@ -668,7 +682,7 @@ export default function LyricsList({
       }, 0);
     }
 
-    setSelectedIndices(new Set([index, index + 1]));
+    setSelectedIndices(new Set(groupLines.map((_, offset) => index + offset)));
     selectionAnchorRef.current = index;
     closeContextMenu();
     setHoveredLineIndex(null);
@@ -695,7 +709,7 @@ export default function LyricsList({
       return [line.mainLine, line.translation].filter(Boolean).join('\n');
     }
     if (line.type === 'normal-group') {
-      return [line.line1, line.line2].filter(Boolean).join('\n');
+      return getGroupLines(line).filter(Boolean).join('\n');
     }
     return '';
   }, []);
@@ -860,14 +874,15 @@ export default function LyricsList({
             <div className="font-medium">
               {highlightSearchTerm(line.line1, searchQuery)}
             </div>
-            {line.line2 && (
+            {getGroupLines(line).slice(1).map((text, offset) => text && (
               <div
+                key={offset}
                 className={`text-sm ${darkMode ? 'text-gray-300' : 'text-gray-600'
                   }`}
               >
-                {highlightSearchTerm(line.line2, searchQuery)}
+                {highlightSearchTerm(text, searchQuery)}
               </div>
-            )}
+            ))}
           </div>
         );
       }

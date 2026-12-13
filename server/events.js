@@ -1754,7 +1754,10 @@ export default function registerSocketEvents(io, { hasPermission }) {
       }
 
       const newLyrics = [...currentLyrics];
-      newLyrics.splice(index, 1, target.line1, target.line2);
+      const groupLines = Array.isArray(target.lines) && target.lines.length > 0
+        ? target.lines
+        : [target.line1, target.line2];
+      newLyrics.splice(index, 1, ...groupLines);
       currentLyrics = newLyrics;
       currentLyricsTimestamps = [];
       const derived = deriveSectionsFromProcessedLines(currentLyrics);
