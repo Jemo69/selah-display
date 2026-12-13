@@ -50,6 +50,7 @@ Same steps 1 through 5, then merge and clean up:
 ```bash
 gh pr merge <N> --squash          # no --delete-branch, see below
 git push origin --delete t3/<name>
+git switch --detach origin/master # the worktree holds the branch you want gone
 git branch -D t3/<name>
 gh pr view <N> --json state,mergedAt
 ```
@@ -71,6 +72,20 @@ The PR still merges or closes, so the failure looks cosmetic, but the remote
 branch survives. Confirmed in rehearsal: after `gh pr close 101 --delete-branch`
 the PR was closed and `git ls-remote --heads origin t3/rehearsal-probe` still
 returned a SHA. Delete the branch explicitly with `git push origin --delete`.
+
+The local delete fails too, for the same reason from the other side: the
+detached worktree is standing on the branch.
+
+```
+$ git branch -D t3/closeout-and-stage-flows
+error: cannot delete branch 't3/closeout-and-stage-flows' used by worktree at
+'/home/jemo/.t3/worktrees/lyric-display-app/t3-closeout-and-stage-f-c73a6526dbf35849'
+$ git switch --detach origin/master
+$ git branch -D t3/closeout-and-stage-flows
+Deleted branch t3/closeout-and-stage-flows (was 8bd92348).
+```
+
+`git switch master` is not an option here either: the main worktree holds it.
 
 ## The jj route in the main checkout
 
@@ -214,5 +229,8 @@ Both flows were rehearsed on `t3/rehearsal-probe`, a one-line
   `bun install --frozen-lockfile` (774 packages, 9.65s, server deps via the
   `postinstall` npm step).
 
-The real close-out for this page is the pull request that added it. Its merge
-commit is on `master`; the PR body carries the command list and check results.
+The real close-out for this page was https://github.com/Jemo69/selah-display/pull/102,
+merged as `10971333` at 2026-12-13T19:36:24Z with all four checks green
+(`Invariants and engine conformance` 51s, `build-linux` 1m52s, `build-windows`
+4m8s, `build-macos` 7m43s; 8m29s from PR open to last green). Its branch deletion
+surfaced the local `git branch -D` failure documented above.
