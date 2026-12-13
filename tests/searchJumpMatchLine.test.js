@@ -8,6 +8,7 @@ import { describe, it, expect } from 'vitest';
 import {
   prepareNavigatorSearchRecord,
   createNavigatorSnippetFromLines,
+  createNavigatorSnippetAtLine,
   findNavigatorMatchLineIndex,
 } from 'shared/fileNavigatorSearch.js';
 
@@ -61,5 +62,21 @@ describe('findNavigatorMatchLineIndex', () => {
 
   it('returns -1 for records without precomputed snippet lines', () => {
     expect(findNavigatorMatchLineIndex({ contentText: LYRICS }, 'wretch')).toBe(-1);
+  });
+});
+
+describe('snippet behavior after the extraction', () => {
+  it('still returns null when the query carries no searchable token', () => {
+    const record = buildRecord(LYRICS);
+
+    // A lone file-type filter has no terms, so callers take their own fallback
+    // path instead of showing an unanchored first-lines snippet.
+    expect(createNavigatorSnippetFromLines(record, 'ext:txt')).toBeNull();
+  });
+
+  it('returns the leading lines when no anchor was found', () => {
+    const record = buildRecord(LYRICS);
+
+    expect(createNavigatorSnippetAtLine(record, -1).split('\n')[0]).toBe('Amazing grace how sweet the sound');
   });
 });

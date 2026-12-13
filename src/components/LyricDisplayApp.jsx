@@ -556,12 +556,16 @@ const LyricDisplayApp = () => {
 
     const { containerRef: lyricsContainerRef, searchQuery, highlightedLineIndex, currentMatchIndex, totalMatches, handleSearch: baseHandleSearch, highlightKnownMatch, clearSearch, navigateToNextMatch, navigateToPreviousMatch } = useSearch(lyrics);
 
-    // Opening a file navigator search hit lands on its matched line; every
-    // other open path has no jump target and leaves the scroll position alone.
+    // Opening a file navigator search hit lands on its matched line. Every
+    // other load reports no jump, which clears the previous search so a stale
+    // query cannot mark a line in the newly loaded song.
     const handleSearchJump = React.useCallback((jump) => {
-        if (!jump) return;
+        if (!jump) {
+            clearSearch();
+            return;
+        }
         highlightKnownMatch(jump.query, jump.lineIndex);
-    }, [highlightKnownMatch]);
+    }, [highlightKnownMatch, clearSearch]);
 
     const trackAction = React.useCallback(() => { }, []);
 

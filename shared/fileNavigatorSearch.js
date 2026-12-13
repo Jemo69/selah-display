@@ -469,7 +469,19 @@ export function createNavigatorSnippetFromLines(record, query = '', maxCharacter
   if (!lines || !Array.isArray(lines.raw) || !Array.isArray(lines.norm)) return null;
   const { terms } = typeof query === 'string' ? parseFileNavigatorQueryCached(query) : query;
   if (!terms.length) return null;
-  const lineIndex = findNavigatorMatchLineIndex(record, query);
+  // Query parts that carry no searchable token (a lone ext: filter) used to
+  // fall through to an unanchored first-lines snippet; keep returning null so
+  // callers take their own fallback path.
+  if (extractQueryFlatTerms({ terms }).length === 0) return null;
+  return createNavigatorSnippetAtLine(record, findNavigatorMatchLineIndex(record, query), maxCharacters);
+}
+
+// Snippet around a known anchor line. -1 means no anchor was found, which
+// yields the leading lines. Exposed so one caller can find the anchor once and
+// reuse it for both the snippet and the jump target.
+export function createNavigatorSnippetAtLine(record, lineIndex = -1, maxCharacters = 360) {
+  const lines = record?.searchSnippetLines;
+  if (!lines || !Array.isArray(lines.raw)) return null;
   const start = lineIndex >= 0 ? Math.max(0, lineIndex - 1) : 0;
   const end = lineIndex >= 0
     ? Math.min(lines.raw.length, lineIndex + 3)

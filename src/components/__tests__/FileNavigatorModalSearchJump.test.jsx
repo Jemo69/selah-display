@@ -65,10 +65,8 @@ const renderModal = () => render(
 describe('FileNavigatorModal search hit location', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
-    try {
-      const { default: useLyricsStore } = await import('../../context/LyricsStore.js');
-      useLyricsStore.getState().setLyricContentSearchEnabled?.(true);
-    } catch { }
+    const { default: useLyricsStore } = await import('../../context/LyricsStore.js');
+    useLyricsStore.getState().setLyricContentSearchEnabled(true);
   });
 
   afterEach(() => {

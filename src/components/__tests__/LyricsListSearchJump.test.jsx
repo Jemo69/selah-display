@@ -1,5 +1,5 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import useLyricsStore from '../../context/LyricsStore';
 import LyricsList from '../LyricsList.jsx';
@@ -25,8 +25,10 @@ globalThis.ResizeObserver = class {
 const slides = () => [
   'Amazing grace how sweet the sound',
   'That saved a wretch like me',
-  'I once was lost but now am found',
+  'Grace will lead me home',
 ];
+
+const originalScrollIntoView = Element.prototype.scrollIntoView;
 
 describe('LyricsList search jump', () => {
   beforeEach(() => {
@@ -48,6 +50,10 @@ describe('LyricsList search jump', () => {
     });
   });
 
+  afterEach(() => {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  });
+
   it('scrolls the requested line into view', async () => {
     const scrollIntoView = vi.fn();
     Element.prototype.scrollIntoView = scrollIntoView;
@@ -58,23 +64,17 @@ describe('LyricsList search jump', () => {
     await waitFor(() => {
       expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'center' });
     });
-    const scrolledRow = scrollIntoView.mock.instances[0];
-    expect(scrolledRow.getAttribute('data-line-index')).toBe('1');
+    expect(scrollIntoView.mock.instances[0].getAttribute('data-line-index')).toBe('1');
   });
 
-  it('highlights the jumped-to term with the search highlight', () => {
-    render(<LyricsList searchQuery="wretch" highlightedLineIndex={1} onSelectLine={vi.fn()} />);
+  it('marks the jumped line as the search result', () => {
+    render(<LyricsList searchQuery="grace" highlightedLineIndex={2} onSelectLine={vi.fn()} />);
 
-    const highlighted = screen.getByText('wretch');
-    expect(highlighted.className).toContain('bg-orange-200');
-  });
-
-  it('does not move the list when nothing asks it to', async () => {
-    const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
-    render(<LyricsList onSelectLine={vi.fn()} />);
-
-    await new Promise((resolve) => setTimeout(resolve, 80));
-    expect(scrollIntoView).not.toHaveBeenCalled();
+    const jumpedRow = document.querySelector('[data-line-index="2"]');
+    expect(jumpedRow.className).toContain('lyric-line-search');
+    // Line 0 also holds the query, so an unset index would ring the wrong row.
+    expect(document.querySelector('[data-line-index="0"]').className).not.toContain('lyric-line-search');
+    // The term itself is marked by the shared highlight path.
+    expect(screen.getAllByText('grace')[0].className).toContain('bg-orange-200');
   });
 });

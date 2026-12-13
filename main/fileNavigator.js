@@ -9,7 +9,7 @@ import {
   createHighlightedSnippet,
   createNavigatorMatchSnippet,
   createNavigatorPreview,
-  createNavigatorSnippetFromLines,
+  createNavigatorSnippetAtLine,
   extractQueryFlatTerms,
   findNavigatorMatchLineIndex,
   highlightNavigatorSnippetText,
@@ -752,12 +752,13 @@ function publicRecord(record, { query = '', matchedField = null, searchContent =
     // Lyric v3 fast path: precomputed snippet lines skip re-normalizing
     // the full lyric body per result per keystroke. Falls back to the
     // pure-function path for oversized files without precomputed lines.
-    const fastSnippet = createNavigatorSnippetFromLines(record, query);
+    // The anchor line is found once and reused for the snippet and the jump.
+    const lineIndex = findNavigatorMatchLineIndex(record, query);
+    const fastSnippet = createNavigatorSnippetAtLine(record, lineIndex);
     if (fastSnippet !== null) {
       matchSnippet = fastSnippet;
       if (matchSnippet) {
         matchSnippetHtml = highlightNavigatorSnippetText(matchSnippet, query);
-        const lineIndex = findNavigatorMatchLineIndex(record, query);
         matchLineIndex = lineIndex >= 0 ? lineIndex : null;
       }
     } else {

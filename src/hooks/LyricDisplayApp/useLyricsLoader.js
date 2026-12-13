@@ -5,32 +5,33 @@ import { parseLyricsFileAsync } from '../../utils/asyncLyricsParser';
 import { getLineSearchText } from '../../utils/parseLyrics';
 import { detectArtistFromFilename } from '../../utils/artistDetection';
 import { parseChordProSource } from '../../../shared/chords.js';
+import { parseFileNavigatorQuery } from '../../../shared/fileNavigatorSearch.js';
 
 const log = createLogger('LyricsLoader');
 
-// Maps a search hit back onto the lines the list renders. The index comes from
-// the indexer, which counts raw file lines, while the list counts parsed lyric
-// lines (blank lines and structure tags dropped, long lines split). So the
-// stored index is only trusted when the source line it pointed at is still in
-// the file and still holds the query; otherwise the first line containing the
-// query wins, and null means the file changed enough that there is nothing to
-// scroll to.
-export function resolveSearchJumpLine(lyrics, rawText, jump) {
+// Maps a search hit back onto the lines the list renders. The stored index is
+// only trusted when that parsed line still holds every query term: the indexer
+// counts raw file lines (blank lines, structure tags, LRC timestamps) while the
+// list counts parsed lyric lines, so the offset drifts. Otherwise the first
+// line holding every term wins, and null means the file changed enough that
+// there is nothing to scroll to.
+export function resolveSearchJumpLine(lyrics, jump) {
   if (!Array.isArray(lyrics) || lyrics.length === 0) return null;
-  const query = String(jump?.query || '').trim().toLowerCase();
-  if (!query) return null;
+  const query = String(jump?.query || '');
+  if (!query.trim()) return null;
+  // Parsed terms, not the raw input: "lost found ext:txt" must not require the
+  // literal filter text to appear inside a lyric line.
+  const terms = parseFileNavigatorQuery(query).terms.filter(Boolean);
+  if (terms.length === 0) return null;
+  const holdsAllTerms = (line) => {
+    const text = getLineSearchText(line).toLowerCase();
+    return terms.every((term) => text.includes(term));
+  };
   const storedIndex = Number.isInteger(jump?.lineIndex) ? jump.lineIndex : -1;
-  const storedRawLine = typeof rawText === 'string' && storedIndex >= 0
-    ? (rawText.split(/\r?\n/)[storedIndex] || '').trim()
-    : '';
-  if (storedRawLine && storedRawLine.toLowerCase().includes(query)) {
-    const listedIndex = lyrics.findIndex((line) => getLineSearchText(line).trim() === storedRawLine);
-    if (listedIndex >= 0) return listedIndex;
+  if (storedIndex >= 0 && storedIndex < lyrics.length && holdsAllTerms(lyrics[storedIndex])) {
+    return storedIndex;
   }
-  if (storedIndex >= 0 && storedIndex < lyrics.length) {
-    if (getLineSearchText(lyrics[storedIndex]).toLowerCase().includes(query)) return storedIndex;
-  }
-  const fallbackIndex = lyrics.findIndex((line) => getLineSearchText(line).toLowerCase().includes(query));
+  const fallbackIndex = lyrics.findIndex(holdsAllTerms);
   return fallbackIndex >= 0 ? fallbackIndex : null;
 }
 
@@ -169,12 +170,19 @@ export const useLyricsLoader = ({
       // rides on this one toast instead of a second dialog.
       let toastMessage = context.toastMessage || `${finalType === 'lrc' ? 'LRC' : 'Text'}: ${finalBaseName}`;
       if (searchJump) {
-        const jumpLineIndex = resolveSearchJumpLine(processedLines, rawText, searchJump);
+        const jumpLineIndex = resolveSearchJumpLine(processedLines, searchJump);
         if (jumpLineIndex == null) {
+          // Nothing to scroll to: start at the top and clear any stale
+          // highlight instead of pointing at a line that may not match.
           toastMessage = `${toastMessage}. Match not found, opened at the top.`;
+          onSearchJump?.(null);
         } else {
           onSearchJump?.({ lineIndex: jumpLineIndex, query: searchJump.query });
         }
+      } else {
+        // Any other load starts at the top with no highlight, so a stale
+        // search from the previous song cannot mark its line N.
+        onSearchJump?.(null);
       }
 
       showToast({
