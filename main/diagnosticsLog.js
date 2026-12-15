@@ -21,9 +21,9 @@
  */
 import { createRequire } from 'node:module';
 import { readFile, stat } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import { BatchedLogWriter } from './batchedLogWriter.js';
+import { BatchedLogWriter } from '../shared/batchedLogWriter.js';
+import { LOG_FILE_NAMES, formatLogLine } from '../shared/logFiles.js';
 
 /** Keys that must never reach the diagnostics file, at any depth. */
 const REDACTED_KEYS = new Set([
@@ -86,7 +86,7 @@ const formatLine = (entry) => {
       suffix = ' [details unserializable]';
     }
   }
-  return `[${ts}] [${level}] [${category}] ${message}${suffix}`;
+  return formatLogLine({ ts, level, category, message: `${message}${suffix}` });
 };
 
 let configuredDir = null;
@@ -111,6 +111,7 @@ const electronApp = () => {
 
 const resolveLogDir = () => {
   if (configuredDir) return configuredDir;
+  if (process.env.LD_LOG_DIR) return process.env.LD_LOG_DIR;
   try {
     const app = electronApp();
     if (app && typeof app.getPath === 'function') return app.getPath('logs');
@@ -124,14 +125,14 @@ const resolveLogDir = () => {
 export const configureMainDiagnosticsDir = (dir) => {
   configuredDir = dir || null;
   if (writer) {
-    void writer.close().catch(() => {});
+    void writer.close();
     writer = null;
   }
 };
 
 export const diagnosticsFilePath = () => {
   const dir = resolveLogDir();
-  return dir ? path.join(dir, 'selah-diagnostics.log') : null;
+  return dir ? path.join(dir, LOG_FILE_NAMES.diagnostics) : null;
 };
 
 const ensureWriter = () => {
@@ -162,25 +163,9 @@ export const diagMain = (level, category, message, details) => {
   }
 };
 
-/** Flush queued lines (tests, and before `diagnostics:read`).
- *
- * Waits for the queue to drain instead of firing a single flush: the
- * writer auto-flushes mid-batch without awaiting, and a lone `flush()`
- * issued while that auto-flush is in flight is a documented no-op. A copy
- * taken in that window would read a stale (or missing) file.
- */
+/** Flush queued lines (tests, and before `diagnostics:read`). */
 export const flushDiagnostics = async () => {
-  try {
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      if (!writer) return;
-      if ((writer.pendingLines ?? 0) === 0 && !writer.flushing) return;
-      await writer.flush();
-      if ((writer.pendingLines ?? 0) === 0 && !writer.flushing) return;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-  } catch {
-    // Ignore.
-  }
+  await writer?.drain();
 };
 
 /**

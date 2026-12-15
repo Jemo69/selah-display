@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { BatchedLogWriter } from '../../../main/batchedLogWriter.js';
+import { BatchedLogWriter } from '../../../shared/batchedLogWriter.js';
 
 const makeDir = () => mkdtempSync(path.join(tmpdir(), 'ld-logtest-'));
 
@@ -17,6 +17,10 @@ describe('BatchedLogWriter batching', () => {
     expect(writer.pendingLines).toBe(0);
     const content = readFileSync(path.join(dir, 'app.log'), 'utf8');
     expect(content).toBe('line one\nline two\n');
+    if (process.platform !== 'win32') {
+      // The file holds client IPs and device ids once the server logs here.
+      expect(statSync(path.join(dir, 'app.log')).mode & 0o777).toBe(0o600);
+    }
     await writer.close();
   });
 
@@ -26,6 +30,55 @@ describe('BatchedLogWriter batching', () => {
     writer.write('auto');
     await new Promise((resolve) => setTimeout(resolve, 150));
     expect(readFileSync(path.join(dir, 'app.log'), 'utf8')).toBe('auto\n');
+    await writer.close();
+  });
+
+  it('close() drains a line queued while a flush is in flight', async () => {
+    const dir = makeDir();
+    const file = path.join(dir, 'app.log');
+    const writer = new BatchedLogWriter(file, { flushIntervalMs: 60000 });
+    writer.write('first');
+    const inFlight = writer.flush(); // flushing = true from here
+    writer.write('queued during flush');
+    await writer.close();
+    await inFlight;
+    expect(readFileSync(file, 'utf8')).toBe('first\nqueued during flush\n');
+  });
+});
+
+describe('BatchedLogWriter modes', () => {
+  it('tightens pre-existing loose modes on its first flush (upgrade path)', async () => {
+    if (process.platform === 'win32') return;
+    const dir = makeDir();
+    const file = path.join(dir, 'app.log');
+    writeFileSync(file, ''); // an upgraded install already has these files
+    chmodSync(file, 0o644);
+    chmodSync(dir, 0o755);
+
+    const writer = new BatchedLogWriter(file, { flushIntervalMs: 60000 });
+    writer.write('tightened');
+    await writer.flush();
+
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    await writer.close();
+  });
+
+  it('never retargets the mode of a symlinked log file', async () => {
+    if (process.platform === 'win32') return;
+    const dir = makeDir();
+    const target = path.join(dir, 'victim.txt');
+    writeFileSync(target, '');
+    chmodSync(target, 0o644);
+    const link = path.join(dir, 'app.log');
+    symlinkSync(target, link);
+
+    const writer = new BatchedLogWriter(link, { flushIntervalMs: 60000 });
+    writer.write('through the link');
+    await writer.flush();
+
+    // The append follows the link (pre-existing behavior) — the mode must not.
+    expect(statSync(target).mode & 0o777).toBe(0o644);
     await writer.close();
   });
 });
@@ -110,7 +163,6 @@ describe('main/logger file wiring', () => {
     log.warn('sunday warning', { service: '8am' });
     log.error('sunday error');
     log.info('info stays console-only by design');
-    await mod.flushMainLogs();
     await mod.closeMainLogs();
 
     expect(warnSpy).toHaveBeenCalled();
@@ -120,6 +172,36 @@ describe('main/logger file wiring', () => {
     expect(content).toContain('sunday warning');
     expect(content).toContain('[ERROR] [FileSinkProbe]');
     expect(content).not.toContain('info stays console-only');
+  });
+
+  it('persists Error details as a stack, not an empty object', async () => {
+    const mod = await import('../../../main/logger.js');
+    mod.configureMainLogFile(dir);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    mod.default('FileSinkProbe').error('exploded', new Error('disk on fire'));
+    await mod.closeMainLogs();
+
+    const content = readFileSync(path.join(dir, 'selah-main.log'), 'utf8');
+    expect(content).toContain('Error: disk on fire');
+    expect(content).not.toContain('{}');
+    expect(content.split('\n').filter(Boolean)).toHaveLength(1); // stack folded onto one line
+  });
+
+  it('flushMainLogs writes queued lines while the sink stays open', async () => {
+    const mod = await import('../../../main/logger.js');
+    mod.configureMainLogFile(dir);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    mod.default('FileSinkProbe').warn('flushed while open');
+    await mod.flushMainLogs();
+    expect(readFileSync(path.join(dir, 'selah-main.log'), 'utf8')).toContain('flushed while open');
+
+    // Still open: a later line lands in the same file too.
+    mod.default('FileSinkProbe').warn('second line after flush');
+    await mod.flushMainLogs();
+    expect(readFileSync(path.join(dir, 'selah-main.log'), 'utf8')).toContain('second line after flush');
+    await mod.closeMainLogs();
   });
 
   it('stays console-only when no log dir is configured (tests/plain node)', async () => {

@@ -191,6 +191,28 @@ describe('diagnostics file (main)', () => {
     expect(read.content).not.toContain('the sermon words');
   });
 
+  it('resolves LD_LOG_DIR from the environment when no dir is configured', async () => {
+    // The one-directory promise: with LD_LOG_DIR exported (the fork passes
+    // it), diagnostics must land next to the other app logs even without an
+    // explicit configureMainDiagnosticsDir call.
+    const envDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyric-diag-env-'));
+    const saved = process.env.LD_LOG_DIR;
+    process.env.LD_LOG_DIR = envDir;
+    try {
+      vi.resetModules();
+      const diagnostics = await import('../main/diagnosticsLog.js');
+      diagnostics.diagMain('info', 'envtest', 'lands in the env dir');
+      await diagnostics.flushDiagnostics();
+      const content = fs.readFileSync(path.join(envDir, 'selah-diagnostics.log'), 'utf8');
+      expect(content).toContain('lands in the env dir');
+    } finally {
+      if (saved === undefined) delete process.env.LD_LOG_DIR;
+      else process.env.LD_LOG_DIR = saved;
+      vi.resetModules();
+      fs.rmSync(envDir, { recursive: true, force: true });
+    }
+  });
+
   it('caps the read so a huge log cannot flood the clipboard path', async () => {
     for (let i = 0; i < 30; i += 1) {
       await ipcHandles['diagnostics:append']({}, {

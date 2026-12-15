@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { BatchedLogWriter } from './batchedLogWriter.js';
+import { BatchedLogWriter } from '../shared/batchedLogWriter.js';
+import { LOG_FILE_NAMES, formatSinkLine } from '../shared/logFiles.js';
 
 const LOG_LEVELS = { DEBUG: 0, INFO: 1, WARN: 2, ERROR: 3 };
 const currentLevel = process.env.LOG_LEVEL ? (LOG_LEVELS[process.env.LOG_LEVEL.toUpperCase()] ?? 1) : 1;
@@ -14,7 +15,7 @@ const formatTimestamp = () => new Date().toISOString();
 // bound. Everything here is best-effort: file logging never throws and
 // stays disabled outside the Electron main process unless LD_LOG_DIR is set
 // (tests, plain node) or LD_FILE_LOGS=1 forces it on.
-const MAIN_LOG_FILE_NAME = 'selah-main.log';
+const MAIN_LOG_FILE_NAME = LOG_FILE_NAMES.main;
 let fileWriter = null;
 let fileWriterDisabled = false;
 let configuredLogDir = process.env.LD_LOG_DIR || null;
@@ -61,46 +62,32 @@ const ensureFileWriter = () => {
 export const configureMainLogFile = (dir) => {
   configuredLogDir = dir || null;
   if (fileWriter) {
-    void fileWriter.close().catch(() => {});
+    void fileWriter.close();
     fileWriter = null;
   }
   fileWriterDisabled = false;
 };
 
-/** Flush queued log lines to disk. Safe to call at any time. */
+/** Flush queued log lines to disk. Safe to call at any time; drain waits
+ * out an in-flight auto-flush so the last batch is not missed (see
+ * BatchedLogWriter.drain). */
 export const flushMainLogs = async () => {
-  try {
-    await fileWriter?.flush();
-  } catch {
-    // Ignore.
-  }
+  await fileWriter?.drain();
 };
 
-/** Flush and stop the file sink (e.g. app before-quit wiring — follow-up). */
+/** Flush and stop the file sink (e.g. app before-quit wiring — follow-up).
+ * close() clears a timer and awaits drain(), which swallows internally — it
+ * can neither throw nor reject, so there is nothing to catch here. */
 export const closeMainLogs = async () => {
-  try {
-    await fileWriter?.close();
-  } catch {
-    // Ignore.
-  } finally {
-    fileWriter = null;
-  }
+  await fileWriter?.close();
+  fileWriter = null;
 };
 
-const safeFormatArgs = (args) => args.map((arg) => {
-  if (typeof arg === 'string') return arg;
-  try {
-    return JSON.stringify(arg) ?? String(arg);
-  } catch {
-    return '[unserializable]';
-  }
-});
-
-const persistToFile = (level, category, args) => {
+const persistToFile = (level, category, args, ts) => {
   try {
     const writer = ensureFileWriter();
     if (!writer) return;
-    writer.write(`[${formatTimestamp()}] [${level}] [${category}] ${safeFormatArgs(args).join(' ')}`);
+    writer.write(formatSinkLine({ ts, level, category, args }));
   } catch {
     // File logging must never break the caller.
   }
@@ -119,13 +106,15 @@ const createMainLogger = (category) => ({
   },
   warn: (...args) => {
     if (currentLevel <= 2) {
-      console.warn(`[${formatTimestamp()}] [WARN] [${category}]`, ...args);
-      persistToFile('WARN', category, args);
+      const ts = formatTimestamp();
+      console.warn(`[${ts}] [WARN] [${category}]`, ...args);
+      persistToFile('WARN', category, args, ts);
     }
   },
   error: (...args) => {
-    console.error(`[${formatTimestamp()}] [ERROR] [${category}]`, ...args);
-    persistToFile('ERROR', category, args);
+    const ts = formatTimestamp();
+    console.error(`[${ts}] [ERROR] [${category}]`, ...args);
+    persistToFile('ERROR', category, args, ts);
   },
 });
 

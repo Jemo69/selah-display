@@ -550,6 +550,56 @@ Detailed health info including secret rotation age and join-code guard metrics. 
 }
 ```
 
+## Logs
+
+The whole app's logs live in one directory: `selah-main.log` (Electron main process), `selah-server.log` (backend) and `selah-diagnostics.log`, each with `.1`–`.3` rotations from the shared size-capped writer. The Electron main process passes its log directory to the server as `LD_LOG_DIR` at startup; started standalone, set the same variable yourself. Both endpoints open **without a token only when the peer address, the `Host`, and (when a browser sends one) the `Origin` are all loopback** — a drive-by page or DNS-rebinding client fails one of the three, and `X-Forwarded-For` is never trusted. From the network they need an admin-capable JWT (desktop or `api` client type — log lines carry paths and error detail).
+
+### GET /api/logs
+
+Dump every log file grouped by day: newest day first, lines inside a day chronological, each line tagged with its source (`[main]`, `[server]`, `[diagnostics]`) and secret-redacted. `?day=YYYY-MM-DD` narrows the dump to a single day (a malformed or impossible date returns `400`). Returns `503 { "code": "log-dir-unset" }` when the server has no `LD_LOG_DIR`, and `429` when four dumps are already in flight.
+
+```bash
+curl 'http://localhost:4000/api/logs?day=2026-12-15'
+```
+
+```json
+{
+  "success": true,
+  "generatedAt": "2026-12-15T10:30:00.000Z",
+  "logDir": "/home/user/.config/lyricdisplay/logs",
+  "day": "2026-12-15",
+  "totalLines": 2,
+  "days": [
+    {
+      "day": "2026-12-15",
+      "lineCount": 2,
+      "lines": [
+        "[main] [2026-12-15T09:00:00.000Z] [WARN] [Backend] Health check attempt 3/60: timeout",
+        "[server] [2026-12-15T09:00:01.000Z] [INFO] [Server] Server fully initialized and listening on port 4000"
+      ]
+    }
+  ]
+}
+```
+
+### GET /api/logs/stream
+
+Server-sent events for watching the whole app's logs live: an initial `ready` event, a backlog of recent lines (chronological across sources), then every line written to the log files. (The main process writes warn/error to its file — its info/debug stay console-only; the backend and diagnostics files carry everything their writers print.) Each `line` event's `data` is JSON: `{ ts, level, category, source, message }`. A heartbeat comment every 15 s keeps proxies from dropping the connection. Returns `503` when no log directory is configured and `429` when the eight-stream cap is already full.
+
+```bash
+curl -N http://localhost:4000/api/logs/stream
+```
+
+```
+retry: 3000
+
+event: ready
+data: {"logDir":"/home/user/.config/lyricdisplay/logs","files":["selah-main.log","selah-server.log","selah-diagnostics.log"],"backlogLines":12}
+
+event: line
+data: {"ts":"2026-12-15T09:00:01.000Z","level":"INFO","category":"Server","source":"server","message":"Server fully initialized and listening on port 4000"}
+```
+
 ## Admin (localhost-only)
 
 ### GET /api/admin/secrets/status
