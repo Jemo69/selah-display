@@ -1,3 +1,39 @@
+# DOGFOOD — Bible search index: build once, persist across launches
+
+Date: 2026-12-17 — branch `perf/bible-search-index-cache`, PR #107.
+
+## Scores per surface (minimum, never average)
+
+| Surface | Score | Evidence |
+|---|---|---|
+| KJV startup, cold vs warm cache | 10/10 | Temp data dir, real `server/bibleManager.js`: cold load 1098 ms; warm loads 442/485/541 ms (median 485); 31,102 verses, 12,499 tokens, 19.7 MB v8 cache. |
+| Search after warm-cache load | 10/10 | `John 3:16` resolves to John 3:16; `love` returns ranked verses; the loaded index has 12,499 tokens. |
+| Corrupt-cache recovery | 10/10 | Overwrote the cache with 17 bytes of garbage: startup still loaded, both searches worked, and the cache was rebuilt to 20,657,321 bytes. |
+
+**Overall = 10/10 (minimum).** The cache never gates startup: every failure path rebuilds.
+
+## Bug class
+
+**The same index built twice, then thrown away.** `parseBible` built it eagerly and `addBible` dropped it before `attachSearchIndex` rebuilt it. The same class exists anywhere a parser returns a derived structure that the loader re-derives instead of adopting.
+
+## Tests
+
+- 16/16 targeted tests pass (`bun run test -- tests/bibleManagerSearchIndex.test.js tests/bibleSearchIndexCache.test.js tests/bibleParseOptions.test.js`).
+- Full suite: 2307 passed, 19 skipped, 2 environment-only failures (better-sqlite3 ABI mismatch; git check-ignore matching this `.workspace/` worktree path).
+- Round-3 jury: reasoner (gpt line) 10/10, generalist (deepseek line) 10/10, simplifier (gemini line) 10/10.
+
+## Gaps
+
+1. The cache is 19.7 MB per translation on this branch's index shape (it shrinks once postings share one record per verse). It is pruned when a Bible is removed or the index version changes.
+2. Warm startup still parses the Bible XML; only the index build is skipped.
+
+## Commits / PR
+
+- `8fffe010` perf(bible): reuse the parsed search index and cache it across launches
+- PR #107: https://github.com/Jemo69/selah-display/pull/107
+
+---
+
 # DOGFOOD — Reader pauses splitting + split/search benchmark
 
 Date: 2026-11-30 — branch `t3/2192ae0d`, PR #93.

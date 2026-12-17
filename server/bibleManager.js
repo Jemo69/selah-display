@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { parseBible, searchBible, searchBibleExperimental, buildSearchIndex } from '../shared/bible/index.js';
+import { createBibleSearchIndexCache, hashBibleContent } from './bibleSearchIndexCache.js';
 import createServerLogger from './logger.js';
 
 const log = createServerLogger('BibleManager');
@@ -26,18 +27,15 @@ let bibles = {};
 let activeBibleId = null;
 let defaultBibleId = null;
 const searchIndexCache = new Map();
+const diskSearchIndexCache = createBibleSearchIndexCache({
+  cacheDir: path.join(uploadsRoot, 'bible-search-index'),
+  logger: log,
+});
 
 function detachSearchIndex(bible) {
   if (!bible || !bible.id) return;
   if (bible.searchIndex) {
     searchIndexCache.set(bible.id, bible.searchIndex);
-    delete bible.searchIndex;
-  }
-}
-
-function dropEagerSearchIndex(bible) {
-  if (!bible || !bible.id) return;
-  if (bible.searchIndex) {
     delete bible.searchIndex;
   }
 }
@@ -118,7 +116,9 @@ export function setActiveBible(id) {
 export function addBible(bible) {
   if (!bible || !bible.id) throw new Error('Invalid bible');
   ensureMaps(bible);
-  dropEagerSearchIndex(bible);
+  // parseBible already built the index; keep it instead of dropping it and
+  // rebuilding the same thing in attachSearchIndex.
+  detachSearchIndex(bible);
   bibles[bible.id] = bible;
   if (!activeBibleId) activeBibleId = bible.id;
   if (!defaultBibleId) defaultBibleId = bible.id;
@@ -168,30 +168,69 @@ export function resolveReference(reference, limit = 20) {
   }
 }
 
-export async function loadBiblesFromDisk() {
+export async function loadBiblesFromDisk({ biblesDirectory = biblesDir, indexCache = diskSearchIndexCache } = {}) {
+  const loaded = [];
+  const activeHashes = [];
+  const pendingWrites = [];
   try {
-    const files = await fs.promises.readdir(biblesDir);
+    const files = await fs.promises.readdir(biblesDirectory);
     for (const file of files) {
-      const fullPath = path.join(biblesDir, file);
+      const fullPath = path.join(biblesDirectory, file);
       try {
         const stat = await fs.promises.stat(fullPath);
         if (!stat.isFile()) continue;
         if (stat.size > 100 * 1024 * 1024) continue;
         const content = await fs.promises.readFile(fullPath, 'utf8');
         if (!content) continue;
-        const parsed = parseBible(content, file.replace(/\.[^.]+$/i, ''));
+        // Check the persisted index before parsing so a hit skips the eager
+        // build inside parseBible instead of paying for it and discarding it.
+        const contentHash = hashBibleContent(content);
+        let cachedIndex = null;
+        try {
+          cachedIndex = await indexCache.read(contentHash);
+        } catch {
+          // A cache that cannot answer is a miss, never a failed Bible load.
+        }
+        const parsed = parseBible(content, file.replace(/\.[^.]+$/i, ''), {
+          buildSearchIndex: !cachedIndex,
+        });
         if (parsed && parsed.books && parsed.books.length > 0) {
           parsed.id = parsed.id || `bible_${file.replace(/[^a-z0-9]/gi, '_')}`;
+          if (cachedIndex) parsed.searchIndex = cachedIndex;
           addBible(parsed);
+          loaded.push(parsed);
+          activeHashes.push(contentHash);
+          if (!cachedIndex) {
+            const index = searchIndexCache.get(parsed.id);
+            // The module-level startup call is not awaited, so this write does
+            // not hold server boot; awaiting callers can rely on it settling.
+            // A failed write only means the next launch rebuilds.
+            if (index) {
+              pendingWrites.push(
+                Promise.resolve()
+                  .then(() => indexCache.write(contentHash, index))
+                  .catch(() => {})
+              );
+            }
+          }
         }
       } catch (err) {
         log.warn(`Failed to load bible file ${file}: ${err.message}`);
+      }
+    }
+    await Promise.allSettled(pendingWrites);
+    if (typeof indexCache.prune === 'function') {
+      try {
+        await indexCache.prune(activeHashes);
+      } catch {
+        // Cache cleanup is best-effort; it must never fail a Bible load.
       }
     }
     log.info(`Loaded ${Object.keys(bibles).length} bibles from disk`);
   } catch (e) {
     log.warn('Could not read bibles dir:', e.message);
   }
+  return loaded;
 }
 
 loadBiblesFromDisk().catch(()=>{});
