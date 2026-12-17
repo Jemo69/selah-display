@@ -126,8 +126,6 @@ paths:
                 clientType:
                   type: string
                   enum: [desktop, web, output1, output2, stage, mobile]
-                deviceId:
-                  type: string
                 sessionId:
                   type: string
                 adminKey:
@@ -417,6 +415,102 @@ paths:
                 $ref: '#/components/schemas/ReadinessStatus'
         '503':
           description: Server is not ready
+
+  /api/logs:
+    get:
+      summary: Dump every log file grouped by day (newest day first)
+      description: >
+        Day-sorted dump of selah-main, selah-server and selah-diagnostics logs
+        plus their .1-.3 rotations, each line tagged with its source and
+        secret-redacted. Opens without a token only when the peer address, the
+        Host, and (when a browser sends one) the Origin are all loopback — a
+        drive-by or DNS-rebinding client fails one of the three, and
+        X-Forwarded-For is never trusted; otherwise an admin-capable JWT is
+        required. `?day=YYYY-MM-DD` narrows the dump to one day. Capped at 4
+        concurrent dumps.
+      security:
+        - {}
+        - BearerAuth: []
+      parameters:
+        - name: day
+          in: query
+          required: false
+          schema:
+            type: string
+            pattern: '^\d{4}-\d{2}-\d{2}$'
+      responses:
+        '200':
+          description: Log lines grouped into days
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  generatedAt:
+                    type: string
+                  logDir:
+                    type: string
+                  day:
+                    type: string
+                    nullable: true
+                  totalLines:
+                    type: integer
+                  days:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        day:
+                          type: string
+                        lineCount:
+                          type: integer
+                        lines:
+                          type: array
+                          items:
+                            type: string
+        '400':
+          description: Malformed day parameter
+        '401':
+          description: Remote request without a token
+        '403':
+          description: Token without admin capability
+        '429':
+          description: Four log dumps already in flight
+        '503':
+          description: Log directory not configured (LD_LOG_DIR unset)
+
+  /api/logs/stream:
+    get:
+      summary: Live SSE stream of the whole app's log lines
+      description: >
+        text/event-stream: an initial `ready` event with the log directory and
+        backlog size, a chronological backlog of recent lines, then every line
+        written to the log files as a `line` event until the client
+        disconnects (the main process file carries warn/error only; its
+        info/debug stay console-only). Same
+        three-condition local gate as /api/logs (peer + Host + Origin loopback
+        without a token, admin-capable JWT otherwise); capped at 8 concurrent
+        streams.
+      security:
+        - {}
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Server-sent event stream
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          description: Remote request without a token
+        '403':
+          description: Token without admin capability
+        '429':
+          description: Eight log streams already open
+        '503':
+          description: Log directory not configured (LD_LOG_DIR unset)
 
 components:
   securitySchemes:

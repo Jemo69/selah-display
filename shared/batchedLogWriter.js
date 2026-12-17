@@ -1,13 +1,14 @@
-import { appendFile, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
+import { appendFile, chmod, lstat, mkdir, readdir, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
  * Batched async log writer with size + retention caps (missing-feature #05,
  * piece 2 of 3).
  *
- * Why this exists: the main process currently logs to console only, and any
- * file logging added ad hoc would grow unbounded across rehearsal plus two
- * services (the log-bloat half of card #05). This writer batches appends on a
+ * Why this exists: the app's file logging — main-process warn/error, the
+ * backend server's lines, diagnostics — lands here rather than in ad-hoc
+ * appends that would grow unbounded across rehearsal plus two services
+ * (the log-bloat half of card #05). This writer batches appends on a
  * short interval so hot log paths never await disk per line, rotates the file
  * when it passes `maxFileBytes`, and retains at most `maxRetainedFiles`
  * rotated siblings (`<name>.1`, `<name>.2`, …).
@@ -60,6 +61,7 @@ export class BatchedLogWriter {
     this.flushing = false;
     this.closed = false;
     this.droppedWrites = 0;
+    this.modesFixed = false;
   }
 
   /** Queue a line for async append. Returns false when closed. Never throws. */
@@ -107,9 +109,24 @@ export class BatchedLogWriter {
     this.queue = [];
     this.queuedBytes = 0;
     try {
-      await mkdir(path.dirname(this.filePath), { recursive: true });
+      await mkdir(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
       await this.rotateIfNeeded();
-      await appendFile(this.filePath, batch.join(''), 'utf8');
+      await appendFile(this.filePath, batch.join(''), { encoding: 'utf8', mode: 0o600 });
+      if (!this.modesFixed) {
+        try {
+          // mode only applies on creation — an upgraded install's pre-existing
+          // loose files and directory need one explicit tightening, once.
+          await chmod(path.dirname(this.filePath), 0o700);
+          // lstat, not stat: never retarget the mode of a symlink planted
+          // in a caller-supplied directory (the append already follows it —
+          // chmod must not amplify that).
+          const info = await lstat(this.filePath);
+          if (info.isFile()) await chmod(this.filePath, 0o600);
+          this.modesFixed = true;
+        } catch {
+          // Best-effort: a filesystem without chmod keeps its inherited modes.
+        }
+      }
     } catch (error) {
       this.droppedWrites += batch.length;
       try {
@@ -122,6 +139,25 @@ export class BatchedLogWriter {
     }
     // A slow producer may have queued more while we flushed.
     if (this.queue.length > 0 && !this.closed) this.scheduleFlush();
+  }
+
+  /**
+   * Wait until every queued line is on disk. A lone flush() is a no-op
+   * while an auto-flush is already in flight, so callers that need the
+   * file current (shutdown, a read) must drain instead of flushing once.
+   * Never throws; gives up after ~1s of a stuck flush.
+   */
+  async drain() {
+    try {
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        if (this.pendingLines === 0 && !this.flushing) return;
+        await this.flush();
+        if (this.pendingLines === 0 && !this.flushing) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    } catch {
+      // Best-effort, like every other writer method.
+    }
   }
 
   async currentSizeBytes() {
@@ -178,17 +214,15 @@ export class BatchedLogWriter {
 
   /** Flush remaining lines and stop the timer. Never throws. */
   async close() {
-    try {
-      this.closed = true;
-      if (this.timer) {
-        clearTimeout(this.timer);
-        this.timer = null;
-      }
-      await this.flush();
-    } catch {
-      // Ignore.
+    this.closed = true;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
     }
+    // drain, not flush: a lone flush() no-ops while an auto-flush is in
+    // flight, and `closed` suppresses the reschedule — flushing once would
+    // drop whatever got queued during that window.
+    await this.drain();
   }
 }
 
-export default BatchedLogWriter;

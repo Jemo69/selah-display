@@ -48,7 +48,13 @@ export function startBackend() {
       env: {
         ...process.env,
         NODE_ENV: app.isPackaged ? 'production' : 'development',
-        SELAH_DATA_DIR: backendDataDir
+        SELAH_DATA_DIR: backendDataDir,
+        // One log set for the whole app: main/logger.js and
+        // main/diagnosticsLog.js write here, and the server's logger and
+        // /api/logs endpoints read the same directory. An externally set
+        // LD_LOG_DIR wins (resolved so main and the forked server — whose
+        // cwd differs — agree on a relative path), matching main/logger.js.
+        LD_LOG_DIR: path.resolve(process.env.LD_LOG_DIR || app.getPath('logs')),
       },
       stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
     });

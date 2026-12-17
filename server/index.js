@@ -15,9 +15,11 @@ import registerSocketEvents, { onSessionStateChanged, getOutputPresenceSnapshot 
 import { assertJoinCodeAllowed, recordJoinCodeAttempt, getJoinCodeGuardSnapshot } from './joinCodeGuard.js';
 import { issueObsDockPin, verifyObsDockPin, getObsDockPairingSnapshot } from './auth/obsDockPairing.js';
 import SimpleSecretManager from './secretManager.js';
-import createServerLogger from './logger.js';
+import createServerLogger, { flushServerLogs } from './logger.js';
 import apiRouter from './api.js';
+import createLogRouter, { createLogAccess } from './logRoutes.js';
 import { createMcpRouter } from './mcpHttp.js';
+import { isLoopbackRemoteAddress } from './mcpCore.js';
 import { getAppConfigSnapshot } from './events.js';
 import mdnsAdvertiser from './mdnsAdvertiser.js';
 import {
@@ -28,6 +30,11 @@ import {
 import { initServiceVerseLog } from './serviceVerseLog.js';
 
 const log = createServerLogger('Server');
+
+// Set once the boot-time session restore has run (or failed). Until then a
+// signal landing in the boot window must not flush the default state over
+// the persisted snapshot.
+let sessionRestoreComplete = false;
 
 const cleanupOldMediaFiles = async (outputKey, excludeFilename) => {
   try {
@@ -185,28 +192,11 @@ app.use(corsMiddleware);
 app.use(express.json({ limit: '3mb' }));
 app.use('/api/auth', tokenRateLimit);
 
-const localhostOnly = (req, res, next) => {
-  const candidates = [
-    req.ip,
-    req.socket?.remoteAddress,
-    req.connection?.remoteAddress,
-    req.headers?.['x-forwarded-for']?.split(',')[0]?.trim(),
-  ].filter(Boolean).map((value) => String(value));
-
-  const isLocalAddress = (value) => {
-    const normalized = value.replace(/^::ffff:/, '');
-    return normalized === '127.0.0.1' ||
-      normalized === '::1' ||
-      normalized === 'localhost' ||
-      normalized.startsWith('127.');
-  };
-
-  if (req.hostname === 'localhost' || req.hostname === '127.0.0.1' || candidates.some(isLocalAddress)) {
-    return next();
-  }
-
-  return res.status(403).json({ error: 'Local access only' });
-};
+// Locality is the real peer address only (server/mcpCore.js): Host and
+// X-Forwarded-For are attacker-controlled and never prove locality.
+const localhostOnly = (req, res, next) => (isLoopbackRemoteAddress(req)
+  ? next()
+  : res.status(403).json({ error: 'Local access only' }));
 
 const authenticateRequest = (requiredPermission) => (req, res, next) => {
   try {
@@ -238,6 +228,11 @@ const authenticateRequest = (requiredPermission) => (req, res, next) => {
 
 // Mount REST API v1 routes (requires authentication)
 app.use('/api/v1', authenticateRequest(null), apiRouter);
+
+// /api/logs access rule lives with createLogAccess in logRoutes.js.
+const logAccess = createLogAccess(authenticateRequest('admin:full'));
+
+app.use('/api/logs', logAccess, createLogRouter());
 
 // Mount Streamable HTTP MCP endpoint (localhost-only by default; remote requires Bearer token)
 app.use('/mcp', createMcpRouter({
@@ -903,17 +898,11 @@ server.listen(PORT, '0.0.0.0', async () => {
     if (restored) log.info('Realtime session state restored from disk');
   } catch (error) {
     log.warn('Session state restore failed (non-fatal):', error.message);
+  } finally {
+    sessionRestoreComplete = true;
   }
 
   onSessionStateChanged(() => schedulePersistSessionState());
-
-  const flushSessionState = () => {
-    try {
-      flushSessionStateNow().catch(() => {});
-    } catch { }
-  };
-  process.once('SIGTERM', flushSessionState);
-  process.once('SIGINT', flushSessionState);
 
   if (process.send) {
     process.send({
@@ -923,9 +912,21 @@ server.listen(PORT, '0.0.0.0', async () => {
       pid: process.pid
     });
   }
-}).on('error', (error) => {
+});
+
+// The pre-exit flush is bounded like shutdown()'s fallback: a stalled
+// filesystem must not keep a failed boot from reporting and exiting.
+const flushLogsBounded = () => Promise.race([
+  flushServerLogs(),
+  new Promise((resolve) => setTimeout(resolve, 3000)),
+]);
+
+server.on('error', async (error) => {
+  // These two lines are the whole point of the server log file — drain the
+  // batch before exiting or the 1 s writer drops them with the process.
   if (error.code === 'EADDRINUSE') {
     log.error(`Port ${PORT} is already in use. Another instance may be running.`);
+    await flushLogsBounded();
     if (process.send) {
       process.send({
         status: 'error',
@@ -937,6 +938,7 @@ server.listen(PORT, '0.0.0.0', async () => {
     process.exit(1);
   } else {
     log.error('Server error:', error);
+    await flushLogsBounded();
     if (process.send) {
       process.send({
         status: 'error',
@@ -948,13 +950,22 @@ server.listen(PORT, '0.0.0.0', async () => {
   }
 });
 
-const shutdown = () => {
+const shutdown = async () => {
   try {
     mdnsAdvertiser.unadvertise();
   } catch (error) {
     log.warn('mDNS shutdown hook failed (non-critical):', error.message);
   }
-  setTimeout(() => process.exit(0), 300);
+  // Await the flushes: exiting first drops the final batch — exactly the
+  // shutdown lines these flushes exist to preserve. The ref'd fallback
+  // timer bounds a hung flush (an unref'd one would too while the server
+  // keeps the loop alive, but ref'd cannot be starved by an emptying loop).
+  setTimeout(() => process.exit(0), 3000);
+  await Promise.allSettled([
+    sessionRestoreComplete ? flushSessionStateNow() : Promise.resolve(),
+    flushLogsBounded(),
+  ]);
+  process.exit(0);
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
