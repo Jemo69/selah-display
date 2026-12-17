@@ -18,7 +18,7 @@ const bibleParsers = {
   gatewayJson: { name: 'Bible Gateway JSON', parse: parseGatewayJsonBible }
 };
 
-export function parseBible(content, fileName = 'bible') {
+export function parseBible(content, fileName = 'bible', options = {}) {
   log.info(`parseBible: parsing file "${fileName}", content length=${content.length}`);
   const format = detectBibleFormat(content);
   log.debug(`parseBible: detected format="${format}"`);
@@ -28,7 +28,7 @@ export function parseBible(content, fileName = 'bible') {
     if (result.books.length > 0) {
       log.info(`parseBible: successfully parsed "${fileName}" as Bible Gateway JSON, ${result.books.length} books`);
     }
-    return finishBibleParse(result, fileName);
+    return finishBibleParse(result, fileName, options);
   }
 
   if (format === 'unknown') {
@@ -37,7 +37,7 @@ export function parseBible(content, fileName = 'bible') {
     // ({Genesis:{...},...}); try that before the XML fallback.
     const gatewayResult = parseGatewayJsonBible(content, fileName);
     if (gatewayResult.books.length > 0) {
-      return finishBibleParse(gatewayResult, fileName);
+      return finishBibleParse(gatewayResult, fileName, options);
     }
     const result = parseZefaniaBible(content);
     if (result.books.length > 0) {
@@ -55,10 +55,10 @@ export function parseBible(content, fileName = 'bible') {
 
   const result = parser.parse(content);
   log.info(`parseBible: successfully parsed "${fileName}" as ${parser.name}, ${result.books.length} books`);
-  return finishBibleParse(result, fileName);
+  return finishBibleParse(result, fileName, options);
 }
 
-function finishBibleParse(result, fileName) {
+function finishBibleParse(result, fileName, { buildSearchIndex: buildIndex = true } = {}) {
   if (!result || !Array.isArray(result.books) || result.books.length === 0) {
     return { name: fileName, books: [] };
   }
@@ -76,8 +76,9 @@ function finishBibleParse(result, fileName) {
     }
   }
 
-  // Build search index
-  result.searchIndex = buildSearchIndex(result);
+  // Callers that already have an index on disk pass buildSearchIndex:false so
+  // the eager build does not happen just to be thrown away.
+  if (buildIndex) result.searchIndex = buildSearchIndex(result);
 
   return { id: `bible_${Date.now()}`, ...result };
 }
