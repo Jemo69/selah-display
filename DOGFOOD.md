@@ -347,3 +347,66 @@ Walkthrough (same visible flow, captured before the final non-visual auth-refres
 
 - Current commit on `t3/mcp-token-ui`: feat(mcp): expose auth token in settings UI.
 - Branch pushed to `selah`. PR number pending.
+
+---
+
+# DOGFOOD — Splitting benchmark + PauseFit
+
+Date: 2026-11-29 — branch `t3/benchmark-split-reading-pauses`, commits `c9a343f` + `019a5e3`, PR #92.
+Merge prep: 2026-12-18 — rebased onto `master` at `0be44a30` (v7.2.0 + #103–#107); the live-pixel gap below is closed.
+
+## Scores per surface (minimum, never average)
+
+| Surface | Score | Evidence |
+|---|---|---|
+| Benchmark CLI + committed corpus | 10/10 | `bun run test:splitting-benchmark` 16/16; full KJV run 31,102 verses; deterministic repeat check passes |
+| Existing Bible splitters + config + Preferences regressions | 10/10 | `bunx vitest run` on five focused files: 65/65; `bun run build` green |
+| HTML report | 10/10 | Fresh Chromium `mishpat run` 10/10; still `shots/shot-1129-231043-007.png`; 5.5s MP4 `shots/pausefit-report.mp4` |
+| Preferences → Bible → PauseFit live pixels | 10/10 | boaz headless Electron (Xvfb, `--disable-gpu`), fresh 2026-12-18 session: the split-method dropdown lists PauseFit (benchmark); selecting it survives an app restart; KJV loaded and Esther 8:9 comes back as 6 PauseFit slides. Stills under Media. |
+| After the merge with `master` | 10/10 | `bun run test` 205 files / 2331 passed / 1 todo; `bun run build` green; `bun run test:splitting-benchmark` 16/16 |
+
+**Overall = 10/10 — the strict dogfood gate passes.** The 2026-11-29 "do not merge" verdict is retired: the capture it demanded exists.
+
+## Bug class
+
+**A user-visible claim without a fresh capture can be false even when component tests pass — and an environment failure can look like an app failure.** The 2026-11-29 session recorded Electron as segfaulting. The 2026-12-18 session proved the real cause: the backend never reached `listen()` because `keytar.setPassword` blocks forever while the GNOME keyring is locked, so the health check never passed and the window sat on the splash. Disabling `keytar` (node_modules only, restored afterwards) let the app boot and the Preferences interaction capture cleanly. Product lesson: a locked keyring must not be able to stop the backend from starting — that deserves its own issue, and it is not this PR's scope.
+
+## Tests
+
+- Baseline focused existing suites: 57/57 green.
+- After: 16 Node benchmark/PauseFit tests + 65 focused Vitest tests = 81/81 green; production build green.
+- After merging `master`: full `bun run test` 205 files / 2331 passed / 1 todo (the one failure was a stale `better-sqlite3` prebuild for the local Node ABI, fixed with `prebuild-install`; untouched by this diff), `bun run build` green, `bun run test:splitting-benchmark` 16/16.
+- Creative checks: deterministic benchmark repeat; 101-character nearest-punctuation leak reproduction; geometry unit overflow reproduction; nested red-letter HTML parity; no-geometry fallback; saying-pass bypass; full 31,102-verse comparison.
+- Static report live proof: 10/10 scripted Chromium steps, no console errors, fresh still + MP4.
+
+## Media
+
+<video src="https://pub-a14e3233c63f4fe79257ff018c886e81.r2.dev/pr-0/1796013586775-pausefit-report.mp4" width="100%" controls></video>
+
+## Media — live capture, 2026-12-18
+
+Split-method dropdown open in Preferences → Bible, PauseFit (benchmark) in the list:
+
+<img src="https://pub-a14e3233c63f4fe79257ff018c886e81.r2.dev/pr-92/1797637142494-pausefit-032.png" width="100%" />
+
+PauseFit selected:
+
+<img src="https://pub-a14e3233c63f4fe79257ff018c886e81.r2.dev/pr-92/1797637143162-pausefit-035.png" width="100%" />
+
+After an app restart: the setting persisted, KJV is loaded, and Esther 8:9 is split into 6 slides by PauseFit:
+
+<img src="https://pub-a14e3233c63f4fe79257ff018c886e81.r2.dev/pr-92/1797637143810-pausefit-088.png" width="100%" />
+
+<img src="https://pub-a14e3233c63f4fe79257ff018c886e81.r2.dev/pr-92/1797637144406-pausefit-097.png" width="100%" />
+
+## Gaps
+
+1. Swarm-review quorum is incomplete: generalist (ernie line) approved 10/10 with no blockers/shoulds; three seats failed for model access/credits and one model was unavailable. No unrequested provider fallback was used. The operator made the merge call on 2026-12-18 with the live capture and the full green suite in hand.
+2. PauseFit treats wrapped-line overflow as a soft cost, not a hard geometry guarantee; the report states this explicitly.
+3. Headless captures only: single display, no projector/second-monitor proof (boaz cannot claim it).
+
+## Commits / PR
+
+- `c9a343f` feat(bible): add benchmark-driven PauseFit splitting.
+- `019a5e3` docs: record PauseFit staging evidence.
+- 2026-12-18 merge prep: master merged in, three conflicts resolved, method-count expectations 8 → 9, live capture supplied — PR #92 https://github.com/Jemo69/selah-display/pull/92 is merge-ready.
