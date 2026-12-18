@@ -1,7 +1,10 @@
+import { findPauseFitBreaks, splitByPauseFit as splitPauseFitText } from './pauseFitSplitter.js';
+
 export const BIBLE_SPLIT_METHODS = {
   LEGACY: 'legacy',
   NEAREST_PUNCTUATION: 'nearest-punctuation',
   READER_PAUSES: 'reader-pauses',
+  PAUSEFIT: 'pause-fit',
   GEOMETRY: 'geometry',
   LEGACY_PUNCTUATION: 'legacy-punctuation',
   GEOMETRY_PUNCTUATION: 'geometry-punctuation',
@@ -18,6 +21,11 @@ export const BIBLE_SPLIT_METHOD_OPTIONS = [
     id: BIBLE_SPLIT_METHODS.READER_PAUSES,
     label: 'Reader pauses (fits screen)',
     desc: 'Chooses the fewest punctuation-clean breaks that fit both the character budget and the output slide, keeps closing quotes and brackets with their sentence, and only falls back to a word gap when a clause is too long.',
+  },
+  {
+    id: BIBLE_SPLIT_METHODS.PAUSEFIT,
+    label: 'PauseFit (benchmark)',
+    desc: 'Globally balances natural reading pauses and fewer advances, with geometry as a fit tie-breaker.',
   },
   {
     id: BIBLE_SPLIT_METHODS.GEOMETRY,
@@ -892,6 +900,19 @@ export function splitByReaderPauses(text, maxChars = 100, tolerance = 0, geometr
 }
 
 /**
+ * PauseFit wrapper — plain text uses the global partition directly; tagged text
+ * maps the same visible-text breaks through the balanced-markup tokenizer.
+ */
+export function splitByPauseFit(text, { maxChars = 100, tolerance = 0, geometry = null } = {}) {
+  const src = normalizeVerseText(text);
+  if (!src) return [''];
+  const options = { maxChars, tolerance, geometry };
+  if (!HAS_TAG_RE.test(src)) return splitPauseFitText(src, options);
+  const visible = tokensVisibleText(tokenizeHtml(src));
+  return splitHtmlAtBreaks(src, findPauseFitBreaks(visible, options));
+}
+
+/**
  * Dispatcher — the single entry point used by preview and control panel.
  */
 export function splitBibleTextIntoSlides(text, {
@@ -928,11 +949,17 @@ export function splitBibleTextIntoSlides(text, {
     slides = splitByGeometry(normalized, { ...geometry, maxChars });
   } else if (resolvedMethod === BIBLE_SPLIT_METHODS.TAG_SAFE) {
     slides = splitByTagSafe(normalized, maxChars, tolerance);
+  } else if (resolvedMethod === BIBLE_SPLIT_METHODS.PAUSEFIT) {
+    slides = splitByPauseFit(normalized, { maxChars, tolerance, geometry });
   } else {
     slides = splitByNearestPunctuation(normalized, maxChars, tolerance);
   }
 
-  return splitOnSayingBoundary(slides, normalized);
+  // PauseFit already scores speech-introduction boundaries in its global
+  // partition. Reapplying the greedy saying pass would add avoidable slides.
+  return resolvedMethod === BIBLE_SPLIT_METHODS.PAUSEFIT
+    ? slides
+    : splitOnSayingBoundary(slides, normalized);
 }
 
 /**
@@ -1212,6 +1239,22 @@ function splitTokensAtVisibleOffset(tokens, offset) {
   return [head, tail];
 }
 
+function splitHtmlAtBreaks(src, breaks) {
+  if (!breaks || breaks.length === 0) return [src];
+  const tokens = tokenizeHtml(src);
+  const raw = rawSlicesByBreaks(tokens, breaks);
+  const slides = [];
+  let stack = [];
+  for (const slice of raw) {
+    const openBefore = stack.map((t) => ({ name: t.name, html: t.html }));
+    stack = stackAfterTokens(stack, slice);
+    const trimmed = trimSlideTokens(slice);
+    if (!hasVisibleText(trimmed)) continue;
+    slides.push(renderSlideTokens(trimmed, openBefore));
+  }
+  return slides.length > 0 ? slides : [src];
+}
+
 /**
  * Splits HTML text into slides with balanced markup per slide.
  * No tags → delegates to splitByNearestPunctuation (identical output).
@@ -1232,18 +1275,7 @@ export function splitHtmlText(html, maxChars = 100, tolerance = 0) {
   const breaks = findPunctuationBreaks(visible, maxChars, tolerance);
   if (breaks.length === 0) return [src];
 
-  const raw = rawSlicesByBreaks(tokens, breaks);
-  const slides = [];
-  let stack = [];
-  for (const slice of raw) {
-    const openBefore = stack.map((t) => ({ name: t.name, html: t.html }));
-    stack = stackAfterTokens(stack, slice);
-    const trimmed = trimSlideTokens(slice);
-    if (!hasVisibleText(trimmed)) continue;
-    slides.push(renderSlideTokens(trimmed, openBefore));
-  }
-
-  return slides.length > 0 ? slides : [src];
+  return splitHtmlAtBreaks(src, breaks);
 }
 
 /**

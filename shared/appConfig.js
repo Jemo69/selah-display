@@ -14,6 +14,7 @@ export const VALID_BIBLE_SPLIT_METHODS = [
   'legacy-punctuation',
   'geometry-punctuation',
   'tag-safe',
+  'pause-fit',
   'hybrid-legacy-punctuation',
 ];
 export const VALID_SPEECH_WHERE = ['local', 'network', 'cloud'];
