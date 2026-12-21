@@ -19,6 +19,7 @@ describe('UserPreferencesModal', () => {
 
     expect(screen.getByText('Limited Text Scope')).toBeTruthy();
     expect(within(card).getByText(/Feature Inactive:/)).toBeTruthy();
+    expect(screen.getByTestId('mcp-extensions-section')).toBeTruthy();
 
     fireEvent.click(toggle);
 

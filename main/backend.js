@@ -147,12 +147,15 @@ export function stopBackend() {
       } else {
         processRef.kill('SIGTERM');
 
+        // The backend's own shutdown budget is 3s (server/index.js); give it
+        // room to flush session state and stop MCP extension children before
+        // forcing the kill.
         setTimeout(() => {
           if (processRef && !processRef.killed) {
             log.info('Force killing backend process');
             processRef.kill('SIGKILL');
           }
-        }, 2000);
+        }, 4000);
       }
     } catch (error) {
       log.error('Error stopping backend:', error);

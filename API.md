@@ -456,9 +456,16 @@ Resets one section (or `"all"`) to defaults (`{ "section": "interface" }`). Requ
 Exposes a zero-dependency JSON-RPC 2.0 Model Context Protocol server (`selah-display-mcp`) for reading and configuring Selah settings, output styles, show state, and mode templates:
 - Enabled on loopback (`http://127.0.0.1:4000/mcp`) by default; toggleable in **User Preferences → MCP Server** (`mcp.enabled`).
 - Remote/LAN access (`mcp.allowRemote`) is off by default; when enabled, remote clients must pass a Bearer token with `settings:write`.
-- Tools: `get_app_config`, `update_app_config`, `reset_config_section`, `get_output_settings`, `update_output_settings`, `set_output_enabled`, `set_show_state`, `set_mode_templates`, `get_status`, `list_outputs`.
+- Tools: `get_app_config`, `update_app_config`, `reset_config_section`, `get_output_settings`, `update_output_settings`, `set_output_enabled`, `set_show_state`, `set_mode_templates`, `get_status`, `list_outputs`, `list_mcp_extensions`, `install_mcp_extension`, `remove_mcp_extension`.
 - Resources: `selah://config`, `selah://outputs`, `selah://status`, `selah://schema`.
 - Stdio bridge for CLI/desktop MCP clients: `node server/mcp.js` (respects `SELAH_URL` / `SELAH_MCP_URL`, optional `SELAH_ADMIN_KEY` or `SELAH_API_TOKEN`).
+
+### Temporary MCP extensions (Experimental)
+Selah can also act as an MCP host and connect out to other MCP servers, either a local stdio command or a remote Streamable HTTP URL. Their tools appear in `tools/list` as `ext__<server>__<tool>` and are removed again when the extension is removed or Selah restarts. Nothing is persisted.
+- Enable the feature first. It is off by default.
+- `install_mcp_extension` and `remove_mcp_extension` are accepted only from loopback callers. Extension tools called by a remote client require `admin:full`.
+- Control-panel REST routes are mounted at `/api/v1/mcp/extensions`: `GET /` (`settings:read`), `PUT /settings` (`admin:full`), `POST /` (`admin:full`), `DELETE /:id` (`admin:full`).
+- Local stdio extensions receive a minimal environment. Selah's own secrets are never inherited. Remote URLs must be `http`/`https` and cannot point at link-local or cloud metadata addresses.
 
 ## Background Media
 

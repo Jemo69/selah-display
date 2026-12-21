@@ -4,7 +4,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   APP_CONFIG_SECTIONS,
   createDefaultAppConfig,
@@ -15,6 +15,12 @@ import {
   handleMcpMessage,
 } from '../server/mcpCore.js';
 import { createMcpRouter } from '../server/mcpHttp.js';
+import {
+  installMcpExtension,
+  removeMcpExtension,
+  setExtensionsEnabled,
+  shutdownMcpExtensions,
+} from '../server/mcpExtensionHost.js';
 import {
   getAppConfigSnapshot,
   resetAppConfigSectionInternal,
@@ -44,8 +50,12 @@ describe('server/mcpCore JSON-RPC protocol', () => {
     resetAppConfigSectionInternal('all');
   });
 
-  it('handles initialize, ping, notifications, and lists all tools/resources/prompts', () => {
-    const init = handleMcpMessage({
+  afterEach(async () => {
+    await shutdownMcpExtensions();
+  });
+
+  it('handles initialize, ping, notifications, and lists all tools/resources/prompts', async () => {
+    const init = await handleMcpMessage({
       jsonrpc: '2.0',
       id: 1,
       method: 'initialize',
@@ -54,21 +64,21 @@ describe('server/mcpCore JSON-RPC protocol', () => {
     expect(init.result.protocolVersion).toBe('2025-03-26');
     expect(init.result.serverInfo.name).toBe('selah-display-mcp');
 
-    expect(handleMcpMessage({ jsonrpc: '2.0', method: 'notifications/initialized' })).toBeNull();
-    expect(handleMcpMessage({ jsonrpc: '2.0', id: 2, method: 'ping' })).toEqual({ jsonrpc: '2.0', id: 2, result: {} });
+    expect(await handleMcpMessage({ jsonrpc: '2.0', method: 'notifications/initialized' })).toBeNull();
+    expect(await handleMcpMessage({ jsonrpc: '2.0', id: 2, method: 'ping' })).toEqual({ jsonrpc: '2.0', id: 2, result: {} });
 
-    const toolsRes = handleMcpMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
+    const toolsRes = await handleMcpMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
     expect(toolsRes.result.tools.map((t) => t.name)).toEqual(MCP_TOOLS.map((t) => t.name));
 
-    const resourcesRes = handleMcpMessage({ jsonrpc: '2.0', id: 4, method: 'resources/list' });
+    const resourcesRes = await handleMcpMessage({ jsonrpc: '2.0', id: 4, method: 'resources/list' });
     expect(resourcesRes.result.resources.map((r) => r.uri)).toContain('selah://config');
 
-    const promptsRes = handleMcpMessage({ jsonrpc: '2.0', id: 5, method: 'prompts/list' });
+    const promptsRes = await handleMcpMessage({ jsonrpc: '2.0', id: 5, method: 'prompts/list' });
     expect(promptsRes.result.prompts.length).toBeGreaterThanOrEqual(3);
   });
 
-  it('updates and resets app config and output settings via tools/call', () => {
-    const update = handleMcpMessage({
+  it('updates and resets app config and output settings via tools/call', async () => {
+    const update = await handleMcpMessage({
       jsonrpc: '2.0',
       id: 10,
       method: 'tools/call',
@@ -90,7 +100,7 @@ describe('server/mcpCore JSON-RPC protocol', () => {
     expect(getAppConfigSnapshot().lyrics.autoGroupLines).toBe(false);
     expect(getAppConfigSnapshot().bible.settings.splitMethod).toBe('legacy');
 
-    const outUpdate = handleMcpMessage({
+    const outUpdate = await handleMcpMessage({
       jsonrpc: '2.0',
       id: 11,
       method: 'tools/call',
@@ -106,7 +116,7 @@ describe('server/mcpCore JSON-RPC protocol', () => {
     expect(outUpdate.result.structuredContent.settings.streamBandHeightPercent).toBe(40);
     expect(outUpdate.result.structuredContent.settings.streamBandBackdrop).toBe('solid');
 
-    const show = handleMcpMessage({
+    const show = await handleMcpMessage({
       jsonrpc: '2.0',
       id: 12,
       method: 'tools/call',
@@ -114,7 +124,7 @@ describe('server/mcpCore JSON-RPC protocol', () => {
     });
     expect(show.result.structuredContent).toEqual({ showState: 'CLEAR', isOutputOn: false });
 
-    const reset = handleMcpMessage({
+    const reset = await handleMcpMessage({
       jsonrpc: '2.0',
       id: 13,
       method: 'tools/call',
@@ -124,8 +134,8 @@ describe('server/mcpCore JSON-RPC protocol', () => {
     expect(reset.result.structuredContent.config.interface.uiScale).toBe(100);
   });
 
-  it('reads selah://config and selah://schema resources', () => {
-    const res = handleMcpMessage({
+  it('reads selah://config and selah://schema resources', async () => {
+    const res = await handleMcpMessage({
       jsonrpc: '2.0',
       id: 20,
       method: 'resources/read',
@@ -133,6 +143,53 @@ describe('server/mcpCore JSON-RPC protocol', () => {
     });
     const parsed = JSON.parse(res.result.contents[0].text);
     expect(parsed.sections).toEqual(APP_CONFIG_SECTIONS);
+  });
+
+  it('proxies an installed extension tool and gates install to loopback callers', async () => {
+    await setExtensionsEnabled(true);
+    const extension = await installMcpExtension({
+      label: 'Proxy Test',
+      transport: 'stdio',
+      command: process.execPath,
+      args: [path.join(here, 'fixtures', 'fakeMcpServer.mjs')],
+    });
+
+    const toolsRes = await handleMcpMessage({ jsonrpc: '2.0', id: 30, method: 'tools/list' });
+    const proxy = toolsRes.result.tools.find((tool) => tool.name.endsWith('__echo'));
+    expect(proxy).toBeTruthy();
+
+    const call = await handleMcpMessage({
+      jsonrpc: '2.0',
+      id: 31,
+      method: 'tools/call',
+      params: { name: proxy.name, arguments: { text: 'hello' } },
+    }, { isLoopback: true, permissions: ['admin:full'] });
+    expect(call.result.isError).toBe(false);
+    expect(call.result.structuredContent).toEqual({ echo: 'hello' });
+    expect(call.result.content[0].text).toBe('echo:hello');
+
+    const remoteCall = await handleMcpMessage({
+      jsonrpc: '2.0',
+      id: 33,
+      method: 'tools/call',
+      params: { name: proxy.name, arguments: { text: 'remote' } },
+    }, { isLoopback: false, permissions: ['settings:write'] });
+    expect(remoteCall.result.isError).toBe(true);
+    expect(remoteCall.result.content[0].text).toMatch(/admin access/);
+
+    const denied = await handleMcpMessage({
+      jsonrpc: '2.0',
+      id: 32,
+      method: 'tools/call',
+      params: {
+        name: 'install_mcp_extension',
+        arguments: { label: 'Denied', transport: 'stdio', command: 'node' },
+      },
+    }, { isLoopback: false, permissions: ['settings:write'] });
+    expect(denied.result.isError).toBe(true);
+    expect(denied.result.content[0].text).toMatch(/only allowed from this computer/);
+
+    await removeMcpExtension(extension.id);
   });
 });
 
