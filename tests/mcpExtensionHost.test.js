@@ -44,10 +44,10 @@ describe('MCP extension host', () => {
 
     expect(extension.status).toBe('ready');
     expect(extension.transport).toBe('stdio');
-    expect(extension.tools.map((tool) => tool.name).sort()).toEqual(['echo', 'env_keys', 'fail']);
+    expect(extension.tools.map((tool) => tool.name).sort()).toEqual(['close_stdin', 'echo', 'env_keys', 'fail']);
 
     const exposed = getExposedMcpTools();
-    expect(exposed).toHaveLength(3);
+    expect(exposed).toHaveLength(4);
     const echo = exposed.find((tool) => tool.name.endsWith('__echo'));
     expect(echo).toBeTruthy();
     expect(echo.description).toMatch(/^\[Untrusted MCP extension "Fake Local"\]/);
@@ -57,10 +57,32 @@ describe('MCP extension host', () => {
     expect(result.structuredContent).toEqual({ echo: 'hi' });
     expect(result.content[0].text).toBe('echo:hi');
 
+    const failTool = exposed.find((tool) => tool.name.endsWith('__fail'));
+    const failed = await callMcpExtensionTool(failTool.name, {});
+    expect(failed.isError).toBe(true);
+    expect(failed.structuredContent).toBeUndefined();
+
     await removeMcpExtension(extension.id);
     expect(listMcpExtensions().extensions).toEqual([]);
     expect(getExposedMcpTools()).toEqual([]);
     await expect(callMcpExtensionTool(echo.name, {})).rejects.toThrow(/unknown/i);
+  });
+
+  it('survives a stdio child that closes stdin mid-write', async () => {
+    await setExtensionsEnabled(true);
+    const extension = await installMcpExtension(localServer);
+    const closeStdin = getExposedMcpTools().find((tool) => tool.name.includes('close-stdin'));
+    const echo = getExposedMcpTools().find((tool) => tool.name.endsWith('__echo'));
+
+    const hanging = callMcpExtensionTool(closeStdin.name, {});
+    hanging.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    // The child has closed its read end by now, so this write hits EPIPE.
+    await expect(callMcpExtensionTool(echo.name, { text: 'after-close' })).rejects.toThrow();
+    await expect(hanging).rejects.toThrow();
+    expect(getExposedMcpTools()).toEqual([]);
+    await removeMcpExtension(extension.id);
   });
 
   it('gives the child a minimal environment and rejects dangerous overrides', async () => {
@@ -121,11 +143,15 @@ describe('MCP extension host', () => {
       }
       if (message.method === 'tools/call') {
         res.setHeader('Content-Type', 'text/event-stream');
+        res.write(`event: message\r\ndata: ${JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'notifications/progress',
+        })}\r\n\r\n`);
         res.write(`data: ${JSON.stringify({
           jsonrpc: '2.0',
           id: message.id,
           result: { content: [{ type: 'text', text: 'sse-ok' }] },
-        })}\n\n`);
+        })}\r\n\r\n`);
         return res.end();
       }
       return res.status(404).end();
@@ -161,17 +187,32 @@ describe('MCP extension host', () => {
 
   it('rejects metadata/link-local and non-http remote URLs before connecting', async () => {
     await setExtensionsEnabled(true);
-    await expect(installMcpExtension({
-      label: 'Metadata',
-      transport: 'http',
-      url: 'http://169.254.169.254/latest/meta-data',
-    })).rejects.toThrow(/blocked/i);
+    for (const url of [
+      'http://169.254.169.254/latest/meta-data',
+      'http://[::ffff:169.254.169.254]/latest/meta-data',
+      'http://[fe90::1]/',
+      'http://[fd00:ec2::254]/',
+    ]) {
+      await expect(installMcpExtension({ label: 'Metadata', transport: 'http', url }))
+        .rejects.toThrow(/blocked/i);
+    }
 
     await expect(installMcpExtension({
       label: 'File',
       transport: 'http',
       url: 'file:///etc/passwd',
     })).rejects.toThrow(/http/i);
+  });
+
+  it('does not block IPv6 loopback', async () => {
+    await setExtensionsEnabled(true);
+    const error = await installMcpExtension({
+      label: 'V6 Loopback',
+      transport: 'http',
+      url: 'http://[::1]:1/mcp',
+    }).catch((err) => err);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).not.toMatch(/blocked/i);
   });
 
   it('rejects invalid input before spawning anything', async () => {

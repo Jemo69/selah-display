@@ -24,7 +24,6 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const INSTALL_TIMEOUT_MS = 30_000;
 const MAX_LABEL_LENGTH = 80;
 const MAX_TOOL_DESCRIPTION = 1000;
-const STDERR_TAIL_BYTES = 4096;
 
 const state = {
   enabled: false,
@@ -39,7 +38,7 @@ let extensionSeq = 1;
 process.once('exit', () => {
   for (const extension of state.extensions.values()) {
     const child = extension.child;
-    if (!child || child.exitCode !== null) continue;
+    if (!child || child.exitCode !== null || child.signalCode !== null) continue;
     try {
       if (process.platform === 'win32') child.kill('SIGKILL');
       else process.kill(-child.pid, 'SIGKILL');
@@ -108,7 +107,11 @@ function cleanStringMap(value, field, { maxEntries = 32 } = {}) {
     throw new Error(`${field} must be an object of strings`);
   }
   const out = {};
-  for (const [key, val] of Object.entries(value).slice(0, maxEntries)) {
+  const entries = Object.entries(value);
+  if (entries.length > maxEntries) {
+    throw new Error(`${field} supports at most ${maxEntries} entries`);
+  }
+  for (const [key, val] of entries) {
     if (typeof val !== 'string') throw new Error(`${field}.${key} must be a string`);
     out[key] = val;
   }
@@ -139,27 +142,76 @@ function cleanHeaders(value) {
 }
 
 // ── remote URL safety ───────────────────────────────────────────────────
-function normalizeAddress(address) {
-  return String(address).toLowerCase().replace(/^\[|\]$/g, '').replace(/^::ffff:/, '');
+function ipv6ToBytes(address) {
+  const addr = String(address).toLowerCase().split('%')[0];
+  const [head, tail] = addr.split('::');
+  const expand = (part) => {
+    const words = [];
+    const groups = part ? part.split(':') : [];
+    for (let i = 0; i < groups.length; i++) {
+      const group = groups[i];
+      if (i === groups.length - 1 && group.includes('.')) {
+        const octets = group.split('.').map(Number);
+        if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+        words.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+        words.push(parseInt(group, 16));
+      }
+    }
+    return words;
+  };
+
+  const headWords = expand(head);
+  const tailWords = expand(tail ?? '');
+  if (!headWords || !tailWords) return null;
+  const missing = 8 - headWords.length - tailWords.length;
+  if (missing < 0) return null;
+  const words = [...headWords, ...Array(missing).fill(0), ...tailWords];
+  return words.flatMap((word) => [(word >> 8) & 0xff, word & 0xff]);
+}
+
+function isBlockedIpv4(address) {
+  const octets = String(address).split('.').map(Number);
+  if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [first, second] = octets;
+  return first === 0 || (first === 169 && second === 254);
 }
 
 // Loopback and RFC1918 stay allowed: a church MCP server on the same LAN or
 // machine is a legitimate target. Link-local (cloud metadata), multicast,
-// unspecified and the AWS IPv6 metadata address are not.
+// unspecified and the AWS IPv6 metadata address are not. IPv6 is compared as
+// bytes so IPv4-mapped forms ([::ffff:169.254.169.254], which Node prints as
+// [::ffff:a9fe:a9fe]) cannot slip past the IPv4 checks.
 function isBlockedAddress(address) {
-  const addr = normalizeAddress(address);
-  if (addr === '0.0.0.0' || addr === '::' || addr === 'fd00:ec2::254') return true;
-  if (net.isIPv4(addr)) {
-    const [first, second] = addr.split('.').map(Number);
-    return first === 0 || (first === 169 && second === 254);
-  }
-  if (net.isIPv6(addr)) {
-    return addr.startsWith('fe80:') || addr.startsWith('ff');
-  }
+  const addr = String(address).toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  if (net.isIPv4(addr)) return isBlockedIpv4(addr);
+  if (!net.isIPv6(addr)) return true;
+
+  const bytes = ipv6ToBytes(addr);
+  if (!bytes) return true;
+
+  const ipv4Mapped = bytes.slice(0, 10).every((byte) => byte === 0) && bytes[10] === 0xff && bytes[11] === 0xff;
+  const ipv6Loopback = bytes.slice(0, 15).every((byte) => byte === 0) && bytes[15] === 1;
+  if (ipv6Loopback) return false; // ::1
+  const ipv4Compatible = bytes.slice(0, 12).every((byte) => byte === 0);
+  if (ipv4Mapped || ipv4Compatible) return isBlockedIpv4(bytes.slice(12).join('.'));
+
+  if (bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80) return true; // fe80::/10 link-local
+  if (bytes[0] === 0xff) return true; // multicast
+  if (bytes.every((byte) => byte === 0)) return true; // ::
+  // AWS IPv6 metadata: fd00:ec2::254
+  const awsMetadata = [0xfd, 0x00, 0x0e, 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02, 0x54];
+  if (bytes.length === 16 && awsMetadata.every((byte, index) => bytes[index] === byte)) return true;
   return false;
 }
 
 async function assertRemoteUrl(raw) {
+  // The URL is checked once at install time. fetch() resolves the host again
+  // for every request, so a TTL-0 host could rebind between the check and a
+  // later call. Accepted residual for now: install is loopback/admin-only,
+  // metadata ranges are blocked, and redirects are refused. Closing it fully
+  // needs a pinned-address dispatcher.
   let url;
   try {
     url = new URL(String(raw ?? '').trim());
@@ -246,7 +298,6 @@ function createExtensionRecord(input = {}) {
     pending: new Map(),
     nextId: 1,
     buffer: '',
-    stderrTail: '',
     sessionId: null,
     protocolVersion: MCP_PROTOCOL_VERSION,
     initialized: false,
@@ -399,17 +450,25 @@ function attachStdio(extension) {
   extension.child = child;
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', (chunk) => consumeStdout(extension, chunk));
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (chunk) => {
-    extension.stderrTail = (extension.stderrTail + chunk).slice(-STDERR_TAIL_BYTES);
+  // Draining stderr is required or a chatty child can deadlock on a full
+  // pipe. The bytes are not stored: stderr can carry the user's secrets and
+  // there is no safe place to surface it.
+  child.stderr.on('data', () => {});
+  child.stdin.on('error', (error) => {
+    extension.lastError = `Local MCP server pipe closed: ${error.message}`;
+    extension.status = 'closed';
+    unregisterTools(extension);
+    rejectPending(extension, new Error('Local MCP server is not running'));
   });
   child.on('error', (error) => {
     extension.lastError = `Failed to start local MCP server: ${error.message}`;
     extension.status = 'closed';
+    unregisterTools(extension);
     rejectPending(extension, new Error(extension.lastError));
   });
   child.on('exit', (code, signal) => {
-    if (extension.status !== 'closed') extension.status = 'closed';
+    extension.status = 'closed';
+    unregisterTools(extension);
     rejectPending(extension, new Error(`Local MCP server exited (${signal || code})`));
   });
 
@@ -423,7 +482,7 @@ function attachStdio(extension) {
 }
 
 function terminateChild(child) {
-  if (!child || child.exitCode !== null) return Promise.resolve();
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
 
   if (process.platform === 'win32') {
     return new Promise((resolve) => {
@@ -467,7 +526,7 @@ async function stopStdio(extension) {
 
 // ── HTTP transport ─────────────────────────────────────────────────────
 function parseSseMessages(text, onMessage) {
-  for (const block of text.split(/\n\n+/)) {
+  for (const block of text.split(/\r?\n\r?\n+/)) {
     const data = block
       .split(/\r?\n/)
       .filter((line) => line.startsWith('data:'))
@@ -562,6 +621,11 @@ async function connectExtension(extension) {
   if (!listed || !Array.isArray(listed.tools)) {
     throw new Error('MCP server did not return a tools list');
   }
+  // A remove (or the master toggle) can land while tools/list is in flight.
+  // Registering now would leak exposed names for a dead extension.
+  if (extension.status === 'closed' || !state.extensions.has(extension.id)) {
+    throw new Error('MCP extension was removed while connecting');
+  }
   registerTools(extension, listed.tools);
   extension.status = 'ready';
   log.info('MCP extension connected', {
@@ -599,10 +663,14 @@ export async function installMcpExtension(input = {}) {
   }
 
   const extension = createExtensionRecord(input);
-  if (extension.transport === 'http') extension.url = await assertRemoteUrl(extension.url);
-
+  // Reserve the slot before any await so concurrent installs cannot exceed
+  // the cap, and so disabling extensions can see and remove this one.
   state.extensions.set(extension.id, extension);
   try {
+    if (extension.transport === 'http') extension.url = await assertRemoteUrl(extension.url);
+    if (!state.enabled || extension.status === 'closed' || !state.extensions.has(extension.id)) {
+      throw new Error('MCP extensions were disabled while connecting');
+    }
     await connectExtension(extension);
     return publicView(extension);
   } catch (error) {

@@ -168,6 +168,16 @@ describe('server/mcpCore JSON-RPC protocol', () => {
     expect(call.result.structuredContent).toEqual({ echo: 'hello' });
     expect(call.result.content[0].text).toBe('echo:hello');
 
+    const failProxy = toolsRes.result.tools.find((tool) => tool.name.endsWith('__fail'));
+    const failed = await handleMcpMessage({
+      jsonrpc: '2.0',
+      id: 34,
+      method: 'tools/call',
+      params: { name: failProxy.name, arguments: {} },
+    }, { isLoopback: true, permissions: ['admin:full'] });
+    expect(failed.result.isError).toBe(true);
+    expect(failed.result.structuredContent).toBeUndefined();
+
     const remoteCall = await handleMcpMessage({
       jsonrpc: '2.0',
       id: 33,
@@ -277,6 +287,20 @@ describe('HTTP /mcp transport and stdio bridge (server/mcp.js)', () => {
       headers: { 'Mcp-Session-Id': sessionId },
     });
     expect(deleteRes.status).toBe(204);
+  });
+
+  it('trusts loopback pages across dev origins but not foreign origins', async () => {
+    await startServer();
+
+    const devProbe = await fetch(`${baseUrl}/mcp`, {
+      headers: { Origin: 'http://localhost:5174', 'Sec-Fetch-Site': 'cross-site' },
+    });
+    expect(devProbe.status).toBe(200);
+
+    const foreign = await fetch(`${baseUrl}/mcp`, {
+      headers: { Origin: 'http://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+    });
+    expect(foreign.status).toBe(403);
   });
 
   it('blocks remote MCP calls unless allowRemote=true and Bearer token is valid', async () => {

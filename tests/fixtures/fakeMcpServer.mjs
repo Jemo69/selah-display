@@ -19,6 +19,11 @@ const TOOLS = [
     description: 'Always fails.',
     inputSchema: { type: 'object', properties: {} },
   },
+  {
+    name: 'close_stdin',
+    description: 'Closes stdin without answering, then exits.',
+    inputSchema: { type: 'object', properties: {} },
+  },
 ];
 
 const callTool = (name, args = {}) => {
@@ -66,19 +71,16 @@ const handle = (message) => {
     return;
   }
   if (method === 'tools/call') {
+    if (params?.name === 'close_stdin') {
+      process.stdin.destroy();
+      setTimeout(() => process.exit(0), 1500);
+      return;
+    }
     write({
       jsonrpc: '2.0',
       id,
       result: callTool(params?.name, params?.arguments),
     });
-    return;
-  }
-  if (method === 'resources/list') {
-    write({ jsonrpc: '2.0', id, result: { resources: [] } });
-    return;
-  }
-  if (method === 'prompts/list') {
-    write({ jsonrpc: '2.0', id, result: { prompts: [] } });
     return;
   }
   if (id !== undefined && id !== null) {

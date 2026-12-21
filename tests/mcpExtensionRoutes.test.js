@@ -18,6 +18,9 @@ const startServer = async () => {
   app.use((req, _res, next) => {
     const raw = req.get('x-test-permissions') || '';
     req.user = { permissions: raw ? raw.split(',') : [] };
+    if (req.get('x-test-remote') === '1') {
+      Object.defineProperty(req.socket, 'remoteAddress', { value: '192.168.1.55', configurable: true });
+    }
     next();
   });
   app.use('/api/v1/mcp/extensions', createMcpExtensionRouter());
@@ -31,13 +34,14 @@ describe('MCP extension REST routes', () => {
   let server;
   let baseUrl;
 
-  const call = (path, { method = 'GET', permissions = 'admin:full', body } = {}) => fetch(
+  const call = (path, { method = 'GET', permissions = 'admin:full', body, remote = false } = {}) => fetch(
     `${baseUrl}/api/v1/mcp/extensions${path}`,
     {
       method,
       headers: {
         'Content-Type': 'application/json',
         'x-test-permissions': permissions,
+        ...(remote ? { 'x-test-remote': '1' } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     },
@@ -66,6 +70,23 @@ describe('MCP extension REST routes', () => {
       permissions: 'settings:write',
       body: { label: 'Nope', transport: 'stdio', command: 'node' },
     })).status).toBe(403);
+  });
+
+  it('refuses changes from a remote peer even with admin:full', async () => {
+    expect((await call('/settings', {
+      method: 'PUT', remote: true, body: { enabled: true },
+    })).status).toBe(403);
+
+    expect((await call('', {
+      method: 'POST',
+      remote: true,
+      body: { label: 'Remote', transport: 'stdio', command: 'node' },
+    })).status).toBe(403);
+
+    expect((await call('/anything', { method: 'DELETE', remote: true })).status).toBe(403);
+
+    // Reads stay available to a remote settings:read client.
+    expect((await call('', { permissions: 'settings:read', remote: true })).status).toBe(200);
   });
 
   it('installs and removes a temporary extension with an admin token', async () => {

@@ -1,5 +1,5 @@
 import path from 'path';
-import { fork } from 'child_process';
+import { fork, spawnSync } from 'child_process';
 import { resolveProductionPath } from './paths.js';
 import { app } from 'electron';
 import createMainLogger from './logger.js';
@@ -142,8 +142,14 @@ export function stopBackend() {
     backendProcess = null;
     try {
       if (process.platform === 'win32') {
-        log.info('Using SIGKILL for Windows');
-        processRef.kill('SIGKILL');
+        // A plain SIGKILL only ends the backend itself; MCP extension
+        // grandchildren would survive. taskkill /T ends the whole tree.
+        log.info('Killing backend process tree on Windows');
+        const result = spawnSync('taskkill', ['/pid', String(processRef.pid), '/T', '/F'], { windowsHide: true });
+        if ((result.error || result.status !== 0)
+          && processRef.exitCode === null && processRef.signalCode === null) {
+          try { processRef.kill('SIGKILL'); } catch { /* already gone */ }
+        }
       } else {
         processRef.kill('SIGTERM');
 

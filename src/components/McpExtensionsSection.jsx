@@ -173,7 +173,12 @@ const McpExtensionsSection = ({ darkMode }) => {
           type="button"
           variant="ghost"
           size="sm"
-          onClick={() => run(async () => { await refresh(); }, null)}
+          onClick={() => {
+            setLoading(true);
+            refresh()
+              .catch((err) => setError(err.message))
+              .finally(() => setLoading(false));
+          }}
           disabled={busy || loading}
           className="h-7 px-2 text-xs shrink-0"
           title="Refresh MCP extensions"
@@ -187,6 +192,7 @@ const McpExtensionsSection = ({ darkMode }) => {
         tabIndex={0}
         onClick={() => { if (!busy) handleToggle(!state.enabled); }}
         onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
           if ((event.key === 'Enter' || event.key === ' ') && !busy) {
             event.preventDefault();
             handleToggle(!state.enabled);

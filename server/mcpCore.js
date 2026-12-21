@@ -691,13 +691,16 @@ export async function handleMcpMessage(message, context = {}) {
           // unwrap it so the agent sees the real content, not a JSON blob.
           if (toolName.startsWith('ext__')) {
             const proxied = output && typeof output === 'object' ? output : {};
-            return jsonRpcResult(id, {
+            const result = {
               content: Array.isArray(proxied.content)
                 ? proxied.content
                 : [{ type: 'text', text: JSON.stringify(output ?? null, null, 2) }],
-              structuredContent: proxied.structuredContent ?? output,
               isError: proxied.isError === true,
-            });
+            };
+            if (proxied.structuredContent !== undefined) {
+              result.structuredContent = proxied.structuredContent;
+            }
+            return jsonRpcResult(id, result);
           }
           return jsonRpcResult(id, {
             content: [{ type: 'text', text: JSON.stringify(output, null, 2) }],

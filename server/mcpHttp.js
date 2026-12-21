@@ -7,6 +7,7 @@ import {
   handleMcpMessage,
 } from './mcpCore.js';
 import { isTrustedLoopbackRequest } from './requestTrust.js';
+import { getExposedMcpTools } from './mcpExtensionHost.js';
 import { getAppConfigSnapshot } from './events.js';
 
 /**
@@ -106,7 +107,7 @@ export function createMcpRouter({
       enabled: mcpCfg.enabled !== false,
       allowRemote: mcpCfg.allowRemote === true,
       server: MCP_SERVER_INFO,
-      tools: MCP_TOOLS.map((t) => t.name),
+      tools: [...MCP_TOOLS, ...getExposedMcpTools()].map((t) => t.name),
       resources: MCP_RESOURCES.map((r) => r.uri),
     });
   });

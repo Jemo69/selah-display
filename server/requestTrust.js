@@ -28,6 +28,10 @@ const hasAcceptableOrigin = (req) => {
 const hasAcceptableFetchSite = (req) => {
   const site = req.headers['sec-fetch-site'];
   if (!site) return true;
+  // A browser page that sent a loopback Origin is local even when the dev
+  // server (localhost:5174) and backend (127.0.0.1:4000) are different
+  // origins. Without an Origin, the metadata header is the only evidence.
+  if (req.headers.origin && hasAcceptableOrigin(req)) return true;
   return site === 'none' || site === 'same-origin' || site === 'same-site';
 };
 

@@ -3,6 +3,7 @@
 // normal /api/v1 authentication in server/index.js; this router owns the
 // finer permissions because reading is not the same as spawning a process.
 import express from 'express';
+import { isLoopbackRemoteAddress } from './mcpCore.js';
 import {
   getExtensionsSettings,
   installMcpExtension,
@@ -17,6 +18,14 @@ const requirePermission = (permission) => (req, res, next) => {
   return res.status(403).json({ success: false, error: 'Insufficient permissions' });
 };
 
+// Even an admin JWT does not get to spawn local processes from another
+// machine. This matches the loopback-only rule on the MCP meta-tools.
+const requireLoopback = (req, res, next) => (
+  isLoopbackRemoteAddress(req)
+    ? next()
+    : res.status(403).json({ success: false, error: 'MCP extension changes are only allowed from this computer' })
+);
+
 const sendError = (res, error) => {
   const message = error?.message || 'MCP extension request failed';
   const status = /not found/i.test(message) ? 404 : 400;
@@ -30,7 +39,7 @@ export function createMcpExtensionRouter() {
     res.json({ success: true, ...listMcpExtensions() });
   });
 
-  router.put('/settings', requirePermission('admin:full'), async (req, res) => {
+  router.put('/settings', requirePermission('admin:full'), requireLoopback, async (req, res) => {
     if (typeof req.body?.enabled !== 'boolean') {
       return res.status(400).json({ success: false, error: 'enabled boolean is required' });
     }
@@ -42,7 +51,7 @@ export function createMcpExtensionRouter() {
     }
   });
 
-  router.post('/', requirePermission('admin:full'), async (req, res) => {
+  router.post('/', requirePermission('admin:full'), requireLoopback, async (req, res) => {
     try {
       const extension = await installMcpExtension(req.body || {});
       return res.status(201).json({ success: true, extension, ...getExtensionsSettings() });
@@ -51,7 +60,7 @@ export function createMcpExtensionRouter() {
     }
   });
 
-  router.delete('/:id', requirePermission('admin:full'), async (req, res) => {
+  router.delete('/:id', requirePermission('admin:full'), requireLoopback, async (req, res) => {
     try {
       const removed = await removeMcpExtension(req.params.id);
       return res.json({ success: true, ...removed });
