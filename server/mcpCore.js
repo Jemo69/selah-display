@@ -24,8 +24,14 @@ import {
   getCurrentLyricsState,
   getConnectedClients,
   getOutputPresenceSnapshot,
+  getTickerState,
+  addTickerItemInternal,
+  removeTickerItemInternal,
+  showTickerItemInternal,
+  clearTickerInternal,
 } from './events.js';
 import { getActiveBible, getAllBibles, getActiveBibleId } from './bibleManager.js';
+import { TICKER_MAX_TEXT_LENGTH, normalizeTickerTarget, hasVisibleTickerText } from '../shared/showControl.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -53,7 +59,8 @@ export const MCP_SERVER_INFO = {
 export const MCP_SERVER_INSTRUCTIONS =
   'Selah worship display MCP server for reading and configuring application preferences, ' +
   'output styles (output1, output2, stream, stage, custom_*), show state (LIVE/CLEAR/BLACKOUT/LOGO), ' +
-  'mode templates, Bible/lyrics/performance/Sermon Assist settings, and live status.';
+  'mode templates, Bible/lyrics/performance/Sermon Assist settings, live status, and the ' +
+  'announcement ticker (add/show/remove/clear lower-third text on a chosen output).';
 
 export const MCP_TOOLS = [
   {
@@ -202,6 +209,87 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'get_announcements',
+    title: 'Get Announcement Ticker State',
+    description: 'Read the announcement queue, the active announcement id, and the item currently overlaid on the outputs.',
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'add_announcement',
+    title: 'Add Announcement to Display',
+    description:
+      'Queue a bounded text announcement (max 280 chars) for the lower-third overlay. ' +
+      'targetOutput routes it to one output (output1, output2, stage, or custom_<slug>); omit or use "all" for every output. ' +
+      'The first queued item becomes active automatically; if another item is already active, call show_announcement with the returned item id to display it now. ' +
+      'Text is rendered literally, never as HTML.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: 'Announcement text (1-280 characters), rendered as plain text.' },
+        targetOutput: { type: 'string', description: 'Output key: all (default), output1, output2, stage, or custom_<slug>.' },
+        style: {
+          type: 'object',
+          description: 'Optional text style; unknown values fall back to defaults.',
+          properties: {
+            fontSize: { type: 'string', enum: ['sm', 'md', 'lg'] },
+            bold: { type: 'boolean' },
+            italic: { type: 'boolean' },
+            align: { type: 'string', enum: ['left', 'center', 'right'] },
+            color: { type: 'string', enum: ['white', 'amber', 'sky', 'lime'] },
+          },
+          additionalProperties: false,
+        },
+      },
+      required: ['text'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'show_announcement',
+    title: 'Show Queued Announcement',
+    description: 'Make one queued announcement the active lower-third overlay. Use get_announcements to find ids.',
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Queued announcement id.' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'remove_announcement',
+    title: 'Remove Queued Announcement',
+    description: 'Remove one queued announcement by id without clearing the rest of the queue.',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Queued announcement id.' },
+      },
+      required: ['id'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'clear_announcements',
+    title: 'Clear Announcements',
+    description: 'Remove every queued announcement and hide the lower-third overlay.',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'set_mode_templates',
     title: 'Configure Mode Templates',
     description: 'Configure per-output Song / Bible / Free Notes mode template assignments.',
@@ -335,6 +423,35 @@ function buildStatusSnapshot() {
   };
 }
 
+function resolveAnnouncementText(value) {
+  const text = typeof value === 'string'
+    // Strip control characters before measuring: they can make an announcement
+    // invisible while it still owns the queue. Same set as the output
+    // boundary (src/utils/sanitizeOutput.js).
+    ? value.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim()
+    : '';
+  if (!hasVisibleTickerText(text)) throw new Error('text is required (visible characters only)');
+  if (text.length > TICKER_MAX_TEXT_LENGTH) {
+    throw new Error(`text must be ${TICKER_MAX_TEXT_LENGTH} characters or fewer (got ${text.length})`);
+  }
+  return text;
+}
+
+function resolveAnnouncementTarget(value) {
+  if (value === undefined) return null;
+  if (typeof value !== 'string') {
+    throw new Error('targetOutput must be a string: all, output1, output2, stage, or custom_<slug>');
+  }
+  const raw = value.trim().toLowerCase();
+  if (!raw) throw new Error('targetOutput must not be empty; omit it or use "all"');
+  if (raw === 'all') return null;
+  const target = normalizeTickerTarget(raw);
+  if (!target) {
+    throw new Error(`targetOutput must be all, output1, output2, stage, or custom_<slug> (got "${value}")`);
+  }
+  return target;
+}
+
 function resolveUpdatePayload(args = {}) {
   if (args.config && typeof args.config === 'object' && !Array.isArray(args.config)) {
     return args.config;
@@ -427,6 +544,41 @@ export function executeMcpTool(name, args = {}) {
       }
       const next = setShowStateInternal(normalized);
       return { showState: next, isOutputOn: next === 'LIVE' };
+    }
+
+    case 'get_announcements': {
+      return getTickerState();
+    }
+
+    case 'add_announcement': {
+      const allowed = new Set(['text', 'targetOutput', 'style']);
+      const unknown = Object.keys(args || {}).filter((key) => !allowed.has(key));
+      if (unknown.length > 0) {
+        throw new Error(`Unknown argument(s): ${unknown.join(', ')}. Use text, targetOutput, style.`);
+      }
+      const text = resolveAnnouncementText(args?.text);
+      const targetOutput = resolveAnnouncementTarget(args?.targetOutput);
+      if (targetOutput && !getOutputSettingsSnapshot('all').outputs.some((output) => output.key.toLowerCase() === targetOutput)) {
+        throw new Error(`targetOutput "${targetOutput}" is not a configured output`);
+      }
+      const item = addTickerItemInternal(text, { targetOutput, style: args?.style });
+      return { item, ...getTickerState() };
+    }
+
+    case 'show_announcement': {
+      if (!args?.id || typeof args.id !== 'string') throw new Error('id is required (queued announcement id)');
+      return showTickerItemInternal(args.id);
+    }
+
+    case 'remove_announcement': {
+      if (!args?.id || typeof args.id !== 'string') throw new Error('id is required (queued announcement id)');
+      if (!removeTickerItemInternal(args.id)) throw new Error('Announcement not found');
+      return getTickerState();
+    }
+
+    case 'clear_announcements': {
+      clearTickerInternal();
+      return getTickerState();
     }
 
     case 'set_mode_templates': {

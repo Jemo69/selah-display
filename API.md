@@ -306,11 +306,11 @@ Set explicit show-control state. Body:
 `state` must be one of `LIVE` (normal lyrics), `CLEAR` (background only), `BLACKOUT` (full black), `LOGO` (house slide). The legacy master flag derives from it (only `LIVE` reads as ON), so `POST /api/v1/output/toggle` keeps working: `ON` → `LIVE`, `OFF` → `BLACKOUT`. Response: `{ "success": true, "showState": "CLEAR", "isOutputOn": false }`.
 
 ### Announcement ticker
-Queued announcements overlay a lower-third on the selected output without disturbing the current lyric line. Omit `targetOutput` (or use `"all"`) to keep the legacy all-outputs behavior.
+Queued announcements overlay a lower-third on the selected output without disturbing the current lyric line. Omit `targetOutput` (or use `"all"`) to keep the legacy all-outputs behavior. `targetOutput` may be `output1`, `output2`, `stage`, or a custom output key; `stream` is normalized to all outputs. An untargeted announcement reaches `/stream` only when its lower-third band is off, because the band layout has no announcement surface.
 
 - `GET /api/v1/ticker` → `{ "success": true, "queue": [...], "activeId": "...", "active": {...} }`
 - `POST /api/v1/ticker` — Body `{ "text": "Welcome — ...", "targetOutput": "output2" }` (max 280 chars, max 20 queued). `targetOutput` may be `output1`, `output2`, `stage`, or a custom output key. The first item auto-activates the overlay.
-- `POST /api/v1/ticker/show` — Body `{ "id": "<item-id>" }` (`null` hides the overlay).
+- `POST /api/v1/ticker/show` — Body `{ "id": "<item-id>" }`. Passing `null` clears the explicit active id, but with a non-empty queue the overlay still falls back to the first queued item; remove or clear to take it down.
 - `POST /api/v1/ticker/clear` — Clear the whole queue.
 - `DELETE /api/v1/ticker/:id` — Remove one announcement (404 if unknown).
 
@@ -456,7 +456,8 @@ Resets one section (or `"all"`) to defaults (`{ "section": "interface" }`). Requ
 Exposes a zero-dependency JSON-RPC 2.0 Model Context Protocol server (`selah-display-mcp`) for reading and configuring Selah settings, output styles, show state, and mode templates:
 - Enabled on loopback (`http://127.0.0.1:4000/mcp`) by default; toggleable in **User Preferences → MCP Server** (`mcp.enabled`).
 - Remote/LAN access (`mcp.allowRemote`) is off by default; when enabled, remote clients must pass a Bearer token with `settings:write`.
-- Tools: `get_app_config`, `update_app_config`, `reset_config_section`, `get_output_settings`, `update_output_settings`, `set_output_enabled`, `set_show_state`, `set_mode_templates`, `get_status`, `list_outputs`.
+- Tools: `get_app_config`, `update_app_config`, `reset_config_section`, `get_output_settings`, `update_output_settings`, `set_output_enabled`, `set_show_state`, `get_announcements`, `add_announcement`, `show_announcement`, `remove_announcement`, `clear_announcements`, `set_mode_templates`, `get_status`, `list_outputs`.
+- Announcement tools drive the same lower-third ticker queue as `/api/v1/ticker` (max 280 characters, max 20 queued, optional per-output target). Text is rendered literally as React text nodes, never as HTML.
 - Resources: `selah://config`, `selah://outputs`, `selah://status`, `selah://schema`.
 - Stdio bridge for CLI/desktop MCP clients: `node server/mcp.js` (respects `SELAH_URL` / `SELAH_MCP_URL`, optional `SELAH_ADMIN_KEY` or `SELAH_API_TOKEN`).
 

@@ -1,5 +1,6 @@
 import React from 'react';
-import { sanitizeTickerStyle } from '../../../shared/showControl.js';
+import { sanitizeTickerStyle, hasVisibleTickerText } from '../../../shared/showControl.js';
+import { sanitizeOutputText } from '../../utils/sanitizeOutput.js';
 
 const TICKER_CSS = `
 @keyframes ld-ticker-scroll {
@@ -42,7 +43,12 @@ const TickerOverlay = ({ item, reduceMotion = false, testId = 'ticker-overlay' }
 
   if (!item || !item.text) return null;
 
-  const long = String(item.text).length > 80;
+  // Extension-provided text is untrusted: keep it as a React text node and
+  // strip control characters at the same boundary lyrics and Bible text use.
+  const text = sanitizeOutputText(item.text);
+  if (!hasVisibleTickerText(text)) return null;
+
+  const long = String(text).length > 80;
   // Per-announcement text controls, normalized so legacy items (no style)
   // render exactly as before. Sanitizing here too keeps a hand-rolled
   // socket payload or a restored snapshot from breaking the overlay.
@@ -70,7 +76,7 @@ const TickerOverlay = ({ item, reduceMotion = false, testId = 'ticker-overlay' }
       data-testid={testId}
       role="status"
       aria-live="polite"
-      aria-label={`Announcement: ${item.text}`}
+      aria-label={`Announcement: ${text}`}
       className="pointer-events-none absolute inset-x-0 bottom-0 z-30 flex justify-center px-6 pb-6"
     >
       <div
@@ -87,10 +93,10 @@ const TickerOverlay = ({ item, reduceMotion = false, testId = 'ticker-overlay' }
           className={`min-w-0 flex-1 overflow-hidden ${alignClass} ${sizeClass} ${style.bold ? 'font-bold' : 'font-medium'} ${style.italic ? 'italic' : ''} ${colorClass}`}>
           {long && !reduceMotion ? (
             <span key={item.id} className="ld-ticker-track ld-ticker-track-animate">
-              {item.text}
+              {text}
             </span>
           ) : (
-            <span key={item.id}>{item.text}</span>
+            <span key={item.id}>{text}</span>
           )}
         </span>
       </div>

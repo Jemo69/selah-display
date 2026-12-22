@@ -117,6 +117,18 @@ export function sanitizeTickerText(text) {
   return text.trim().slice(0, TICKER_MAX_TEXT_LENGTH);
 }
 
+// Characters that occupy space but paint nothing: C0/C1 controls, format
+// marks, zero-width spaces/joiners, bidi controls, BOM, and known blank
+// fillers. A ticker item made only of these would render an empty pill while
+// still owning the active slot, so both the MCP ingest and the overlay guard
+// use this visibility check.
+const TICKER_INVISIBLE_CHARS = /[\u0000-\u001F\u007F-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\u2800\u3164\uFE00-\uFE0F\uFEFF\uFFF9-\uFFFB\uFFA0\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+
+export function hasVisibleTickerText(text) {
+  if (typeof text !== 'string') return false;
+  return /\S/.test(text.replace(TICKER_INVISIBLE_CHARS, ''));
+}
+
 // Per-announcement text controls. All fields optional; anything unknown or
 // malformed falls back to the default so an old client, a hand-rolled API
 // call, or a restored snapshot can never produce an unstyled overlay.

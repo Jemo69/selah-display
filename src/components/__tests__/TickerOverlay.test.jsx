@@ -36,4 +36,24 @@ describe('TickerOverlay text controls', () => {
     const { container } = render(<TickerOverlay item={null} />);
     expect(container).toBeEmptyDOMElement();
   });
+
+  it('renders extension-provided text literally instead of as HTML', () => {
+    const hostile = '<img src=x onerror="window.__tickerPwned=1"><b>Bold</b>';
+    const { container } = render(<TickerOverlay item={{ id: 'x', text: hostile }} />);
+
+    expect(screen.getByTestId('ticker-overlay-text')).toHaveTextContent(hostile);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('b')).toBeNull();
+    expect(window.__tickerPwned).toBeUndefined();
+  });
+
+  it('strips control characters from extension-provided text', () => {
+    render(<TickerOverlay item={{ id: 'c', text: 'Hello\u0000\u001b[31mWorld' }} />);
+    expect(screen.getByTestId('ticker-overlay-text').textContent).toBe('Hello[31mWorld');
+  });
+
+  it('renders nothing when the text has no visible characters', () => {
+    const { container } = render(<TickerOverlay item={{ id: 'w', text: ' \u0000\u001b\u200b\u2800\u{E0001} ' }} />);
+    expect(container).toBeEmptyDOMElement();
+  });
 });
