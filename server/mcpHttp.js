@@ -5,8 +5,9 @@ import {
   MCP_SERVER_INFO,
   MCP_TOOLS,
   handleMcpMessage,
-  isLoopbackRemoteAddress,
 } from './mcpCore.js';
+import { isTrustedLoopbackRequest } from './requestTrust.js';
+import { getExposedMcpTools } from './mcpExtensionHost.js';
 import { getAppConfigSnapshot } from './events.js';
 
 /**
@@ -40,7 +41,9 @@ export function createMcpRouter({
       );
     }
 
-    if (isLoopbackRemoteAddress(req)) {
+    if (isTrustedLoopbackRequest(req)) {
+      // Local desktop clients are the operator: full permission, no token.
+      req.mcpContext = { isLoopback: true, permissions: ['admin:full'] };
       return next();
     }
 
@@ -68,6 +71,7 @@ export function createMcpRouter({
       return sendJsonRpcError(res, 403, -32000, 'Insufficient permissions for MCP config access', req.body?.id ?? null);
     }
     req.user = { ...decoded, permissions };
+    req.mcpContext = { isLoopback: false, permissions };
     return next();
   };
 
@@ -103,12 +107,12 @@ export function createMcpRouter({
       enabled: mcpCfg.enabled !== false,
       allowRemote: mcpCfg.allowRemote === true,
       server: MCP_SERVER_INFO,
-      tools: MCP_TOOLS.map((t) => t.name),
+      tools: [...MCP_TOOLS, ...getExposedMcpTools()].map((t) => t.name),
       resources: MCP_RESOURCES.map((r) => r.uri),
     });
   });
 
-  router.post('/', (req, res) => {
+  router.post('/', async (req, res) => {
     const body = req.body;
     const incomingSessionId = req.get('mcp-session-id');
 
@@ -116,7 +120,8 @@ export function createMcpRouter({
       if (body.length === 0) {
         return sendJsonRpcError(res, 400, -32600, 'Invalid Request: empty batch');
       }
-      const replies = body.map((msg) => handleMcpMessage(msg)).filter((r) => r !== null);
+      const replies = (await Promise.all(body.map((msg) => handleMcpMessage(msg, req.mcpContext))))
+        .filter((r) => r !== null);
       if (replies.length === 0) {
         return res.status(202).end();
       }
@@ -130,7 +135,7 @@ export function createMcpRouter({
       return sendJsonRpcError(res, 400, -32600, 'Invalid Request: expected JSON-RPC object');
     }
 
-    const reply = handleMcpMessage(body);
+    const reply = await handleMcpMessage(body, req.mcpContext);
 
     if (body.method === 'initialize' && reply && !reply.error) {
       const sid = incomingSessionId && sessions.has(incomingSessionId)
