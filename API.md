@@ -455,11 +455,24 @@ Resets one section (or `"all"`) to defaults (`{ "section": "interface" }`). Requ
 ### Streamable HTTP MCP Endpoint (`GET` / `POST` / `DELETE /mcp`)
 Exposes a zero-dependency JSON-RPC 2.0 Model Context Protocol server (`selah-display-mcp`) for reading and configuring Selah settings, output styles, show state, and mode templates:
 - Enabled on loopback (`http://127.0.0.1:4000/mcp`) by default; toggleable in **User Preferences → MCP Server** (`mcp.enabled`).
-- Remote/LAN access (`mcp.allowRemote`) is off by default; when enabled, remote clients must pass a Bearer token with `settings:write`.
-- Tools: `get_app_config`, `update_app_config`, `reset_config_section`, `get_output_settings`, `update_output_settings`, `set_output_enabled`, `set_show_state`, `get_announcements`, `add_announcement`, `show_announcement`, `remove_announcement`, `clear_announcements`, `set_mode_templates`, `get_status`, `list_outputs`.
+- Remote/LAN access (`mcp.allowRemote`) is off by default; when enabled, remote clients must pass a Bearer token with `settings:write` (or `admin:full`; extension install, remove and extension tool calls require `admin:full`).
+- Tools: `get_app_config`, `update_app_config`, `reset_config_section`, `get_output_settings`, `update_output_settings`, `set_output_enabled`, `set_show_state`, `get_announcements`, `add_announcement`, `show_announcement`, `remove_announcement`, `clear_announcements`, `set_mode_templates`, `get_status`, `list_outputs`, `list_mcp_extensions`, `install_mcp_extension`, `remove_mcp_extension`.
 - Announcement tools drive the same lower-third ticker queue as `/api/v1/ticker` (max 280 characters, max 20 queued, optional per-output target). Text is rendered literally as React text nodes, never as HTML.
 - Resources: `selah://config`, `selah://outputs`, `selah://status`, `selah://schema`.
 - Stdio bridge for CLI/desktop MCP clients: `node server/mcp.js` (respects `SELAH_URL` / `SELAH_MCP_URL`, optional `SELAH_ADMIN_KEY` or `SELAH_API_TOKEN`).
+
+### Temporary MCP extensions (Experimental)
+Selah can also act as an MCP host and connect out to other MCP servers, either a local stdio command or a remote Streamable HTTP URL. Their tools appear in `tools/list` as `ext__<server>__<tool>` and are removed again when the extension is removed or Selah restarts. Nothing is persisted.
+- Enable the feature first. It is off by default.
+- Managing extensions is authorized by token, not network location: a caller with `admin:full` may list, install and remove over MCP, and toggle via `PUT /api/v1/mcp/extensions/settings`, from any machine. Extension tools called by a remote client require `admin:full`.
+- `install_mcp_extension` over the MCP endpoint installs remote HTTP servers only. A local stdio server is arbitrary code execution as the user, so it can only be added by a human through the control-panel route on the machine.
+- Control-panel REST routes are mounted at `/api/v1/mcp/extensions`. `GET /` needs `settings:read`; `PUT /settings`, `POST /` and `DELETE /:id` need `admin:full`. `POST /` may install a stdio server only from a loopback peer; a remote admin may install an HTTP server:
+  - `GET /` → `{ success, enabled, extensions: [{ id, label, transport, status, toolCount, tools: [{ name, exposedName, description }], lastError, installedAt }] }`
+  - `PUT /settings` body `{ enabled: boolean }` → `{ success, enabled }`; disabling removes every extension.
+  - `POST /` body `{ label, transport: "stdio"|"http", command?, args?, env?, url?, headers? }` → `201 { success, extension, enabled }`.
+  - `DELETE /:id` → `{ success, removed }`; unknown ids are `404`.
+  - Failures are `{ success: false, error }` with `400`, `403` or `404`.
+- Local stdio extensions receive a minimal environment. Selah's own secrets are never inherited. Remote URLs must be `http`/`https` and cannot point at link-local or cloud metadata addresses.
 
 ## Background Media
 

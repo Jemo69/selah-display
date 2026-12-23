@@ -28,6 +28,7 @@ import { useOutputTemplateSync } from '../hooks/useOutputTemplateSync';
 import BibleImportButton from './Bible/BibleImportButton';
 import DiagnosticsSection from './DiagnosticsSection';
 import McpSettingsSection from './McpSettingsSection';
+import McpExtensionsSection from './McpExtensionsSection';
 import OnboardSection from './Onboarding/OnboardSection';
 import { useOnboardStore, ROLE_HIDDEN } from '../context/OnboardStore';
 import SpeechSettingsSection from './Speech/SpeechSettingsSection';
@@ -1733,6 +1734,10 @@ const ExperimentalSection = ({ darkMode }) => {
             the model list is present but inert. */}
         <SpeechSettingsSection darkMode={darkMode} />
       </div>
+
+      {/* Temporary MCP extensions. The host lives in the server; this is the
+          control-panel surface. Nothing here persists across restart. */}
+      <McpExtensionsSection darkMode={darkMode} />
     </div>
   );
 };

@@ -566,6 +566,15 @@ describe('log access gate (createLogAccess)', () => {
     expect(authenticate).toHaveBeenCalledTimes(1);
   });
 
+  it('accepts a cross-site fetch from a loopback dev origin', () => {
+    const { next, authenticate } = runGate({
+      remoteAddress: '127.0.0.1',
+      headers: { origin: 'http://localhost:5174', 'sec-fetch-site': 'cross-site' },
+    });
+    expect(next).toHaveBeenCalled();
+    expect(authenticate).not.toHaveBeenCalled();
+  });
+
   it('rejects a cross-origin no-cors probe via Sec-Fetch-Site', () => {
     const { authenticate } = runGate({
       remoteAddress: '127.0.0.1',

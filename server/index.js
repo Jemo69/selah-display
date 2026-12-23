@@ -20,6 +20,8 @@ import apiRouter from './api.js';
 import createLogRouter, { createLogAccess } from './logRoutes.js';
 import { createMcpRouter } from './mcpHttp.js';
 import { isLoopbackRemoteAddress } from './mcpCore.js';
+import { createMcpExtensionRouter } from './mcpExtensionRoutes.js';
+import { setLocalServerPort, shutdownMcpExtensions } from './mcpExtensionHost.js';
 import { getAppConfigSnapshot } from './events.js';
 import mdnsAdvertiser from './mdnsAdvertiser.js';
 import {
@@ -175,7 +177,7 @@ const corsMiddleware = (req, res, next) => {
   }
 
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id, Accept');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version, Accept');
   res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
   res.setHeader('Access-Control-Allow-Credentials', 'true');
 
@@ -225,6 +227,11 @@ const authenticateRequest = (requiredPermission) => (req, res, next) => {
   }
 };
 
+
+// Temporary MCP extensions (Preferences > Experimental). The /api/v1 mount
+// below would also authenticate these, but registering the specific path
+// first keeps the permission boundary visible at the mount site.
+app.use('/api/v1/mcp/extensions', authenticateRequest(null), createMcpExtensionRouter());
 
 // Mount REST API v1 routes (requires authentication)
 app.use('/api/v1', authenticateRequest(null), apiRouter);
@@ -864,6 +871,7 @@ try {
 }
 
 server.listen(PORT, '0.0.0.0', async () => {
+  setLocalServerPort(server.address()?.port);
   const secretsStatus = await secretManager.getSecretsStatus();
 
   log.info(`Server running at http://0.0.0.0:${PORT} (and http://localhost:${PORT})`);
@@ -962,6 +970,7 @@ const shutdown = async () => {
   // keeps the loop alive, but ref'd cannot be starved by an emptying loop).
   setTimeout(() => process.exit(0), 3000);
   await Promise.allSettled([
+    shutdownMcpExtensions(),
     sessionRestoreComplete ? flushSessionStateNow() : Promise.resolve(),
     flushLogsBounded(),
   ]);
