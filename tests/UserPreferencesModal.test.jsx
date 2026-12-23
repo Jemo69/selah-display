@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import UserPreferencesModal from '@/components/UserPreferencesModal';
 import useBibleStore from '@/context/BibleStore';
@@ -8,6 +8,18 @@ import useLyricsStore from '@/context/LyricsStore';
 describe('UserPreferencesModal', () => {
   beforeEach(() => {
     localStorage.clear();
+    // The Experimental section mounts the MCP extensions panel, which asks the
+    // backend for its state. Keep that request off the real network: without
+    // the server slice it answers 404 and the panel shows its inline error.
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: false,
+      status: 404,
+      json: async () => ({ success: false, error: 'API endpoint not found' }),
+    })));
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it('gates limited text scope behind the Experimental section', async () => {
@@ -19,6 +31,7 @@ describe('UserPreferencesModal', () => {
 
     expect(screen.getByText('Limited Text Scope')).toBeTruthy();
     expect(within(card).getByText(/Feature Inactive:/)).toBeTruthy();
+    expect(screen.getByTestId('mcp-extensions-section')).toBeTruthy();
 
     fireEvent.click(toggle);
 
