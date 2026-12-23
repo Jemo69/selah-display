@@ -2,8 +2,7 @@
 // GET /api/logs/stream (SSE tail of the whole app's logs).
 // Mounted in server/index.js; the gate is createLogAccess below.
 import express from 'express';
-import { isLoopbackRemoteAddress } from './mcpCore.js';
-import { isLoopbackHost } from '../shared/speech/protocol.js';
+import { isTrustedLoopbackRequest } from './requestTrust.js';
 import createServerLogger from './logger.js';
 import { collectLogs, createLogTailer, resolveLogDir } from './logHub.js';
 
@@ -26,19 +25,6 @@ const UNCONFIGURED = {
   error: 'Log directory not configured (server started without LD_LOG_DIR)',
 };
 
-// A browser page proves its own origin here: curl and same-origin GETs send
-// no Origin header, local dev sends a loopback origin, and a drive-by or
-// DNS-rebound page sends anything else.
-const hasAcceptableOrigin = (req) => {
-  const origin = req.headers?.origin;
-  if (!origin) return true;
-  try {
-    return isLoopbackHost(new URL(origin).hostname);
-  } catch {
-    return false;
-  }
-};
-
 // Date.parse rolls impossible dates over (2026-02-31 becomes March), so day
 // validity is a component round-trip, not a parse.
 const isValidDay = (day) => {
@@ -58,22 +44,8 @@ const isValidDay = (day) => {
  * because log lines carry paths and error detail. Exported so the boundary
  * is testable without booting the whole server.
  */
-// A no-cors browser request (iframe/img/script tag) carries no Origin, so
-// the Origin check alone cannot see a drive-by page — but fetch metadata
-// can: browsers label it cross-origin/cross-site. Absent header (curl,
-// EventSource) stays allowed; same-site keeps local dev pages working.
-const hasAcceptableFetchSite = (req) => {
-  const site = req.headers['sec-fetch-site'];
-  if (!site) return true;
-  return site === 'none' || site === 'same-origin' || site === 'same-site';
-};
-
 export const createLogAccess = (authenticate) => (req, res, next) => {
-  const local = isLoopbackRemoteAddress(req)
-    && isLoopbackHost(req.hostname)
-    && hasAcceptableOrigin(req)
-    && hasAcceptableFetchSite(req);
-  return local ? next() : authenticate(req, res, next);
+  return isTrustedLoopbackRequest(req) ? next() : authenticate(req, res, next);
 };
 
 const createLogRouter = () => {
