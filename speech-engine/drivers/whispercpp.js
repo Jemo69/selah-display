@@ -43,6 +43,17 @@ import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import catalog from '../../shared/speech/models.catalog.json' with { type: 'json' };
+import { wavIsSilent } from '../silence.js';
+import { createBackendLogObserver } from '../computeBackend.js';
+import { createBoundedQueue, unknownSessionError } from './taskQueue.js';
+import { primaryLanguageSubtag } from './language.js';
+
+export { wavIsSilent };
+
+/** Is a list of PCM frames effectively silence? */
+export function framesAreSilent(frames, floor) {
+  return wavIsSilent(framesToWav(frames), floor);
+}
 
 /** Sentinel returned when the binary or the weights are missing. */
 export const ENGINE_UNAVAILABLE = 'unavailable';
@@ -262,9 +273,10 @@ export function resolveWeights(modelsDir, modelId) {
  * @param {string} options.binDir   where the verified binary lives
  * @param {string} options.modelsDir where the GGML weights live
  * @param {string} [options.modelId] catalog id; defaults to the catalog default
+ * @param {string} [options.language] BCP-47 / whisper language code, 'auto'
  * @returns {object} an engine implementing the v1 contract
  */
-export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
+export function createWhisperEngine({ bus, binDir, modelsDir, modelId, language = 'auto' } = {}) {
   if (!hasBinary(binDir)) {
     throw Object.assign(new Error('whisper.cpp binary not installed'), { code: ENGINE_UNAVAILABLE });
   }
@@ -282,10 +294,19 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
   const elapsed = new Map();
   /** Track running child processes to avoid zombie leaks on shutdown. */
   const activeChildren = new Set();
-  /** FIFO queue for sequential transcription to enforce single-model concurrency. */
-  let queue = Promise.resolve();
+  /** Bounded FIFO queue: drop oldest when RTF > 1, never grow without limit. */
+  const queue = createBoundedQueue({ maxPending: 4 });
   /** State flag indicating whether the engine was closed. */
   let isClosed = false;
+  // LD_SPEECH_COMPUTE_BACKEND is an operator's DECLARATION, not proof of GPU
+  // execution. Never report it as the runtime backend; whisper-cli's default
+  // execution is CPU/unverified unless runtime output proves otherwise.
+  const declaredBackend = typeof process.env.LD_SPEECH_COMPUTE_BACKEND === 'string'
+    ? process.env.LD_SPEECH_COMPUTE_BACKEND.trim() || null
+    : null;
+  // Only binary output from a successful run can upgrade this from 'cpu'.
+  let verifiedComputeBackend = 'cpu';
+  let computeBackendVerified = false;
 
   function runCli(wav, { language }) {
     // RE-VERIFY BEFORE EVERY SPAWN.
@@ -316,7 +337,7 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
         '-m', weights,
         '-f', '-',            // read the WAV from stdin
         '-np',                // no progress printing (it goes to stderr)
-        '-l', language || 'auto',
+        '-l', primaryLanguageSubtag(language),
         '-of', process.platform === 'win32' ? 'NUL' : '/dev/null',
       ];
 
@@ -335,8 +356,9 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
       }
 
       const stdout = [];
-      const stderr = [];
-      let stderrBytes = 0;
+      // stderr is never printed (it can carry decoded text); only known ASCII
+      // ggml backend-init markers are observed, all other bytes are discarded.
+      const backendLog = createBackendLogObserver();
       let settled = false;
 
       const cleanupChild = () => {
@@ -355,14 +377,7 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
       }, 60_000);
 
       child.stdout.on('data', (chunk) => stdout.push(chunk));
-      // Captured, never printed: whisper's stderr can carry decoded text.
-      // Capped to 64 KB to avoid unbounded memory growth.
-      child.stderr.on('data', (chunk) => {
-        if (stderrBytes < 65536) {
-          stderr.push(chunk);
-          stderrBytes += chunk.length;
-        }
-      });
+      child.stderr.on('data', (chunk) => backendLog.push(chunk));
 
       child.on('error', (error) => {
         if (settled) return;
@@ -381,6 +396,11 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
           reject(Object.assign(new Error(`whisper.cpp exited ${code}`), { code: 'transcribe-failed' }));
           return;
         }
+        const observed = backendLog.backend();
+        if (observed) {
+          verifiedComputeBackend = observed;
+          computeBackendVerified = true;
+        }
         resolve(Buffer.concat(stdout).toString('utf8'));
       });
 
@@ -395,7 +415,7 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
       sessionId,
       model,
       sampleRate: SAMPLE_RATE,
-      language: options.language || 'auto',
+      language: options.language || language || 'auto',
     };
     sessions.set(sessionId, session);
     elapsed.set(sessionId, 0);
@@ -406,6 +426,8 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
         sessionId,
         model,
         sampleRate: SAMPLE_RATE,
+        backend: 'whispercpp',
+        computeBackend: verifiedComputeBackend,
         wordTimestamps: false,
       }],
     };
@@ -413,13 +435,18 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
 
   return {
     kind: 'whispercpp',
-    backend: process.env.LD_SPEECH_COMPUTE_BACKEND || 'whispercpp',
+    // Provider identity; the verified compute backend is reported separately.
+    backend: 'whispercpp',
+    get computeBackend() { return verifiedComputeBackend; },
     model,
 
     health() {
       return {
         model,
-        backend: process.env.LD_SPEECH_COMPUTE_BACKEND || 'whispercpp',
+        backend: 'whispercpp',
+        computeBackend: verifiedComputeBackend,
+        computeBackendDeclared: declaredBackend,
+        computeBackendVerified,
         wordTimestamps: false,
         biasSupport: false,
         binaryReady: hasBinary(binDir),
@@ -447,6 +474,7 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
 
     close() {
       isClosed = true;
+      queue.close();
       for (const child of activeChildren) {
         try { child.kill('SIGKILL'); } catch {}
       }
@@ -477,19 +505,28 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
           }],
         });
       }
+      if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+        return Promise.reject(unknownSessionError(body.sessionId));
+      }
+
+      const overload = () => ({
+        sessionId: body?.sessionId || '',
+        messages: [{
+          t: 'error',
+          sessionId: body?.sessionId || '',
+          code: 'queue-overloaded',
+          message: 'The speech engine is behind; an older buffered segment was dropped.',
+          fatal: false,
+        }],
+      });
 
       const task = async () => {
-        if (isClosed) {
-          return {
-            sessionId: body?.sessionId || '',
-            messages: [{
-              t: 'error',
-              sessionId: body?.sessionId || '',
-              code: 'engine-closed',
-              message: 'Speech engine has closed.',
-              fatal: false,
-            }],
-          };
+        if (isClosed) return overload();
+        // The session may have been closed while this task waited in the queue.
+        // Re-creating it here would resurrect a closed session and emit ready
+        // for a caller that already hung up.
+        if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+          throw unknownSessionError(body.sessionId);
         }
 
         const frames = Array.isArray(body.frames) ? body.frames : [];
@@ -499,7 +536,7 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
 
         let sessionId = body.sessionId;
         const created = [];
-        if (!sessionId || !sessions.has(sessionId)) {
+        if (!sessionId) {
           const opened = createSessionInternal({});
           sessionId = opened.session.sessionId;
           created.push(...opened.messages);
@@ -509,6 +546,13 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
 
         const wav = framesToWav(frames);
         const audioDurationMs = Math.round(((wav.length - 44) / (SAMPLE_RATE * 2)) * 1000);
+
+        // Silence never spawns whisper-cli and never emits a no-transcript
+        // error banner: a quiet room is not a decoding failure.
+        if (wavIsSilent(wav)) {
+          if (sessions.has(sessionId)) elapsed.set(sessionId, offsetMs + audioDurationMs);
+          return { sessionId, messages: created };
+        }
 
         try {
           const stdout = await runCli(wav, { language: session?.language });
@@ -560,9 +604,7 @@ export function createWhisperEngine({ bus, binDir, modelsDir, modelId } = {}) {
         }
       };
 
-      const chained = queue.then(task, task);
-      queue = chained.catch(() => {});
-      return chained;
+      return queue.enqueue(task).then((result) => (result === null ? overload() : result));
     },
   };
 }

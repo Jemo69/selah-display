@@ -391,15 +391,16 @@ test('a Node WebSocket client connects, sends PCM frames, and receives contract-
   // opens — one engine session per connection.
   await waitFor(() => messages.some((message) => message.t === 'ready'));
 
-  // Enough silence frames to trip the transport's endpointing
-  // (SILENCE_FINALIZE_MS of continuous silence finalizes the
-  // segment), so the canned engine emits its partial/final/stats.
+  // One speech frame so the segment is NOT silence-only, then enough silence
+  // frames to trip endpointing (SILENCE_FINALIZE_MS of continuous silence
+  // finalizes the segment), so the canned engine emits partial/final/stats.
+  socket.send(loudFrame());
   const framesNeeded = Math.ceil(SILENCE_FINALIZE_MS / FRAME_MS);
   const frame = new Int16Array(SAMPLES_PER_FRAME); // zeros are silence
   assert.equal(frame.byteLength, BYTES_PER_FRAME);
   for (let i = 0; i < framesNeeded; i += 1) socket.send(frame);
 
-  await waitFor(() => messages.some((message) => message.t === 'final'));
+  await waitFor(() => ['final', 'stats'].every((type) => messages.some((message) => message.t === type)));
 
   // Every downstream message passes the contract.
   for (const message of messages) {
@@ -740,11 +741,13 @@ test('forked mode: process.send() receives the same messages the WebSocket clien
 
   await waitFor(() => clientMessages.some((message) => message.t === 'ready'));
 
+  socket.send(new Uint8Array(Buffer.from(new Int16Array(SAMPLES_PER_FRAME).fill(0x7fff).buffer)));
   const framesNeeded = Math.ceil(SILENCE_FINALIZE_MS / FRAME_MS);
   const frame = new Int16Array(SAMPLES_PER_FRAME);
   for (let i = 0; i < framesNeeded; i += 1) socket.send(frame);
 
   await waitFor(() => relayed.some((message) => message.t === 'final'));
+  await waitFor(() => clientMessages.some((message) => message.t === 'final'));
 
   // Same message types on both sinks — one bus, two sinks, so
   // a renderer WebSocket drop never loses the transcript log.

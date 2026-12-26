@@ -45,6 +45,26 @@ describe('the lane is off by default', () => {
     expect(gate.ok).toBe(true);
     expect(gate.reason).toBe('');
   });
+
+  it('refuses unknown or non-string providers even when consented and ready', () => {
+    for (const providerId of ['unknown', 'toString', 'constructor', '', null, 42, {}]) {
+      const gate = assertMaySend({ providerId, consented: true, providerReady: true });
+      expect(gate.ok, String(providerId)).toBe(false);
+      expect(gate.reason).toMatch(/no provider/i);
+    }
+  });
+
+  it('requires strict booleans for consent and provider readiness', () => {
+    for (const truthy of [1, 'yes', {}, []]) {
+      expect(assertMaySend({ providerId: 'openai', consented: truthy, providerReady: true })).toMatchObject({
+        ok: false,
+      });
+      expect(assertMaySend({ providerId: 'openai', consented: true, providerReady: truthy })).toMatchObject({
+        ok: false,
+      });
+    }
+    expect(assertMaySend({ providerId: 'openai', consented: true, providerReady: true }).ok).toBe(true);
+  });
 });
 
 describe('the shown wording and the enforced wording are one string', () => {

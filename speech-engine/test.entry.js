@@ -33,3 +33,7 @@ import './test/cloudOpenAI.test.js';
 // The OpenRouter/Gemini lane: documented Responses API request shape with
 // fake fetch, plus entry-point routing with no external network.
 import './test/cloudOpenRouter.test.js';
+// The sequential auto-selection orchestrator: same harness in both test entry points.
+import './test/autoModel.test.js';
+// Swarm-audit regressions across CLI, auth, WS, benchmark, and all drivers.
+import './test/regressions.test.js';

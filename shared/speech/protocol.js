@@ -231,7 +231,9 @@ export const MESSAGE_SCHEMAS = Object.freeze({
       text: Object.freeze({ type: 'string', required: true }),
       tStartMs: Object.freeze({ type: 'number', required: true, min: 0 }),
       tEndMs: Object.freeze({ type: 'number', required: true, min: 0 }),
-      confidence: Object.freeze({ type: 'number', required: true, min: 0, max: 1 })
+      confidence: Object.freeze({ type: 'number', required: false, min: 0, max: 1 }),
+      noSpeechProb: Object.freeze({ type: 'number', required: false, min: 0, max: 1 }),
+      rms: Object.freeze({ type: 'number', required: false, min: 0 })
     }),
     relations: Object.freeze([TIME_RANGE_RELATION])
   }),
@@ -242,6 +244,9 @@ export const MESSAGE_SCHEMAS = Object.freeze({
       text: Object.freeze({ type: 'string', required: true }),
       tStartMs: Object.freeze({ type: 'number', required: true, min: 0 }),
       tEndMs: Object.freeze({ type: 'number', required: true, min: 0 }),
+      confidence: Object.freeze({ type: 'number', required: false, min: 0, max: 1 }),
+      noSpeechProb: Object.freeze({ type: 'number', required: false, min: 0, max: 1 }),
+      rms: Object.freeze({ type: 'number', required: false, min: 0 }),
       words: Object.freeze({
         type: 'array',
         required: false,
@@ -294,7 +299,8 @@ export const MESSAGE_SCHEMAS = Object.freeze({
     fields: Object.freeze({
       code: Object.freeze({ type: 'string', required: true }),
       message: Object.freeze({ type: 'string', required: true }),
-      fatal: Object.freeze({ type: 'boolean', required: true })
+      fatal: Object.freeze({ type: 'boolean', required: true }),
+      sessionId: Object.freeze({ type: 'string', required: false })
     })
   })
 });
@@ -493,13 +499,12 @@ export const ALLOWED_ORIGINS = Object.freeze([
 /**
  * Is this browser Origin allowed to speak to the engine?
  *
- * The exact list above is the fast path. The packaged app serves its renderer
- * from the loopback backend on a configurable PORT (default 4000), and a
- * side-by-side/dogfood boot uses another port. Pinning only 4000 made the WS
- * upgrade 403 in the packaged app, so the rail could listen forever with no
- * transcript. Any http(s) origin on a loopback hostname is therefore allowed:
- * the launch token is still required on every request, and a LAN origin never
- * reaches the token check.
+ * With the default list, any http(s) origin on a loopback hostname is allowed:
+ * the packaged app serves its renderer on a configurable port, and the launch
+ * token still gates every request. A CUSTOM `allowedOrigins` list is authoritative:
+ * it may extend the default with extra origins, and it may RESTRICT loopback
+ * origins to the ports it names (localhost and 127.0.0.1 are interchangeable
+ * for a listed port).
  *
  * @param {string|undefined} origin
  * @param {readonly string[]} [allowedOrigins]
@@ -507,13 +512,33 @@ export const ALLOWED_ORIGINS = Object.freeze([
  */
 export function isAllowedOrigin(origin, allowedOrigins = ALLOWED_ORIGINS) {
   if (origin === undefined) return true; // non-browser client: token still gates
-  if (allowedOrigins.includes(origin)) return true;
+  if (typeof origin !== 'string') return false;
+  const normalized = origin.replace(/\/+$/, '');
+  const list = allowedOrigins ?? ALLOWED_ORIGINS;
+  if (list.some((entry) => String(entry).replace(/\/+$/, '') === normalized)) return true;
+
+  let parsed;
   try {
-    const parsed = new URL(origin);
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && isLoopbackHost(parsed.hostname);
+    parsed = new URL(normalized);
   } catch {
     return false;
   }
+  const isHttpLoopback =
+    (parsed.protocol === 'http:' || parsed.protocol === 'https:') && isLoopbackHost(parsed.hostname);
+  if (!isHttpLoopback) return false;
+  if (allowedOrigins === ALLOWED_ORIGINS) return true;
+
+  // Custom list: allow loopback aliases only on a port explicitly listed.
+  return list.some((entry) => {
+    try {
+      const allowed = new URL(entry);
+      return allowed.protocol === parsed.protocol &&
+        allowed.port === parsed.port &&
+        isLoopbackHost(allowed.hostname);
+    } catch {
+      return false;
+    }
+  });
 }
 
 /**
@@ -574,7 +599,8 @@ export function isLoopbackHost(host) {
   }
 
   if (value === 'localhost' || value === '::1' || value === '0:0:0:0:0:0:0:1') return true;
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(value);
+  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+  return Boolean(match) && match.slice(1).every((octet) => Number(octet) <= 255);
 }
 
 // ---------------------------------------------------------------------------
