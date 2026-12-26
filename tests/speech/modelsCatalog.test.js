@@ -148,18 +148,46 @@ describe('model catalog mirrors what is actually downloadable', () => {
     expect(small.some((m) => m.languages === 'english')).toBe(true);
   });
 
-  it('no digest is fabricated', () => {
-    // sha1/sha256 stay null until the downloader pins on first fetch. A made-up
-    // hex string would make a legitimate download fail verification.
-    expect(catalog.digestsPinned).toBe(false);
+  it('every row pins a real published sha256, with no invented digest', () => {
+    // All 29 ggml rows were verified against the Hugging Face API's published
+    // LFS oid sha256 + exact byte size at commit
+    // 5359861c739e955e79d9a303bcbc70fb988958b1; the sherpaonnx row pins its
+    // published per-file digests.
+    expect(catalog.digestsPinned).toBe(true);
     for (const model of models) {
-      for (const digest of [model.sha1, model.sha256]) {
-        if (digest === null || digest === undefined) continue;
-        expect(digest, `${model.id} has a non-empty digest but digestsPinned is false`).toMatch(
-          /^[0-9a-f]{40}$|^[0-9a-f]{64}$/
-        );
-      }
+      expect(model.sha256, `${model.id} has no pinned sha256`).toMatch(/^[0-9a-f]{64}$/);
+      expect(model.sha1).toBeNull();
     }
+    expect(catalog.digestSource).toContain('5359861c739e955e79d9a303bcbc70fb988958b1');
+  });
+
+  it('declares the real whispercpp capabilities instead of promising unsupported lanes', () => {
+    const whispercpp = catalog.providers.find((provider) => provider.id === 'whispercpp');
+    expect(whispercpp.wordTimestamps).toBe(false);
+    expect(whispercpp.biasSupport).toBe(false);
+    expect(whispercpp.description).toMatch(/macOS/i);
+    expect(whispercpp.description).toMatch(/b5454/);
+    expect(whispercpp.description).toMatch(/no prebuilt CLI/i);
+  });
+
+  it('states the real per-platform alternatives for OS on-device', () => {
+    const osondevice = catalog.providers.find((provider) => provider.id === 'osondevice');
+    expect(osondevice.description).toMatch(/Linux uses whisper\.cpp/i);
+    expect(osondevice.description).toMatch(/macOS currently uses cloud, network, or Practice/i);
+    expect(osondevice.description).not.toMatch(/Linux and macOS use whisper\.cpp/i);
+  });
+
+  it('pins the exact upstream silero_vad.onnx digest', () => {
+    // Verified by downloading the published silero_vad.onnx from vadUrl and
+    // hashing its 643854 bytes: sha256 is
+    // 9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6.
+    const onnx = ONNX_MODELS[0];
+    expect(onnx.vadUrl).toBe(
+      'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx'
+    );
+    expect(onnx.vadSha256).toBe(
+      '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6'
+    );
   });
 
   it('sizes are the real published byte counts, not rounded placeholders', () => {

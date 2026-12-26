@@ -97,4 +97,104 @@ describe('createSpeechCloudKeyStore', () => {
     await expect(store.save('   ')).rejects.toThrow(/non-empty/);
     expect(await store.has()).toBe(false);
   });
+
+  it('only updates the cache after a durable save succeeds', async () => {
+    const failingKeytar = {
+      async setPassword() { throw new Error('keychain locked'); },
+      async getPassword() { return null; },
+      async deletePassword() { return true; },
+    };
+    // A regular file in place of the config dir makes the fallback write fail.
+    const blocker = path.join(dir, 'not-a-dir');
+    fs.writeFileSync(blocker, 'x');
+    const store = createSpeechCloudKeyStore({ keytar: failingKeytar, configDir: blocker });
+    await expect(store.save(KEY)).rejects.toThrow();
+    expect(await store.read()).toBeNull();
+    expect(await store.has()).toBe(false);
+  });
+
+  it('deletes the encrypted fallback when keytar save succeeds so no stale key resurrects', async () => {
+    const OLD = 'sk-old-stale-key';
+    const fallback = createSpeechCloudKeyStore({ keytar: null, configDir: dir });
+    await fallback.save(OLD);
+
+    let stored = null;
+    const keytar = {
+      async setPassword(_service, _account, value) { stored = value; },
+      async getPassword() { return stored; },
+      async deletePassword() { stored = null; return true; },
+    };
+    const primary = createSpeechCloudKeyStore({ keytar, configDir: dir });
+    await primary.save(KEY);
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(await primary.read()).toBe(KEY);
+
+    // A cold store with keytar sees ONLY the new key, never the old fallback.
+    const cold = createSpeechCloudKeyStore({ keytar, configDir: dir });
+    expect(await cold.read()).toBe(KEY);
+  });
+
+  it('tightens permissions on a pre-existing fallback file', async () => {
+    const store = createSpeechCloudKeyStore({ keytar: null, configDir: dir });
+    await store.save(KEY);
+    const secret = path.join(dir, 'speech-cloud-key.json');
+    const encryptionKey = path.join(dir, 'speech-cloud-key.key');
+    fs.chmodSync(secret, 0o644);
+    fs.chmodSync(encryptionKey, 0o644);
+    const cold = createSpeechCloudKeyStore({ keytar: null, configDir: dir });
+    expect(await cold.read()).toBe(KEY); // re-saves the key file and decrypts
+    await cold.save(KEY); // re-saves the secret file
+    expect(fs.statSync(secret).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(encryptionKey).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(dir).some((name) => name.endsWith('.tmp'))).toBe(false);
+  });
+
+  it('surfaces a keytar delete failure and keeps configured:true instead of lying', async () => {
+    let stored = KEY;
+    const keytar = {
+      async setPassword(_service, _account, value) { stored = value; },
+      async getPassword() { return stored; },
+      async deletePassword() { throw new Error('keychain locked'); },
+    };
+    const store = createSpeechCloudKeyStore({ keytar, configDir: dir });
+    await store.save(KEY);
+    await expect(store.clear()).rejects.toMatchObject({ code: 'cloud-key-clear-failed' });
+    expect(await store.has()).toBe(true);
+    expect(await store.read()).toBe(KEY);
+    // A cold store also sees the still-configured key rather than a cached lie.
+    const cold = createSpeechCloudKeyStore({ keytar, configDir: dir });
+    expect(await cold.has()).toBe(true);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('treats boolean false from deletePassword as failure when the key remains', async () => {
+    let stored = KEY;
+    const keytar = {
+      async getPassword() { return stored; },
+      async deletePassword() { return false; },
+    };
+    const store = createSpeechCloudKeyStore({ keytar, configDir: dir });
+    expect(await store.read()).toBe(KEY);
+    await expect(store.clear()).rejects.toMatchObject({ code: 'cloud-key-clear-failed' });
+    expect(await store.has()).toBe(true);
+  });
+
+  it('prefers the encrypted fallback on cold start when keytar setPassword failed', async () => {
+    const OLD = 'sk-old-stale-key';
+    let keytarValue = OLD;
+    const keytar = {
+      async setPassword() { throw new Error('keychain locked'); },
+      async getPassword() { return keytarValue; },
+      async deletePassword() { keytarValue = null; return true; },
+    };
+    const store = createSpeechCloudKeyStore({ keytar, configDir: dir });
+    await store.save(KEY);
+    expect(await store.read()).toBe(KEY);
+    // Cold start must NOT resurrect the stale old keytar entry.
+    const cold = createSpeechCloudKeyStore({ keytar, configDir: dir });
+    expect(await cold.read()).toBe(KEY);
+    expect(await cold.clear()).toBeUndefined();
+    expect(await cold.has()).toBe(false);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
 });

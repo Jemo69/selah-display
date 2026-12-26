@@ -37,13 +37,13 @@ describe('speech:auto-select-model validation', () => {
   });
 
   it('refuses a missing reference clip before touching the engine', async () => {
-    const reply = await ipcHandles['speech:auto-select-model']({}, { clip: null });
+    const reply = await ipcHandles['speech:auto-select-model'](null, { clip: null });
     expect(reply).toMatchObject({ ok: false, field: 'clip' });
     expect(getSpeechEngineSnapshot().running).toBe(false);
   });
 
   it('refuses TEST mode: a canned engine cannot produce measurements', async () => {
-    const reply = await ipcHandles['speech:auto-select-model']({}, {
+    const reply = await ipcHandles['speech:auto-select-model'](null, {
       clip: CLIP,
       engineMode: 'test',
       where: 'local',
@@ -54,7 +54,7 @@ describe('speech:auto-select-model validation', () => {
   });
 
   it('refuses an empty installed set without starting an engine', async () => {
-    const reply = await ipcHandles['speech:auto-select-model']({}, {
+    const reply = await ipcHandles['speech:auto-select-model'](null, {
       clip: CLIP,
       engineMode: 'prod',
       where: 'local',
@@ -67,7 +67,7 @@ describe('speech:auto-select-model validation', () => {
   it('refuses a panel auto-select while one-press setup owns the engine', async () => {
     await ipcHandles['speech:setup-lock'](null, { locked: true });
     try {
-      const reply = await ipcHandles['speech:auto-select-model']({}, {
+      const reply = await ipcHandles['speech:auto-select-model'](null, {
         clip: CLIP,
         engineMode: 'prod',
         where: 'local',

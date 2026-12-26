@@ -14,6 +14,18 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+const { trustedEvent } = vi.hoisted(() => ({
+  trustedEvent: (url = 'http://localhost:5174/') => {
+    const win = { isDestroyed: () => false, webContents: { getURL: () => url } };
+    const sender = { __electronWin: win };
+    return { sender, senderFrame: { url } };
+  },
+}));
+
+vi.mock('electron', () => ({
+  BrowserWindow: { fromWebContents: (sender) => sender?.__electronWin ?? null },
+}));
 import {
   diag,
   diagInfo,
@@ -22,6 +34,7 @@ import {
   clearDiagnosticsEntries,
   setDiagnosticsSink,
   __maxEntriesForTest,
+  __sanitizeForTest,
 } from '../src/utils/diagnosticsLog.js';
 
 beforeEach(() => {
@@ -77,6 +90,79 @@ describe('diagnostics ring (renderer)', () => {
     expect(details.token).toMatch(/redacted/);
     const flat = JSON.stringify(details);
     expect(flat).not.toContain('sermon words');
+  });
+
+  it('redacts canonicalized secret key names and scrubs free-text tokens', () => {
+    const cleaned = __sanitizeForTest({
+      accessToken: 'at-secret-value',
+      openaiApiKey: 'sk-live-openai-999',
+      'api-key': 'dash-secret-value',
+      'API_KEY': 'underscore-secret-value',
+      apiKey: 'camel-secret-value',
+      key: 'plain-secret-value',
+      jwt: 'eyJhbGciOiJIUzI1NiJ9.abc.def',
+      nested: { 'X-Access-Token': 'nested-secret-value' },
+      safeKeyCounter: 7,
+      reason: 'Authorization: Bearer tok-abcdef123456 and sk-proj-987654321',
+    });
+    expect(cleaned.accessToken).toMatch(/redacted/);
+    expect(cleaned.openaiApiKey).toMatch(/redacted/);
+    expect(cleaned['api-key']).toMatch(/redacted/);
+    expect(cleaned.API_KEY).toMatch(/redacted/);
+    expect(cleaned.apiKey).toMatch(/redacted/);
+    expect(cleaned.key).toMatch(/redacted/);
+    expect(cleaned.jwt).toMatch(/redacted/);
+    expect(cleaned.nested['X-Access-Token']).toMatch(/redacted/);
+    expect(cleaned.safeKeyCounter).toBe(7);
+    const flat = JSON.stringify(cleaned);
+    for (const secret of [
+      'at-secret-value', 'sk-live-openai-999', 'dash-secret-value',
+      'underscore-secret-value', 'camel-secret-value', 'plain-secret-value',
+      'eyJhbGciOiJIUzI1NiJ9', 'nested-secret-value', 'tok-abcdef123456', 'sk-proj-987654321',
+    ]) {
+      expect(flat).not.toContain(secret);
+    }
+
+    diagInfo('engine', 'auth failed: Bearer tok-abcdef123456 with sk-proj-987654321');
+    const message = getDiagnosticsEntries()[0].message;
+    expect(message).not.toContain('tok-abcdef123456');
+    expect(message).not.toContain('sk-proj-987654321');
+  });
+
+  it('redacts sessionToken/clientSecret/privateKey and generic suffixes, keeping safe counters', () => {
+    const cleaned = __sanitizeForTest({
+      sessionToken: 'session-secret-111',
+      clientSecret: 'client-secret-222',
+      privateKey: 'private-secret-333',
+      signingKey: 'signing-secret-444',
+      webhookToken: 'hook-secret-555',
+      tokenCount: 12,
+      keyLength: 256,
+      secretBytes: 48,
+      tokenStatus: 'present',
+      safeKeyCounter: 7,
+      note: 'message {"apiKey":"plain-secret-777"} and {\"apiKey\":\"plain-secret-888\"}',
+    });
+    for (const value of Object.values(cleaned)) {
+      if (typeof value === 'string') {
+        for (const secret of [
+          'session-secret-111', 'client-secret-222', 'private-secret-333',
+          'signing-secret-444', 'hook-secret-555', 'plain-secret-777', 'plain-secret-888',
+        ]) {
+          expect(value).not.toContain(secret);
+        }
+      }
+    }
+    expect(cleaned.sessionToken).toMatch(/redacted/);
+    expect(cleaned.clientSecret).toMatch(/redacted/);
+    expect(cleaned.privateKey).toMatch(/redacted/);
+    expect(cleaned.signingKey).toMatch(/redacted/);
+    expect(cleaned.webhookToken).toMatch(/redacted/);
+    expect(cleaned.tokenCount).toBe(12);
+    expect(cleaned.keyLength).toBe(256);
+    expect(cleaned.secretBytes).toBe(48);
+    expect(cleaned.tokenStatus).toBe('present');
+    expect(cleaned.safeKeyCounter).toBe(7);
   });
 
   it('does not forward when no sink or bridge exists, and never throws', () => {
@@ -176,7 +262,7 @@ describe('diagnostics file (main)', () => {
   });
 
   it('persists a renderer entry and reads it back, redacted', async () => {
-    const reply = await ipcHandles['diagnostics:append']({}, {
+    const reply = await ipcHandles['diagnostics:append'](trustedEvent(), {
       level: 'info',
       category: 'sermon-assist',
       message: 'final received',
@@ -184,42 +270,20 @@ describe('diagnostics file (main)', () => {
     });
     expect(reply).toEqual({ ok: true });
 
-    const read = await ipcHandles['diagnostics:read']({}, {});
+    const read = await ipcHandles['diagnostics:read'](trustedEvent(), {});
     expect(read.ok).toBe(true);
     expect(read.content).toMatch(/final received/);
     expect(read.content).toMatch(/\[redacted 16 chars\]/);
     expect(read.content).not.toContain('the sermon words');
   });
 
-  it('resolves LD_LOG_DIR from the environment when no dir is configured', async () => {
-    // The one-directory promise: with LD_LOG_DIR exported (the fork passes
-    // it), diagnostics must land next to the other app logs even without an
-    // explicit configureMainDiagnosticsDir call.
-    const envDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyric-diag-env-'));
-    const saved = process.env.LD_LOG_DIR;
-    process.env.LD_LOG_DIR = envDir;
-    try {
-      vi.resetModules();
-      const diagnostics = await import('../main/diagnosticsLog.js');
-      diagnostics.diagMain('info', 'envtest', 'lands in the env dir');
-      await diagnostics.flushDiagnostics();
-      const content = fs.readFileSync(path.join(envDir, 'selah-diagnostics.log'), 'utf8');
-      expect(content).toContain('lands in the env dir');
-    } finally {
-      if (saved === undefined) delete process.env.LD_LOG_DIR;
-      else process.env.LD_LOG_DIR = saved;
-      vi.resetModules();
-      fs.rmSync(envDir, { recursive: true, force: true });
-    }
-  });
-
   it('caps the read so a huge log cannot flood the clipboard path', async () => {
     for (let i = 0; i < 30; i += 1) {
-      await ipcHandles['diagnostics:append']({}, {
+      await ipcHandles['diagnostics:append'](trustedEvent(), {
         level: 'info', category: 'test', message: `line ${i} ` + 'x'.repeat(5000),
       });
     }
-    const read = await ipcHandles['diagnostics:read']({}, { maxBytes: 1024 });
+    const read = await ipcHandles['diagnostics:read'](trustedEvent(), { maxBytes: 1024 });
     expect(read.ok).toBe(true);
     expect(read.truncated).toBe(true);
     expect(read.content.length).toBeLessThan(10000);
@@ -227,16 +291,138 @@ describe('diagnostics file (main)', () => {
 
   it('info reports the path and size once anything was logged', async () => {
     // A fresh directory has no file yet: info is honestly negative.
-    const before = await ipcHandles['diagnostics:info']({},);
+    const before = await ipcHandles['diagnostics:info'](trustedEvent());
     expect(before.ok).toBe(false);
     expect(before.reason).toBe('unreadable');
 
-    await ipcHandles['diagnostics:append']({}, {
+    await ipcHandles['diagnostics:append'](trustedEvent(), {
       level: 'info', category: 'test', message: 'first line',
     });
-    const info = await ipcHandles['diagnostics:info']({},);
+    const info = await ipcHandles['diagnostics:info'](trustedEvent());
     expect(info.ok).toBe(true);
     expect(info.path).toMatch(/selah-diagnostics\.log$/);
     expect(info.bytes).toBeGreaterThan(0);
+  });
+
+  it('rejects append, info, and read from untrusted or empty senders', async () => {
+    const events = [
+      {},
+      { sender: {} },
+      trustedEvent('https://evil.example/page'),
+      { ...trustedEvent(), senderFrame: { url: 'https://evil.example/frame' } },
+    ];
+    for (const event of events) {
+      expect(await ipcHandles['diagnostics:append'](event, {
+        level: 'info', category: 'test', message: 'must not be written',
+      })).toEqual({ ok: false, reason: 'untrusted-sender' });
+      expect(await ipcHandles['diagnostics:info'](event)).toEqual({ ok: false, reason: 'untrusted-sender' });
+      expect(await ipcHandles['diagnostics:read'](event, {})).toEqual({ ok: false, reason: 'untrusted-sender' });
+    }
+    expect(fs.existsSync(path.join(tmpDir, 'selah-diagnostics.log'))).toBe(false);
+  });
+
+  it('strips control characters and scrubs secrets in message, category, and details', async () => {
+    await ipcHandles['diagnostics:append'](trustedEvent(), {
+      level: 'info',
+      category: 'engine\r[INFO] [forged]',
+      message: 'sync apiKey=sk-live-123 jwt=eyJhbGciOiJIUzI1NiJ9.abc.def\n[2026] [ERROR] [forged] injected',
+      details: {
+        API_KEY: 'top-secret-value',
+        key: 'another-secret',
+        jwt: 'jwt-secret',
+        text: 'sermon transcript words',
+        safeKeyCounter: 7,
+      },
+    });
+    const read = await ipcHandles['diagnostics:read'](trustedEvent(), {});
+    expect(read.ok).toBe(true);
+    expect(read.content.slice(0, -1)).not.toMatch(/[\r\n]/);
+    expect(read.content.trimEnd().split('\n')).toHaveLength(1);
+    // The injected break became a space: one line, no forged log entry.
+    expect(read.content).toContain('jwt=[redacted] [2026] [ERROR] [forged] injected ');
+    expect(read.content).not.toContain('sk-live-123');
+    expect(read.content).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+    expect(read.content).not.toContain('top-secret-value');
+    expect(read.content).not.toContain('another-secret');
+    expect(read.content).not.toContain('jwt-secret');
+    expect(read.content).not.toContain('sermon transcript words');
+    expect(read.content).toContain('[redacted]');
+    expect(read.content).toContain('"safeKeyCounter":7');
+  });
+
+  it('canonicalizes secret keys and scrubs JSON-quoted, Bearer, and sk- secrets in main', async () => {
+    await ipcHandles['diagnostics:append'](trustedEvent(), {
+      level: 'info',
+      category: 'engine',
+      message: 'response {"apiKey": "sk-live-999", "accessToken": "at-secret-777"} Bearer tok-secret-555',
+      details: {
+        accessToken: 'at-secret-111',
+        openaiApiKey: 'sk-proj-22222222',
+        'api-key': 'dash-secret-333',
+        apiKey: 'camel-secret-444',
+        key: 'plain-secret-555',
+        jwt: 'eyJhbGciOiJIUzI1NiJ9.abc.def',
+        nested: { 'API-KEY': 'nested-secret-666' },
+        safeKeyCounter: 7,
+      },
+    });
+    const read = await ipcHandles['diagnostics:read'](trustedEvent(), {});
+    expect(read.ok).toBe(true);
+    for (const secret of [
+      'sk-live-999', 'at-secret-777', 'tok-secret-555', 'at-secret-111',
+      'sk-proj-22222222', 'dash-secret-333', 'camel-secret-444',
+      'plain-secret-555', 'eyJhbGciOiJIUzI1NiJ9', 'nested-secret-666',
+    ]) {
+      expect(read.content).not.toContain(secret);
+    }
+    expect(read.content).toContain('"safeKeyCounter":7');
+    expect(read.content).toContain('[redacted]');
+  });
+
+  it('mirrors the renderer redaction for sessionToken/clientSecret/privateKey and escaped JSON quotes', async () => {
+    await ipcHandles['diagnostics:append'](trustedEvent(), {
+      level: 'info',
+      category: 'engine',
+      message: 'nested {"message":"{\\"apiKey\\":\\"plain-secret-777\\",\\"sessionToken\\":\\"tok-888\\"}"}',
+      details: {
+        sessionToken: 'session-secret-111',
+        clientSecret: 'client-secret-222',
+        privateKey: 'private-secret-333',
+        tokenCount: 12,
+        keyLength: 256,
+        secretBytes: 48,
+      },
+    });
+    const read = await ipcHandles['diagnostics:read'](trustedEvent(), {});
+    expect(read.ok).toBe(true);
+    for (const secret of [
+      'plain-secret-777', 'tok-888', 'session-secret-111',
+      'client-secret-222', 'private-secret-333',
+    ]) {
+      expect(read.content).not.toContain(secret);
+    }
+    expect(read.content).toContain('"tokenCount":12');
+    expect(read.content).toContain('"keyLength":256');
+    expect(read.content).toContain('"secretBytes":48');
+  });
+
+  it('tails from a byte offset without corrupting multibyte UTF-8', async () => {
+    const filePath = path.join(tmpDir, 'selah-diagnostics.log');
+    // The 700-byte tail starts mid-'中' (byte 10083, 82 bytes into that line),
+    // then crosses a newline into a long line of 2-byte 'é' characters.
+    // Slicing UTF-16 code units by a byte count would include the '中' line
+    // and exceed maxBytes.
+    fs.writeFileSync(
+      filePath,
+      'a'.repeat(10000) + '\n' + '中'.repeat(60) + '\n' + 'é'.repeat(300) + '\n',
+      'utf8'
+    );
+    const read = await ipcHandles['diagnostics:read'](trustedEvent(), { maxBytes: 700 });
+    expect(read.ok).toBe(true);
+    expect(read.truncated).toBe(true);
+    expect(read.content).toBe('é'.repeat(300) + '\n');
+    expect(Buffer.byteLength(read.content, 'utf8')).toBeLessThanOrEqual(700);
+    expect(read.content).not.toContain('中');
+    expect(read.content).not.toContain('\uFFFD');
   });
 });

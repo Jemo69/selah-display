@@ -18,6 +18,8 @@
  * 4 is about.
  */
 import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, URL as NodeURL } from 'node:url';
 import { SPEECH_PROTOCOL_VERSION, TOKEN_HEADER } from '../../shared/speech/protocol.js';
@@ -40,9 +42,12 @@ import {
   scheduleKillEscalation,
   evaluateEngineApiVersion,
   buildHealthPayload,
+  resolveEnginePort,
   startSpeechEngine,
   stopSpeechEngine,
   getSpeechEngineSnapshot,
+  resolveSpeechLanguage,
+  sampleEngineRssMb,
 } from '../../main/speechEngine.js';
 
 const REPO_ROOT = fileURLToPath(new NodeURL('../../', import.meta.url)).replace(/\/+$/, '');
@@ -417,6 +422,9 @@ describe('health payload', () => {
       memoryMb: 64,
       pid: 4242,
       uptimeMs: 1500,
+      computeBackend: 'cuda',
+      wordTimestamps: false,
+      biasSupport: false,
     });
     expect(payload).toEqual({
       apiVersion: { api: 1, minor: 0 },
@@ -426,6 +434,9 @@ describe('health payload', () => {
       memoryMb: 64,
       pid: 4242,
       uptime: 1.5,
+      computeBackend: 'cuda',
+      wordTimestamps: false,
+      biasSupport: false,
     });
   });
 
@@ -451,5 +462,42 @@ describe('health payload', () => {
     expect(Object.keys(payload)).not.toContain('token');
     expect(Object.keys(payload)).not.toContain(TOKEN_HEADER);
     expect(JSON.stringify(payload)).not.toContain('super-secret-launch-token');
+  });
+});
+
+describe('language and Linux memory telemetry', () => {
+  it('preserves validated full BCP-47 tags so osdevice keeps its regional culture', () => {
+    expect(resolveSpeechLanguage('en-US')).toBe('en-US');
+    expect(resolveSpeechLanguage('es-ES')).toBe('es-ES');
+    expect(resolveSpeechLanguage('zh-Hans')).toBe('zh-Hans');
+    expect(resolveSpeechLanguage('fr-CA')).toBe('fr-CA');
+    expect(resolveSpeechLanguage('de-DE')).toBe('de-DE');
+    expect(resolveSpeechLanguage('  FR  ')).toBe('FR');
+    for (const ignored of [null, undefined, '', 'auto', 'AUTO', '123', 'english', 'en-US;rm -rf /', 'x'.repeat(40)]) {
+      expect(resolveSpeechLanguage(ignored)).toBeNull();
+    }
+  });
+
+  it('resolves LD_SPEECH_PORT within 1..65535 with a safe default', () => {
+    expect(resolveEnginePort('4800')).toBe(4800);
+    expect(resolveEnginePort(' 1 ')).toBe(1);
+    expect(resolveEnginePort('65535')).toBe(65535);
+    for (const invalid of [undefined, null, '', '0', '65536', '-1', '4731.5', 'abc', '4731;echo']) {
+      expect(resolveEnginePort(invalid)).toBe(4731);
+    }
+  });
+
+  it('reads child RSS from /proc/<pid>/status VmRSS when a driver omits memoryMb', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyric-proc-'));
+    const statusFile = path.join(dir, 'status');
+    try {
+      fs.writeFileSync(statusFile, 'Name:\twhisper-cli\nVmRSS:\t262144 kB\nThreads:\t4\n');
+      expect(sampleEngineRssMb(43210, statusFile)).toBe(256);
+      fs.writeFileSync(statusFile, 'Name:\twhisper-cli\nVmSize:\t999999 kB\n');
+      expect(sampleEngineRssMb(43210, statusFile)).toBeNull();
+      expect(sampleEngineRssMb(null, statusFile)).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

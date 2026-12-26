@@ -53,6 +53,7 @@ import {
   stopSpeechEngine,
   relayEngineMessage,
   settleHistoryRecording,
+  getEngineLaunchToken,
 } from '../../main/speechEngine.js';
 
 /**
@@ -768,6 +769,8 @@ describe('engine exit / crash loop close the history session (fork mocked)', () 
     });
     expect(result).toMatchObject({ ok: true, reason: 'healthy' });
     expect(forkMock).toHaveBeenCalledTimes(1);
+    const initialToken = getEngineLaunchToken();
+    expect(initialToken).toBeTruthy();
 
     // The engine's IPC message flows through the supervisor's real relay.
     children[0].emit('message', finalMessage({ text: 'words before the crash' }));
@@ -787,6 +790,7 @@ describe('engine exit / crash loop close the history session (fork mocked)', () 
 
     // Crash 2 (after the single bounded respawn) ...
     await vi.waitFor(() => expect(forkMock).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    expect(getEngineLaunchToken()).toBe(initialToken);
     children[1].exitCode = 1;
     children[1].emit('exit', 1, null);
 
@@ -814,6 +818,66 @@ describe('engine exit / crash loop close the history session (fork mocked)', () 
     expect(errors.filter((e) => e.code === 'history-recording-failed')).toHaveLength(0);
     expect(sessionFiles(dir)).toHaveLength(summaries.length);
   }, 15000);
+});
+
+// ===========================================================================
+// Privacy toggles — redaction on write and historyEnabled: false
+// ===========================================================================
+
+describe('privacy toggles on the history write path', () => {
+  const PII_TEXT = 'Call 555-123-4567 or email pastor@church.org, SSN 123-45-6789';
+
+  it('redacts PII patterns on write by default while relay text stays live', async () => {
+    const dir = makeTempPath();
+    const store = makeStore(dir);
+    const recorder = createHistorySessionRecorder({ store });
+    await recorder.open({ modelId: 'large-v3', providerId: 'whispercpp' });
+    await recorder.recordSegment(finalMessage({ text: PII_TEXT }));
+    await recorder.close('test');
+    await recorder.settled();
+
+    const session = (await store.listSessions())[0];
+    const { session: full } = await store.getSession(session.sessionId);
+    expect(full.segments[0].text).not.toContain('555-123-4567');
+    expect(full.segments[0].text).not.toContain('pastor@church.org');
+    expect(full.segments[0].text).not.toContain('123-45-6789');
+    expect(full.segments[0].text).toContain('[phone removed]');
+    expect(full.segments[0].text).toContain('[email removed]');
+    expect(full.segments[0].text).toContain('[id removed]');
+  });
+
+  it('honours an explicit redactionEnabled: false', async () => {
+    const dir = makeTempPath();
+    const store = makeStore(dir);
+    const recorder = createHistorySessionRecorder({ store, redactionEnabled: false });
+    await recorder.open({ modelId: 'large-v3' });
+    await recorder.recordSegment(finalMessage({ text: PII_TEXT }));
+    await recorder.close('test');
+    await recorder.settled();
+
+    const [summary] = await store.listSessions();
+    const { session } = await store.getSession(summary.sessionId);
+    expect(session.segments[0].text).toBe(PII_TEXT);
+  });
+
+  it('historyEnabled: false configures no store, opens no session, and writes no file', async () => {
+    const dir = makeTempPath();
+    const { endpoint } = await startLoopbackHealthServer();
+    const relayed = [];
+    const result = await startSpeechEngine({
+      enabled: true,
+      endpoint,
+      historyDir: dir,
+      historyEnabled: false,
+      onEngineMessage: (message) => relayed.push(message),
+    });
+    expect(result).toMatchObject({ ok: true, reason: 'healthy' });
+    expect(await settleHistoryRecording()).toBeNull();
+    expect(relayEngineMessage(finalMessage({ text: PII_TEXT }))).toMatchObject({ ok: true, relayed: true });
+    await settleHistoryRecording();
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(relayed).toHaveLength(1);
+  });
 });
 
 // ===========================================================================

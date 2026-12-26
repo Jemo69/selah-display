@@ -60,6 +60,37 @@ describe('validateNetworkEndpoint', () => {
       endpoint: 'https://booth.local:4731',
     });
   });
+
+  it('restricts endpoints to loopback / private LAN ranges unless explicitly overridden', () => {
+    for (const addr of ['10.0.0.5', '172.16.4.9', '172.31.255.254', '192.168.1.20', '169.254.10.2', '[fe80::1]', '[fd00::1]', '[::1]']) {
+      expect(validateNetworkEndpoint(`http://${addr}:4731`), addr).toMatchObject({ ok: true });
+    }
+    for (const publicAddr of ['8.8.8.8', '172.32.0.1', '192.169.1.1', '[2001:4860:4860::8888]', 'engine.example.com']) {
+      expect(validateNetworkEndpoint(`http://${publicAddr}:4731`), publicAddr).toMatchObject({
+        ok: false,
+        code: 'network-endpoint-not-private',
+      });
+      expect(validateNetworkEndpoint(`http://${publicAddr}:4731`, { allowPublicNetwork: true }), publicAddr).toMatchObject({ ok: true });
+    }
+  });
+
+  it('rejects IPv6 wildcard forms with or without brackets', () => {
+    expect(validateNetworkEndpoint('http://[::]:4731')).toMatchObject({
+      ok: false,
+      code: 'network-endpoint-invalid',
+    });
+    expect(validateNetworkEndpoint('http://::4731')).toMatchObject({
+      ok: false,
+      code: 'network-endpoint-invalid',
+    });
+  });
+
+  it('probeRemoteEngine refuses a public endpoint before making a request', async () => {
+    const fetchImpl = vi.fn(async () => response(health()));
+    const verdict = await probeRemoteEngine({ endpoint: 'http://8.8.8.8:4731', token: TOKEN, fetchImpl });
+    expect(verdict).toMatchObject({ ok: false, code: 'network-endpoint-not-private' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });
 
 describe('validateNetworkToken', () => {
@@ -72,7 +103,9 @@ describe('validateNetworkToken', () => {
 
 describe('probeRemoteEngine', () => {
   it('sends the token header to /v1/health and returns an evidence-backed remote health', async () => {
-    const fetchImpl = vi.fn(async () => response(health()));
+    const fetchImpl = vi.fn(async () =>
+      response({ ...health(), computeBackend: 'cuda', wordTimestamps: true, biasSupport: false })
+    );
     const verdict = await probeRemoteEngine({
       endpoint: 'http://192.168.1.20:4731',
       token: TOKEN,
@@ -93,6 +126,9 @@ describe('probeRemoteEngine', () => {
       status: 'ok',
       backend: 'whispercpp',
       model: 'tiny.en',
+      computeBackend: 'cuda',
+      wordTimestamps: true,
+      biasSupport: false,
     });
     expect(JSON.stringify(verdict)).not.toContain(TOKEN);
   });

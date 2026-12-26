@@ -300,6 +300,32 @@ describe('speech protocol: message types + validator', () => {
     expect(validateMessage({ ...validMessageFor('ready'), sampleRate: 0 }).ok).toBe(false);
   });
 
+  it('allows optional confidence, noSpeechProb and rms on partial and final messages', () => {
+    for (const type of ['partial', 'final']) {
+      const message = {
+        ...validMessageFor(type),
+        confidence: 0.71,
+        noSpeechProb: 0.04,
+        rms: 0.012,
+      };
+      delete message.words;
+      expect(validateMessage(message), type).toEqual({ ok: true, errors: [] });
+      // Bounds are enforced on the optional fields too.
+      expect(validateMessage({ ...message, noSpeechProb: 1.4 }).ok, type).toBe(false);
+      expect(validateMessage({ ...message, rms: -0.1 }).ok, type).toBe(false);
+    }
+    // A partial without confidence is still contract-valid.
+    const bare = validMessageFor('partial');
+    delete bare.confidence;
+    expect(validateMessage(bare).ok).toBe(true);
+  });
+
+  it('allows an optional sessionId on error messages for tuning events', () => {
+    const message = { ...validMessageFor('error'), sessionId: 'sess-42' };
+    expect(validateMessage(message)).toEqual({ ok: true, errors: [] });
+    expect(validateMessage({ ...message, sessionId: 42 }).ok).toBe(false);
+  });
+
   it('validates words[] items on a final message', () => {
     const badWord = {
       t: 'final',
@@ -389,8 +415,24 @@ describe('speech protocol: security', () => {
     expect(first).not.toBe(second);
   });
 
-  it('classifies loopback hosts', () => {
+  it('lets custom allowedOrigins restrict as well as extend loopback origins', () => {
+    const strict = ['http://127.0.0.1:4000'];
+    expect(isAllowedOrigin('http://localhost:4000', strict)).toBe(true);
+    expect(isAllowedOrigin('http://127.0.0.1:4000', strict)).toBe(true);
+    expect(isAllowedOrigin('http://localhost:4321', strict)).toBe(false);
+    expect(isAllowedOrigin('http://127.0.0.1:9999', strict)).toBe(false);
+    expect(isAllowedOrigin('https://localhost:4000', strict)).toBe(false);
+    const extended = [...ALLOWED_ORIGINS, 'https://dogfood.example.com'];
+    expect(isAllowedOrigin('https://dogfood.example.com', extended)).toBe(true);
+    expect(isAllowedOrigin('http://localhost:4321', extended)).toBe(false);
+    expect(isAllowedOrigin('http://evil.example.com', strict)).toBe(false);
+  });
+
+  it('classifies loopback hosts and bounds IPv4 octets', () => {
     expect(isLoopbackHost('127.0.0.1')).toBe(true);
+    expect(isLoopbackHost('127.255.255.255')).toBe(true);
+    expect(isLoopbackHost('127.999.999.999')).toBe(false);
+    expect(isLoopbackHost('127.0.0.256')).toBe(false);
     expect(isLoopbackHost('localhost')).toBe(true);
     expect(isLoopbackHost('0.0.0.0')).toBe(false);
     expect(isLoopbackHost('192.168.1.5')).toBe(false);

@@ -15,9 +15,11 @@ import {
   createEngineTransport,
   MAX_QUEUED_FRAMES,
   WS_TOKEN_PARAM,
+  WS_LANG_PARAM,
   onRemoteEngineMessage,
 } from '../../src/speech/engineTransport';
 import useSpeechStore, { speechDefaults } from '../../src/context/SpeechStore';
+import { capabilitiesForProviderId, deriveSuggestions } from '../../src/hooks/useSpeechRuntime';
 
 /** A recording stand-in for the browser's native WebSocket. */
 class FakeWebSocket {
@@ -120,6 +122,31 @@ describe('engineTransport', () => {
     expect(FakeWebSocket.instances[0].url).toBe(
       `ws://127.0.0.1:4731/v1/stream?${WS_TOKEN_PARAM}=${TOKEN}`
     );
+  });
+
+  it('appends a validated ?lang= when the operator set speechLocale', async () => {
+    resetStore({ enabled: true, speechLocale: 'fr-CA' });
+    installBridge();
+    const transport = createEngineTransport({ WebSocketImpl: FakeWebSocket });
+    await transport.start({ enabled: true });
+
+    expect(FakeWebSocket.instances[0].url).toBe(
+      `ws://127.0.0.1:4731/v1/stream?${WS_TOKEN_PARAM}=${TOKEN}&${WS_LANG_PARAM}=fr-CA`
+    );
+  });
+
+  it('refuses malformed speechLocale values on the WS upgrade URL', async () => {
+    for (const bad of ['fr & lang=en', 'en?x', '../../etc', '  ']) {
+      FakeWebSocket.instances = [];
+      resetStore({ enabled: true, speechLocale: bad });
+      installBridge();
+      const transport = createEngineTransport({ WebSocketImpl: FakeWebSocket });
+      await transport.start({ enabled: true });
+      expect(FakeWebSocket.instances[0].url).toBe(
+        `ws://127.0.0.1:4731/v1/stream?${WS_TOKEN_PARAM}=${TOKEN}`
+      );
+      await transport.stop();
+    }
   });
 
   it('buffers frames before open and flushes them, in order, on open', async () => {
@@ -384,5 +411,141 @@ describe('engineTransport', () => {
     expect(outcome).toEqual({ ok: true, reason: 'already-running' });
     expect(speech.start).toHaveBeenCalledTimes(2);
     expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  it('refuses a second start with a changed model or provider and stops the old engine', async () => {
+    const speech = installBridge();
+    const transport = createEngineTransport({ WebSocketImpl: FakeWebSocket });
+    await transport.start({ enabled: true, modelId: 'tiny.en', providerId: 'whispercpp' });
+
+    const outcome = await transport.start({ enabled: true, modelId: 'large-v3', providerId: 'whispercpp' });
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toBe('engine-config-changed');
+    expect(speech.stop).toHaveBeenCalledTimes(1);
+    expect(transport.getDiagnostics().state).toBe('idle');
+  });
+
+  it('an unexpected socket close marks the engine disconnected instead of silently dropping frames', async () => {
+    installBridge();
+    const transport = createEngineTransport({ WebSocketImpl: FakeWebSocket });
+    const socket = await openSocket(transport);
+    useSpeechStore.getState().setStatus('listening');
+
+    socket.onclose({ code: 1006 });
+    expect(useSpeechStore.getState().status).toBe('error');
+    expect(useSpeechStore.getState().lastError).toMatch(/lost|reconnect/i);
+    expect(transport.getDiagnostics()).toMatchObject({ state: 'idle', lastErrorCode: 1006 });
+    expect(transport.send(frame())).toBe(false);
+  });
+
+  it('derives validated remote health from ready/stats messages', async () => {
+    installBridge(vi.fn(async () => ({
+      ok: true,
+      engine: {
+        endpoint: 'http://192.168.1.5:4731',
+        token: TOKEN,
+        path: '/v1/stream',
+        remote: true,
+      },
+    })));
+    const transport = createEngineTransport({ WebSocketImpl: FakeWebSocket });
+    await transport.start({ enabled: true, where: 'network' });
+    const socket = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    socket.onopen();
+
+    socket.onmessage({ data: JSON.stringify({ t: 'ready', sessionId: 's1', model: 'tiny.en', sampleRate: 16000 }) });
+    expect(useSpeechStore.getState().health).toMatchObject({
+      remote: true,
+      status: 'ok',
+      model: 'tiny.en',
+    });
+
+    socket.onmessage({ data: JSON.stringify({
+      t: 'stats', rtf: 0.4, encodeMs: 10, decodeMs: 20, loadMs: 100, memoryMb: 512, backend: 'CUDA',
+    }) });
+    expect(useSpeechStore.getState().health).toMatchObject({
+      remote: true,
+      backend: 'CUDA',
+      rtf: 0.4,
+    });
+  });
+
+  it('a remote ready without backend preserves the probe health and still yields suggestion cards', async () => {
+    installBridge(vi.fn(async () => ({
+      ok: true,
+      engine: {
+        endpoint: 'http://192.168.1.5:4731',
+        token: TOKEN,
+        path: '/v1/stream',
+        remote: true,
+      },
+    })));
+    const transport = createEngineTransport({ WebSocketImpl: FakeWebSocket });
+    await transport.start({ enabled: true, where: 'network' });
+    const socket = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+    socket.onopen();
+    // The LAN health probe verified the backend before the WS was dialed.
+    useSpeechStore.getState().setHealth({
+      remote: true,
+      status: 'ok',
+      backend: 'whispercpp',
+      wordTimestamps: true,
+      biasSupport: true,
+    });
+
+    // The contract's `ready` has no backend field. It must not clobber the
+    // verified probe with backend:'unknown' and blank every suggestion lane.
+    socket.onmessage({ data: JSON.stringify({
+      t: 'ready', sessionId: 's1', model: 'tiny.en', sampleRate: 16000,
+    }) });
+    const health = useSpeechStore.getState().health;
+    expect(health).toMatchObject({ remote: true, backend: 'whispercpp', model: 'tiny.en' });
+
+    const lanes = capabilitiesForProviderId({ where: 'network', providerId: 'whispercpp' }, health);
+    const out = deriveSuggestions({
+      segments: [{ t: 'final', sessionId: 's1', text: 'that saved a wretch like me', tStartMs: 0, tEndMs: 1000 }],
+      lyrics: ['Amazing grace how sweet the sound', 'that saved a wretch like me'],
+      selectedIndex: 0,
+      lanes,
+      health,
+    });
+    expect(out.lyric?.match?.index).toBe(1);
+    expect(out.quote).toBeNull();
+  });
+
+  it('a throwing speech.start while already dialing detaches the zombie socket', async () => {
+    const speech = installBridge();
+    const transport = createEngineTransport({ WebSocketImpl: FakeWebSocket });
+    const socket = await openSocket(transport, speech);
+    expect(transport.send(frame(1))).toBe(true);
+
+    speech.start.mockRejectedValueOnce(new Error('start exploded'));
+    expect(await transport.start({ enabled: true })).toEqual({
+      ok: false,
+      reason: 'speech-start-failed',
+    });
+
+    expect(socket.closed).toBe(true);
+    expect(socket.onopen).toBeNull();
+    expect(socket.onmessage).toBeNull();
+    expect(socket.onerror).toBeNull();
+    expect(socket.onclose).toBeNull();
+    expect(transport.getDiagnostics()).toMatchObject({ state: 'idle' });
+    // No zombie socket may keep accepting PCM frames (only the first,
+    // pre-failure frame was flushed when the socket opened).
+    expect(transport.send(frame(2))).toBe(false);
+    expect(socket.sendCalls).toHaveLength(1);
+    await transport.stop();
+    expect(speech.stop).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the Electron bridge exists but speech.start is missing', async () => {
+    window.electronAPI = { speech: { stop: vi.fn(async () => ({})) } };
+    const transport = createEngineTransport({ WebSocketImpl: FakeWebSocket });
+    expect(await transport.start({ enabled: true })).toEqual({
+      ok: false,
+      reason: 'missing-speech-start',
+    });
+    expect(FakeWebSocket.instances).toHaveLength(0);
   });
 });

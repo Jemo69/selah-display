@@ -63,19 +63,46 @@ async function resolveIo({ execFileImpl, existsSyncImpl }) {
   };
 }
 
-const DRIVER_PATHS = Object.freeze({
-  'win32-x64': ['C:\\Windows\\System32\\nvidia-smi.exe', 'C:\\Windows\\System32\\nvcuda.dll'],
-  'win32-arm64': ['C:\\Windows\\System32\\nvidia-smi.exe', 'C:\\Windows\\System32\\nvcuda.dll'],
-  'linux-x64': ['/dev/nvidia0', '/usr/lib/x86_64-linux-gnu/libcuda.so.1'],
-  'linux-arm64': ['/dev/nvidia0', '/usr/lib/aarch64-linux-gnu/libcuda.so.1'],
-});
+/** Resolve Windows system dir from the environment, never a hardcoded drive. */
+function systemRootFor(env) {
+  const root = env?.SystemRoot || env?.WINDIR || 'C:\\Windows';
+  return root.replace(/[\\/]+$/, '');
+}
 
-const VULKAN_LOADER_PATHS = Object.freeze({
-  'win32-x64': ['C:\\Windows\\System32\\vulkan-1.dll'],
-  'win32-arm64': ['C:\\Windows\\System32\\vulkan-1.dll'],
-  'linux-x64': ['/usr/lib/x86_64-linux-gnu/libvulkan.so.1', '/usr/lib/libvulkan.so.1'],
-  'linux-arm64': ['/usr/lib/aarch64-linux-gnu/libvulkan.so.1', '/usr/lib/libvulkan.so.1'],
-});
+/** Absolute vendor tool paths — never resolve bare names from inherited PATH. */
+function vendorToolPaths(platform, env) {
+  if (platform === 'win32') {
+    const system32 = `${systemRootFor(env)}\\System32`;
+    return {
+      smi: `${system32}\\nvidia-smi.exe`,
+      vulkaninfo: `${system32}\\vulkaninfo.exe`,
+    };
+  }
+  return {
+    smi: '/usr/bin/nvidia-smi',
+    vulkaninfo: '/usr/bin/vulkaninfo',
+  };
+}
+
+/** Driver file locations (evidence only, never proof of a device). */
+function driverPathsFor(platform, arch, env) {
+  const key = `${platform}-${arch}`;
+  if (platform === 'win32') {
+    const system32 = `${systemRootFor(env)}\\System32`;
+    return [`${system32}\\nvidia-smi.exe`, `${system32}\\nvcuda.dll`];
+  }
+  if (key === 'linux-x64') return ['/dev/nvidia0', '/usr/lib/x86_64-linux-gnu/libcuda.so.1'];
+  if (key === 'linux-arm64') return ['/dev/nvidia0', '/usr/lib/aarch64-linux-gnu/libcuda.so.1'];
+  return [];
+}
+
+function vulkanLoaderPathsFor(platform, arch, env) {
+  if (platform === 'win32') return [`${systemRootFor(env)}\\System32\\vulkan-1.dll`];
+  const key = `${platform}-${arch}`;
+  if (key === 'linux-x64') return ['/usr/lib/x86_64-linux-gnu/libvulkan.so.1', '/usr/lib/libvulkan.so.1'];
+  if (key === 'linux-arm64') return ['/usr/lib/aarch64-linux-gnu/libvulkan.so.1', '/usr/lib/libvulkan.so.1'];
+  return [];
+}
 
 const METAL_FRAMEWORK = '/System/Library/Frameworks/Metal.framework';
 
@@ -103,8 +130,8 @@ export function parseCudaVersion(text) {
 /** Compare two "major.minor" version strings numerically, not lexically. */
 export function compareCudaVersions(left, right) {
   const parse = (value) => {
-    const match = String(value ?? '').match(/^(\d+)\.(\d+)$/);
-    return match ? [Number(match[1]), Number(match[2])] : null;
+    const match = String(value ?? '').match(/^(\d+)(?:\.(\d+))?$/);
+    return match ? [Number(match[1]), match[2] === undefined ? 0 : Number(match[2])] : null;
   };
   const a = parse(left);
   const b = parse(right);
@@ -113,40 +140,48 @@ export function compareCudaVersions(left, right) {
   return a[1] - b[1];
 }
 
-async function inspectCuda({ platform, arch, execFile, existsSync, checked }) {
-  const key = `${platform}-${arch}`;
-  const driverPaths = DRIVER_PATHS[key] ?? [];
+async function inspectCuda({ platform, arch, env, execFile, existsSync, checked }) {
+  const driverPaths = driverPathsFor(platform, arch, env);
   const found = driverPaths.filter((filePath) => {
     checked.push(`driver-file:${filePath}`);
     return existsSync(filePath) === true;
   });
 
-  checked.push('nvidia-smi --query-gpu');
-  const query = await runEvidence(execFile, 'nvidia-smi', [
-    '--query-gpu=name,driver_version',
-    '--format=csv,noheader',
-  ]);
-  const firstRow = query.ok ? query.stdout.split('\n').map((line) => line.trim()).find(Boolean) : null;
+  const smiPath = vendorToolPaths(platform, env).smi;
+  checked.push(`vendor-tool:${smiPath}`);
+  const smiAvailable = existsSync(smiPath) === true;
+  const firstRow = smiAvailable
+    ? await (async () => {
+        const query = await runEvidence(execFile, smiPath, [
+          '--query-gpu=name,driver_version',
+          '--format=csv,noheader',
+        ]);
+        return query.ok
+          ? query.stdout.split('\n').map((line) => line.trim()).find(Boolean) ?? null
+          : null;
+      })()
+    : null;
 
   let cudaVersion = null;
   if (firstRow) {
-    checked.push('nvidia-smi --version-header');
-    const raw = await runEvidence(execFile, 'nvidia-smi', []);
+    const raw = await runEvidence(execFile, smiPath, []);
     cudaVersion = parseCudaVersion(raw.stdout);
   }
 
   const evidence = [];
   if (firstRow) evidence.push('nvidia-smi');
   for (const filePath of found) evidence.push(`driver-file:${filePath}`);
-  const available = Boolean(firstRow || found.length > 0);
+  // Driver files alone are NOT device enumeration: CUDA is available only
+  // when the vendor tool reported an actual GPU.
+  const available = Boolean(firstRow);
 
   let reason = 'No NVIDIA driver evidence was found.';
   if (firstRow && cudaVersion) {
-    reason = `nvidia-smi reports an NVIDIA GPU and CUDA ${cudaVersion} driver support.`;
+    reason = `The NVIDIA tool reports a GPU and CUDA ${cudaVersion} driver support.`;
   } else if (firstRow) {
-    reason = 'nvidia-smi reports an NVIDIA GPU but did not state a CUDA version.';
+    reason = 'The NVIDIA tool reports a GPU but did not state a CUDA version.';
   } else if (found.length > 0) {
-    reason = 'An NVIDIA driver file is present, but nvidia-smi did not report a GPU or CUDA version.';
+    reason = 'An NVIDIA driver file is present, but no GPU was enumerated.';
   }
 
   const [gpuName = null, driverVersion = null] = firstRow
@@ -163,26 +198,30 @@ async function inspectCuda({ platform, arch, execFile, existsSync, checked }) {
   };
 }
 
-async function inspectVulkan({ platform, arch, execFile, existsSync, checked }) {
-  const key = `${platform}-${arch}`;
-  const loaderPaths = VULKAN_LOADER_PATHS[key] ?? [];
+async function inspectVulkan({ platform, arch, env, execFile, existsSync, checked }) {
+  const loaderPaths = vulkanLoaderPathsFor(platform, arch, env);
   const found = loaderPaths.filter((filePath) => {
     checked.push(`vulkan-loader:${filePath}`);
     return existsSync(filePath) === true;
   });
 
-  checked.push('vulkaninfo --summary');
-  const info = await runEvidence(execFile, 'vulkaninfo', ['--summary']);
-  const enumerated = info.ok && info.stdout.trim().length > 0;
+  const toolPath = vendorToolPaths(platform, env).vulkaninfo;
+  checked.push(`vendor-tool:${toolPath}`);
+  const enumerated = existsSync(toolPath) === true
+    ? await (async () => {
+        const info = await runEvidence(execFile, toolPath, ['--summary']);
+        return info.ok && info.stdout.trim().length > 0;
+      })()
+    : false;
 
   const evidence = [];
   if (enumerated) evidence.push('vulkaninfo');
   for (const filePath of found) evidence.push(`vulkan-loader:${filePath}`);
-  const available = enumerated || found.length > 0;
+  const available = enumerated;
 
   let reason = 'No Vulkan runtime evidence was found.';
   if (enumerated) {
-    reason = 'vulkaninfo enumerated a Vulkan instance. Device suitability was not benchmarked.';
+    reason = 'The Vulkan tool enumerated an instance. Device suitability was not benchmarked.';
   } else if (found.length > 0) {
     reason = 'A Vulkan loader is present, but no device was enumerated; a loader alone is not a usable GPU.';
   }
@@ -213,6 +252,7 @@ function inspectMetal({ platform, existsSync, checked }) {
  * @param {string} [options.arch] defaults to process.arch
  * @param {Function} [options.execFileImpl] injected command runner
  * @param {Function} [options.existsSyncImpl] injected file/device check
+ * @param {object} [options.env] environment for resolving %SystemRoot%, defaults to process.env
  * @returns {Promise<{platform: string, arch: string, backend: string,
  *                    available: boolean, reason: string, checked: string[],
  *                    backends: object}>}
@@ -222,12 +262,13 @@ export async function probeGpuCapabilities({
   arch = process.arch,
   execFileImpl,
   existsSyncImpl,
+  env = process.env,
 } = {}) {
   const io = await resolveIo({ execFileImpl, existsSyncImpl });
   const checked = [];
   const backends = {
-    cuda: await inspectCuda({ platform, arch, ...io, checked }),
-    vulkan: await inspectVulkan({ platform, arch, ...io, checked }),
+    cuda: await inspectCuda({ platform, arch, env, ...io, checked }),
+    vulkan: await inspectVulkan({ platform, arch, env, ...io, checked }),
     metal: inspectMetal({ platform, ...io, checked }),
   };
 
