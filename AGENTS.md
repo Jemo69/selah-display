@@ -31,3 +31,35 @@ and checked by the app, but the code and the orchestration stay in this repo.
 No setup step may assume the volunteer knows what an executable, a model file,
 a driver or a checksum is. Any agent working on Sermon Assist follows this rule
 and does not merge its own work.
+
+## Tool call speed
+
+An audit of this repo's session logs counted 54 hours spent waiting on tool
+calls. The two rules below come from that audit.
+
+### Check the documented paths, never scan the filesystem
+
+All runtime assets live under Electron's userData directory:
+`~/.config/Selah` on Linux, `%APPDATA%\Selah` on Windows,
+`~/Library/Application Support/Selah` on macOS. The layout, as defined in
+`main/`:
+
+- `bibles/` holds imported Bible translation files.
+- `speech-engine/bin/` holds engine binaries.
+- `speech-engine/models/` holds model weights.
+- `speech-engine/history/` and its `exports/` hold transcript history.
+- `speech-engine/downloads/` holds in-flight model downloads.
+- `backend/` holds backend data and service logs (`SELAH_DATA_DIR`).
+
+Check those paths directly. Never run `find /` or `find ~`. In this repo's
+history those calls cost 3.2 hours across 51 runs, averaged 3.8 minutes
+each, and the longest single call ran 41 minutes.
+
+### Run the test suite as configured
+
+`bun run test` runs the full suite in about 2 minutes on an idle machine.
+Do not pass `--pool`, `--maxWorkers`, or `--no-file-parallelism` to vitest.
+Measured on this repo, `--pool=threads --maxWorkers=8` took 4m03s and failed
+2 tests while the default took 1m50s and passed, and one historical run with
+`--maxWorkers=1` took 15 minutes. To run a few files, pass them after `--`:
+`bun run test -- tests/presentation.test.js`.
