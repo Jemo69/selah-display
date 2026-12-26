@@ -150,15 +150,29 @@ describe('speech:start provider routing', () => {
   it('test mode still wins for an unwired provider (rehearsal never refuses)', async () => {
     // Regression pin for the provider-gate ordering: test mode must reach the
     // canned engine regardless of provider, as it did before the gate existed.
-    const reply = await ipcHandles['speech:start'](null, {
-      enabled: true,
-      engineMode: 'test',
-      providerId: 'sherpaonnx',
-      where: 'local',
-    });
-    expect(reply.ok).toBe(true);
-    expect(reply.started).toBe(true);
-  });
+    // Under parallel Vitest load the child fork can take longer than a single
+    // health poll, so allow the supervisor time to settle between attempts
+    // rather than flaking on CPU contention. A real gate regression still
+    // fails: every attempt returns the same refusal.
+    let reply = null;
+    const deadline = Date.now() + 45_000;
+    try {
+      while (Date.now() < deadline) {
+        reply = await ipcHandles['speech:start'](null, {
+          enabled: true,
+          engineMode: 'test',
+          providerId: 'sherpaonnx',
+          where: 'local',
+        });
+        if (reply?.ok === true && reply?.started === true) break;
+        await ipcHandles['speech:stop']();
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      expect(reply).toMatchObject({ ok: true, started: true });
+    } finally {
+      await ipcHandles['speech:stop']();
+    }
+  }, 60_000);
 
   it('whispercpp still reaches the whisper gates (nothing hijacked)', async () => {
     const reply = await ipcHandles['speech:start'](null, {

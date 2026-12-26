@@ -158,10 +158,11 @@ describe('Psalms and Psalm both normalise to Psalm', () => {
     expect(resolveBookAlias('PSALMS').book).toBe('Psalm');
   });
 
-  it('the full plan example resolves: "Psalms twenty three" -> Psalm 23:1', () => {
+  it('"Psalms twenty three" resolves to chapter-only Psalm 23, never verse 1', () => {
     const suggestion = detectVerse('Psalms twenty three');
-    expect(suggestion.verse).toMatchObject({ book: 'Psalm', chapter: 23, verse: 1 });
-    expect(suggestion.verse.reference).toBe('Psalm 23:1');
+    expect(suggestion.verse).toMatchObject({ book: 'Psalm', chapter: 23, verse: null, chapterOnly: true });
+    expect(suggestion.verse.reference).toBe('Psalm 23');
+    expect(suggestion.confirmRequired).toBe(true);
     // The plural fix belongs to the table (detector 2), not the normaliser.
     expect(suggestion.detector).toBe('alias');
   });

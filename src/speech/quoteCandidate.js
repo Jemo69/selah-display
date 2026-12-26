@@ -208,11 +208,16 @@ export function looksLikeCitation(text) {
   // version matched only the digit form, so "the book of Romans chapter eight"
   // — a perfectly ordinary way to cite — sailed straight through as a quote.
   if (
-    /\b(?:chapter|chapitre|chapitre|kapitel|capítulo|capitulo|capitolo|capitolo|hoofdstuk|kapittel|capitolo)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/iu.test(value)
+    /\b(?:chapter|chapitre|kapitel|capítulo|capitulo|capitolo|hoofdstuk|kapittel)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/iu.test(value)
   ) return true;
 
-  // "the book of Romans" / "le livre de Romains"
-  if (/\b(?:the\s+)?(?:book|livre|libro|boek|buch|libro)\s+of\s+[A-Z\p{L}]{3,}/u.test(value)) return true;
+  // "the book of Romans", "le livre de Romains", "il libro di Romani",
+  // "das Buch der Römer", "het boek van Romeinen", "o livro de Romanos" —
+  // the preposition is locale-specific, so English "of" alone let other
+  // languages' citations through the quote lane.
+  if (
+    /\b(?:the\s+)?(?:book|livre|libro|boek|buch)\s+(?:of|de|du|des|del|della|der|das|van|von|di|do|da)\s+[\p{L}]{3,}/iu.test(value)
+  ) return true;
 
   if (/\b\d+:\d+\b/u.test(value)) return true;
 

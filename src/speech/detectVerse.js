@@ -65,15 +65,17 @@ function ambiguousChoice(candidates) {
 }
 
 function buildVerse(resolvedBook, parsed) {
-  const reference =
-    `${resolvedBook} ${parsed.chapter}:${parsed.verse}` +
-    `${parsed.endVerse ? `-${parsed.endVerse}` : ''}`;
+  const reference = parsed.chapterOnly
+    ? `${resolvedBook} ${parsed.chapter}`
+    : `${resolvedBook} ${parsed.chapter}:${parsed.verse}` +
+      `${parsed.endVerse ? `-${parsed.endVerse}` : ''}`;
   return {
     book: resolvedBook,
     chapter: parsed.chapter,
-    verse: parsed.verse,
+    verse: parsed.verse ?? null,
     endVerse: parsed.endVerse,
     reference,
+    chapterOnly: parsed.chapterOnly === true,
     text: null,
   };
 }
@@ -113,10 +115,13 @@ export function detectAliasReference(text, locale) {
   if (alias.ambiguous) {
     // "1 Corinthians"/"2 Corinthians" -> "1 or 2 Corinthians 5:16": the book
     // name is common to every candidate, so say it once.
-    const suffix = `${parsed.chapter}:${parsed.verse}`
-      + `${parsed.endVerse ? `-${parsed.endVerse}` : ''}`;
+    const suffix = parsed.chapterOnly
+      ? `${parsed.chapter}`
+      : `${parsed.chapter}:${parsed.verse}` + `${parsed.endVerse ? `-${parsed.endVerse}` : ''}`;
     verse.reference = `${ambiguousChoice(alias.candidates)} ${suffix}`;
-    verse.book = alias.candidates[0];
+    // Preserve the ambiguity instead of collapsing to candidates[0]: callers
+    // (stage/dismiss/resolve) must see that the book is undecided.
+    verse.book = null;
   }
   return {
     verse,
@@ -171,6 +176,19 @@ export function detectFuzzyReference(text, searchResults) {
 }
 
 function suggestion(verse, detector, matchConfidence, segmentConfidence, extra = {}) {
+  // A chapter-only citation ("Psalm 23") has no verse. Never auto-complete it
+  // to verse 1 at 0.95: return a low, confirm-required detection that fails
+  // the shared suggestion floor so no verse card is offered.
+  if (verse?.chapterOnly) {
+    return {
+      verse,
+      detector,
+      confidence: 0.3,
+      matchConfidence: 0.3,
+      confirmRequired: true,
+      ...extra,
+    };
+  }
   const confidence = combine(matchConfidence, segmentConfidence);
   if (confidence < THRESHOLDS.suggestion) return null; // confidence-gated suppression
   return {

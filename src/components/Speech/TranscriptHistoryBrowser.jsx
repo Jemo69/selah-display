@@ -442,11 +442,15 @@ const TranscriptHistoryBrowser = ({ darkMode = false }) => {
               {(selected.segments ?? []).length} segments
             </p>
             <p className={mutedClass} data-testid="history-session-wer">
-              WER:{' '}
+              Accuracy estimate (WER):{' '}
               {Number.isFinite(selected.werEstimate)
                 ? `${Math.round(selected.werEstimate * 100)}%`
                 : 'not benchmarked — no reference yet'}
             </p>
+            <details className={mutedClass} data-testid="history-technical-details">
+              <summary className="cursor-pointer font-semibold">Details for tech support</summary>
+              <p className="mt-1 break-all">Session: {selected.sessionId ?? 'unknown'} · location: {selected.where ?? 'unknown'}</p>
+            </details>
           </div>
 
           <div className="space-y-1.5">

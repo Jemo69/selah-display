@@ -22,7 +22,7 @@
  * a suggestion. A suggestion that reaches a congregation screen unreviewed is a
  * different thing entirely, and this feature will never be that thing.
  *
- * KEYBOARD. Alt+Q sends, Alt+X dismisses — declared in DEFAULT_BINDINGS so
+ * KEYBOARD. Alt+Q sends, Alt+W dismisses — declared in DEFAULT_BINDINGS so
  * they are rebindable in User Preferences, and registered HERE, by the card,
  * for as long as the card exists. With no quote on screen there is no send key
  * at all, which is the same rule the verse card follows: a press always names
@@ -57,7 +57,11 @@ const buttonClass = (darkMode, tone) => {
 
 /** Live binding with the shipped default as fallback. */
 const resolveCombo = (bindings, id) =>
-  bindings?.[id] || DEFAULT_BINDINGS[id] || '';
+  typeof bindings?.[id] === 'string' && bindings[id]
+    ? bindings[id]
+    : typeof DEFAULT_BINDINGS[id] === 'string'
+      ? DEFAULT_BINDINGS[id]
+      : '';
 
 function QuoteCardHotkeys({ sendCombo, dismissCombo, onSend, onDismiss }) {
   const sendRef = useRef(onSend);
@@ -67,26 +71,15 @@ function QuoteCardHotkeys({ sendCombo, dismissCombo, onSend, onDismiss }) {
 
   useEffect(() => {
     const manager = getHotkeyManager();
-    if (!manager) return undefined;
-
-    const send = manager.register(
-      { id: 'quoteSendToNote', combo: sendCombo, target: document.body },
-      (event) => {
-        event.preventDefault?.();
-        sendRef.current?.();
-      }
-    );
-    const dismiss = manager.register(
-      { id: 'quoteDismiss', combo: dismissCombo, target: document.body },
-      (event) => {
-        event.preventDefault?.();
-        dismissRef.current?.();
-      }
-    );
-
+    const sendHandle = manager.register(sendCombo, () => sendRef.current(), {
+      conflictBehavior: 'allow',
+    });
+    const dismissHandle = manager.register(dismissCombo, () => dismissRef.current(), {
+      conflictBehavior: 'allow',
+    });
     return () => {
-      manager.unregister?.('quoteSendToNote');
-      manager.unregister?.('quoteDismiss');
+      sendHandle.unregister();
+      dismissHandle.unregister();
     };
   }, [sendCombo, dismissCombo]);
 
@@ -107,7 +100,7 @@ const QuoteSuggestionCard = ({ darkMode = false, suggestion = null }) => {
 
   const [notice, setNotice] = useState(null);
 
-  const content = suggestion?.content ?? '';
+  const content = typeof suggestion?.content === 'string' ? suggestion.content : '';
   const muted = darkMode ? 'text-gray-400' : 'text-gray-500';
   const titleClass = 'text-[11px] font-bold uppercase tracking-wider';
 

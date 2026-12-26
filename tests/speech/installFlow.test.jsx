@@ -163,7 +163,9 @@ describe('install flow (renderer, stubbed bridge)', () => {
     expect(dropin).toHaveTextContent(MODELS_DIR);
 
     // Per-card states are honest before anything is installed.
-    expect(screen.getByTestId('speech-card-status-large-v3')).toHaveTextContent('Not installed');
+    expect(screen.getByTestId('speech-card-status-large-v3')).toHaveTextContent(
+      'Selected — not downloaded'
+    );
     expect(
       document.querySelectorAll('[data-testid^="speech-model-"]')
     ).toHaveLength(modelsForProvider('whispercpp').length);
@@ -238,7 +240,7 @@ describe('install flow (renderer, stubbed bridge)', () => {
 
     const installedCard = await screen.findByTestId('speech-install-installed');
     expect(installedCard).toHaveTextContent('Large v3 is installed');
-    expect(installedCard).toHaveTextContent('digest verified against the recorded checksum');
+    expect(installedCard).toHaveTextContent('safety check passed');
 
     fireEvent.click(screen.getByTestId('speech-install-continue'));
     const pending = screen.getByTestId('speech-install-benchmark-pending');
@@ -256,10 +258,8 @@ describe('install flow (renderer, stubbed bridge)', () => {
     expect(pending).not.toHaveTextContent(/Ready to transcribe/);
     expect(pending).not.toHaveTextContent(/is what loads/);
 
-    const benchmark = screen.getByTestId('speech-install-benchmark');
-    expect(benchmark).toBeDisabled();
-    expect(benchmark).toHaveAttribute('title', 'Benchmarking arrives in Phase 3');
-    expect(pending).toHaveTextContent(/only ever recommends/);
+    expect(screen.queryByTestId('speech-install-benchmark')).toBeNull();
+    expect(pending).toHaveTextContent(/Benchmark section/);
 
     // Nothing else fired: no uninstall, no benchmark, no extra install.
     expect(bridge.install).toHaveBeenCalledTimes(1);
@@ -395,7 +395,9 @@ describe('install flow (renderer, stubbed bridge)', () => {
     await waitFor(() =>
       expect(screen.getByTestId('speech-card-status-large-v3-q5_0')).toHaveTextContent('Installed')
     );
-    expect(screen.getByTestId('speech-card-status-large-v3')).toHaveTextContent('Not installed');
+    expect(screen.getByTestId('speech-card-status-large-v3')).toHaveTextContent(
+      'Selected — not downloaded'
+    );
     expect(screen.queryByTestId('speech-card-install-large-v3-q5_0')).not.toBeInTheDocument();
 
     const card = screen.getByTestId('speech-model-large-v3-q5_0');
@@ -441,6 +443,33 @@ describe('install flow (renderer, stubbed bridge)', () => {
     // The selection never committed.
     expect(useSpeechStore.getState().modelId).toBe('large-v3');
     expect(screen.getByTestId('speech-model-large-v3-q5_0')).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  itFlow('never calls a pin-on-first-fetch row "downloaded and verified"', async () => {
+    const bridge = createBridge({
+      ...emptyInstallState(),
+      installed: [
+        {
+          id: 'large-v3',
+          fileName: 'ggml-large-v3.bin',
+          bytes: 3110000000,
+          digestRecorded: false,
+          sizeMatchesRecord: false,
+          source: 'drop-in',
+        },
+      ],
+    });
+    window.electronAPI = { speech: bridge };
+
+    renderPrefs();
+    await waitFor(() => expect(screen.getByTestId('speech-install-installed')).toBeInTheDocument());
+    expect(screen.getByTestId('speech-install-installed')).toHaveTextContent('safety check pinned on first use');
+
+    fireEvent.click(screen.getByTestId('speech-install-continue'));
+    const pending = screen.getByTestId('speech-install-benchmark-pending');
+    expect(pending).toHaveTextContent('Large v3 is downloaded');
+    expect(pending).not.toHaveTextContent('downloaded and verified');
+    expect(pending).toHaveTextContent(/safety check runs the first time/i);
   });
 
   itFlow('never renders a dead benchmark control or an extra speech-model card', async () => {

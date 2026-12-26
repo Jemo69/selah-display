@@ -26,6 +26,7 @@ import useSpeechStore from '../../context/SpeechStore';
 import useLyricsStore from '../../context/LyricsStore';
 import useSpeechRuntimeStore from '../../context/SpeechRuntimeStore';
 import { capabilitiesForProviderId, deriveSuggestions } from '../../hooks/useSpeechRuntime';
+import { gateSegment } from '../../speech';
 import { useCurrentBibleReference, useVerseSearchWorker, resolveSpeechLocale } from '../../hooks/useVerseSearchWorker';
 import { recordTuningEvent } from '../../speech/tuningData.js';
 import NextLyricSuggestion from './NextLyricSuggestion';
@@ -79,6 +80,8 @@ const SuggestionLanes = ({ darkMode = false, cardClass, titleClass }) => {
   const lanes = capabilitiesForProviderId({
     where, providerId, cloudProviderId,
     quoteProviderId, quoteConsented, quoteKeyReady,
+    // Live engine capabilities override the conservative static catalog.
+    health,
   });
 
   // Phase 1 — detector 3's off-thread index. `verseLane` gates it, so a
@@ -86,7 +89,15 @@ const SuggestionLanes = ({ darkMode = false, cardClass, titleClass }) => {
   // reference is what gives the scorer its upcoming-verse prior, and it is read
   // from the same state the card renders from, so the prior and the display
   // cannot disagree.
-  const transcript = segments.map((segment) => segment?.text || '').join(' ').slice(-600);
+  // Only segments that cleared the hallucination gates may feed detector 3.
+  // A gate-discarded sentence in the tail must not resurrect as a sendable
+  // verse card through the worker's precomputed score (deriveSuggestions
+  // applies the same filter to detectors 1 and 2).
+  const transcript = segments
+    .filter((segment) => segment && gateSegment(segment).ok)
+    .map((segment) => (typeof segment.text === 'string' ? segment.text : ''))
+    .join(' ')
+    .slice(-600);
   const sessionId = segments.at(-1)?.sessionId ?? null;
   const lastSuggestionRef = useRef('');
   const currentReference = useCurrentBibleReference();

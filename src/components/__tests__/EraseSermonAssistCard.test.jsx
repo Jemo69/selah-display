@@ -12,8 +12,14 @@ import '@testing-library/jest-dom/vitest';
 import EraseSermonAssistCard from '@/components/Speech/EraseSermonAssistCard';
 import useSpeechStore, { speechDefaults } from '@/context/SpeechStore';
 
+const ORIGINAL_CLEAR = useSpeechStore.getState().clearBenchmarkResults;
+
 const resetStore = () => {
-  useSpeechStore.setState({ ...speechDefaults(), benchmarkRunningId: null });
+  useSpeechStore.setState({
+    ...speechDefaults(),
+    clearBenchmarkResults: ORIGINAL_CLEAR,
+    benchmarkRunningId: null,
+  });
 };
 
 /** A preview reply as main builds it. */
@@ -218,6 +224,31 @@ describe('EraseSermonAssistCard', () => {
       );
     });
     expect(uninstall).toHaveBeenCalledWith({ confirm: true });
+  });
+
+  it('checks reply.ok (not just errorCount) and still clears renderer data on failure', async () => {
+    useSpeechStore.getState().recordBenchmarkResult({
+      measured: true,
+      modelId: 'large-v3',
+      wer: 0.04,
+      rtf: 0.5,
+    });
+    installBridge(async (payload) =>
+      payload?.confirm
+        ? { ok: false, errorCount: 0, message: 'The erase was refused by the operating system.' }
+        : previewOf()
+    );
+    render(<EraseSermonAssistCard />);
+
+    fireEvent.click(screen.getByTestId('erase-preview'));
+    await waitFor(() => expect(screen.getByTestId('erase-start')).toBeInTheDocument());
+    fireEvent.click(screen.getByTestId('erase-start'));
+    fireEvent.click(screen.getByTestId('erase-confirm'));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('erase-error')).toHaveTextContent(/refused by the operating system/i)
+    );
+    expect(useSpeechStore.getState().benchmarkResults).toHaveLength(0);
   });
 
   it('“nothing to remove” is a normal answer, and offers no delete button', async () => {

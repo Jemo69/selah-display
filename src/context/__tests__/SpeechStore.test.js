@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import useSpeechStore, { speechDefaults } from '../SpeechStore';
+import { modelsForProvider } from 'shared/speech';
 
 const STORAGE_KEY = 'speech-store';
 
@@ -42,6 +43,7 @@ describe('SpeechStore', () => {
       expect(state.cloudProviderId).toBeNull();
       expect(state.networkEndpoint).toBeNull();
       expect(state.historyEnabled).toBe(true);
+      expect(state.redactionEnabled).toBe(true);
       expect(state.status).toBe('idle');
       expect(state.health).toBeNull();
       expect(state.lastError).toBeNull();
@@ -229,6 +231,75 @@ describe('SpeechStore', () => {
 
       const fresh = await importFreshStore();
       expect(fresh.getState().ui.showEngineErrors).toBe(true);
+    });
+
+    it('persists speechLocale, quoteProviderId and redactionEnabled but never quote consent or the network token', async () => {
+      const state = useSpeechStore.getState();
+      state.setSpeechLocale('fr');
+      state.setQuoteProviderId('ollama');
+      state.setQuoteConsented(true);
+      state.setNetworkToken('a'.repeat(64));
+      state.setRedactionEnabled(false);
+
+      const persisted = JSON.parse(localStorage.getItem(STORAGE_KEY));
+      expect(persisted.state).toMatchObject({
+        speechLocale: 'fr',
+        quoteProviderId: 'ollama',
+        redactionEnabled: false,
+      });
+      expect(persisted.state).not.toHaveProperty('quoteConsented');
+      expect(persisted.state).not.toHaveProperty('networkToken');
+
+      const fresh = await importFreshStore();
+      expect(fresh.getState().speechLocale).toBe('fr');
+      expect(fresh.getState().quoteProviderId).toBe('ollama');
+      expect(fresh.getState().quoteConsented).toBe(false);
+      expect(fresh.getState().redactionEnabled).toBe(false);
+    });
+
+    it('resets quoteKeyReady alongside consent when the quote provider changes', () => {
+      const state = useSpeechStore.getState();
+      state.setQuoteProviderId('ollama');
+      state.setQuoteConsented(true);
+      state.setQuoteKeyReady(true);
+      expect(useSpeechStore.getState().quoteKeyReady).toBe(true);
+
+      state.setQuoteProviderId('openai');
+      expect(useSpeechStore.getState()).toMatchObject({
+        quoteProviderId: 'openai',
+        quoteConsented: false,
+        quoteKeyReady: false,
+      });
+    });
+
+    it('nulls benchmark metrics when a persisted row was not measured', async () => {
+      localStorage.clear();
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({
+          state: {
+            benchmarkResults: [{ modelId: 'large-v3', measured: false, wer: 0.01, rtf: 0.2 }],
+          },
+          version: 0,
+        })
+      );
+      const fresh = await importFreshStore();
+      expect(fresh.getState().benchmarkResults[0]).toMatchObject({
+        measured: false,
+        wer: null,
+        rtf: null,
+      });
+    });
+
+    it('validates the model id when the provider changes', () => {
+      const state = useSpeechStore.getState();
+      expect(state.modelId).toBe('large-v3');
+      state.setProviderId('sherpaonnx');
+      expect(useSpeechStore.getState().providerId).toBe('sherpaonnx');
+      expect(useSpeechStore.getState().modelId).not.toBe('large-v3');
+      expect(useSpeechStore.getState().modelId).toBe(
+        modelsForProvider('sherpaonnx')[0].id
+      );
     });
 
     it('keeps runtime status out of storage across a restart', async () => {

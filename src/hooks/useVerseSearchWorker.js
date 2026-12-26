@@ -49,6 +49,31 @@ import { THRESHOLDS } from '../speech';
 const SEARCH_DEBOUNCE_MS = 350;
 
 /**
+ * Stable identity for a Bible corpus, independent of object identity.
+ * `postMessage` structured-clones the corpus into a fresh object on every
+ * send, so comparing objects would rebuild the ~31k-verse index on every
+ * debounce instead of once per translation.
+ */
+export function corpusVersion(bible) {
+  if (!bible || typeof bible !== 'object') return '';
+  const version = [bible.version, bible.revision, bible.updatedAt, bible.hash]
+    .find((value) => typeof value === 'string' && value.trim()) ?? '';
+  const id =
+    (typeof bible.id === 'string' && bible.id.trim()) ||
+    (typeof bible.name === 'string' && bible.name.trim()) ||
+    '';
+  return id ? `${id}|${version}` : '';
+}
+
+/** Stable identity for the whole local Bible library. */
+export function libraryVersion(bibles) {
+  return Object.entries(bibles ?? {})
+    .map(([id, bible]) => `${id}:${corpusVersion(bible)}`)
+    .sort()
+    .join('|');
+}
+
+/**
  * The locale the spoken citation vocabulary should use (Phase 3).
  *
  * Precedence, in order:
@@ -93,48 +118,76 @@ export function resolveSpeechLocale(override = null) {
  * @returns {{results: Array, searching: boolean, searchingBibleId: string|null}}
  */
 export function useVerseSearchWorker({ enabled = false, transcript = '', currentReference = null } = {}) {
-  const [results, setResults] = useState([]);
+  // A tagged reply: results are only exposed when their query AND request id
+  // still match the current transcript. A scoring result carries a numeric
+  // `score`, so letting an in-flight answer from an earlier final survive a
+  // transcript change can flash the previous verse card on unrelated speech.
+  const [reply, setReply] = useState(null);
   const [searching, setSearching] = useState(false);
 
   const workerRef = useRef(null);
   const bibles = useBibleStore((state) => state.bibles);
   const activeBibleId = useBibleStore((state) => state.activeBibleId);
   const lastSentRef = useRef(null);
+  const lastCorpusRef = useRef(null);
+  const requestSeqRef = useRef(0);
+  const latestRequestRef = useRef(null);
+
+  const clearReply = useCallback(() => {
+    latestRequestRef.current = null;
+    setReply(null);
+    setSearching(false);
+  }, []);
 
   /** Build the worker lazily — never on mount, never while disabled. */
   const ensureWorker = useCallback(() => {
     if (workerRef.current) return workerRef.current;
 
+    if (typeof Worker !== 'function') return null;
     const worker = new Worker(
       new URL('../workers/verseSearch.worker.js', import.meta.url),
       { type: 'module' }
     );
     worker.onmessage = (event) => {
-      // A null reply is the contract's "nothing matched" answer, not an error.
-      setResults(Array.isArray(event.data) ? event.data : []);
+      // The worker echoes `requestId` on every reply, so an out-of-order or
+      // delayed reply from an earlier transcript can never be paired with the
+      // newer query (no FIFO shifting). A null `results` is "nothing matched".
+      const payload = event?.data;
+      const latest = latestRequestRef.current;
+      if (!latest || !payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+      if (payload.requestId !== latest.id) return;
+      setReply({
+        requestId: latest.id,
+        query: latest.query,
+        items: Array.isArray(payload.results) ? payload.results : [],
+      });
       setSearching(false);
     };
     worker.onerror = () => {
       // Silence is always an acceptable outcome on a sanctuary screen. A worker
       // that dies must leave the rail working with whatever it already had,
       // never take the lane down mid-sermon.
+      latestRequestRef.current = null;
+      setReply(null);
       setSearching(false);
-      setResults([]);
     };
     workerRef.current = worker;
     return worker;
   }, []);
 
   useEffect(() => {
+    // Invalidate any in-flight answer from a previous transcript immediately,
+    // before the debounce, so its score cannot be trusted on the new final.
+    clearReply();
     if (!enabled) {
-      setResults([]);
-      setSearching(false);
       lastSentRef.current = null;
+      lastCorpusRef.current = null;
       return undefined;
     }
     if (!transcript || transcript.trim().length === 0 || !activeBibleId) {
-      setResults([]);
-      setSearching(false);
+      // Clearing results invalidates the dedupe key: the same transcript after
+      // an empty one must be searched again, not mistaken for a repeat.
+      lastSentRef.current = null;
       return undefined;
     }
 
@@ -144,32 +197,47 @@ export function useVerseSearchWorker({ enabled = false, transcript = '', current
       // has no local text, so detector 3 cannot run against it — and must say so
       // by producing nothing rather than by guessing.
       if (!bible || !Array.isArray(bible.books)) {
-        setResults([]);
-        setSearching(false);
+        clearReply();
+        lastCorpusRef.current = null;
         return;
       }
 
-      const payload = `${activeBibleId}:${currentReference ?? ''}:${transcript}`;
+      const activeKey = corpusVersion(bible);
+      const libraryKey = libraryVersion(bibles);
+      const corpusChanged =
+        !lastCorpusRef.current ||
+        lastCorpusRef.current.activeKey !== activeKey ||
+        lastCorpusRef.current.libraryKey !== libraryKey;
+      const payload = `${activeBibleId}:${activeKey}:${libraryKey}:${currentReference ?? ''}:${transcript}`;
       if (lastSentRef.current === payload) return;
       lastSentRef.current = payload;
 
       const worker = ensureWorker();
+      if (!worker) {
+        clearReply();
+        return;
+      }
+      const request = { id: ++requestSeqRef.current, query: transcript };
+      latestRequestRef.current = request;
       setSearching(true);
       worker.postMessage({
-        currentBible: bible,
+        requestId: request.id,
+        // Send the full corpus only when the active translation or the library
+        // actually changed. Every later debounce reuses the worker's index.
+        ...(corpusChanged
+          ? { currentBible: bible, allBibles: bibles, refreshBibles: true }
+          : {}),
         query: transcript,
         currentReference,
-        allBibles: bibles,
         maxResults: THRESHOLDS.verseSearch.maxResults,
         minScore: THRESHOLDS.verseSearch.minScore,
         minMatches: THRESHOLDS.verseSearch.minMatches,
-        // First message for this corpus: the worker has no cache to serve from.
-        refreshBibles: true,
       });
+      if (corpusChanged) lastCorpusRef.current = { activeKey, libraryKey };
     }, SEARCH_DEBOUNCE_MS);
 
     return () => clearTimeout(handle);
-  }, [enabled, transcript, currentReference, bibles, activeBibleId, ensureWorker]);
+  }, [enabled, transcript, currentReference, bibles, activeBibleId, ensureWorker, clearReply]);
 
   // Terminate on unmount and on feature-off. An orphaned worker holds an
   // inverted index — real memory — and nothing would ever ask it a question
@@ -179,14 +247,25 @@ export function useVerseSearchWorker({ enabled = false, transcript = '', current
       workerRef.current?.terminate();
       workerRef.current = null;
       lastSentRef.current = null;
+      lastCorpusRef.current = null;
+      clearReply();
     }
     return undefined;
-  }, [enabled]);
+  }, [enabled, clearReply]);
 
   useEffect(() => () => {
     workerRef.current?.terminate();
     workerRef.current = null;
+    lastSentRef.current = null;
+    lastCorpusRef.current = null;
   }, []);
+
+  // Render-time guard: even before the effect clears state, a reply tagged
+  // with an older query is never exposed to deriveSuggestions().
+  const results =
+    reply && reply.query === transcript && reply.requestId === latestRequestRef.current?.id
+      ? reply.items
+      : [];
 
   return { results, searching, searchingBibleId: activeBibleId ?? null };
 }

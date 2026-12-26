@@ -508,6 +508,24 @@ describe('AudioSourcePicker', () => {
     expect(media.getUserMedia).not.toHaveBeenCalled();
   });
 
+  it('empty state offers a working Retry button', async () => {
+    const media = installMediaMocks({ inputs: [], permission: 'prompt' });
+    installWebAudioMocks();
+    resetStore({ enabled: true });
+    stubPermissions('granted');
+
+    render(<AudioSourcePicker />);
+    fireEvent.click(screen.getByTestId('audio-source-choose'));
+    await waitFor(() => expect(screen.getByTestId('audio-source-empty')).toBeInTheDocument());
+    const callsBefore = media.enumerateDevices.mock.calls.length;
+
+    fireEvent.click(screen.getByTestId('audio-source-retry'));
+    await flushMicrotasks();
+
+    expect(media.enumerateDevices.mock.calls.length).toBeGreaterThan(callsBefore);
+    expect(screen.getByTestId('audio-source-empty')).toBeInTheDocument();
+  });
+
   it('keeps the "Choose audio source" button when a granted answer carries no labels', async () => {
     // Electron's permission CHECK handler answers yes for the control window
     // before Chromium has granted anything, and Chromium blanks every label
