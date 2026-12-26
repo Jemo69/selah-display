@@ -206,3 +206,72 @@ test('progress is emitted at each real boundary, not as a progress bar for ficti
     'stopping',
   ]);
 });
+
+test('an already-aborted signal stops the matrix before any model starts', async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const fakes = rig();
+  const outcome = await runAutoModelSelection({
+    candidateIds: ['big', 'small'],
+    models: MODELS,
+    ...fakes,
+    signal: controller.signal,
+  });
+
+  assert.equal(outcome.aborted, true);
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.code, 'aborted');
+  assert.equal(fakes.events.length, 1, 'only the final stop boundary runs');
+  assert.equal(fakes.events[0], 'stop');
+});
+
+test('shouldAbort during a benchmark halts the matrix before the next model loads', async () => {
+  let abortFlag = false;
+  const fakes = rig({
+    benchmark: (id) => {
+      abortFlag = true;
+      return row(id, 0.05, 0.7);
+    },
+  });
+  const outcome = await runAutoModelSelection({
+    candidateIds: ['big', 'small'],
+    models: MODELS,
+    ...fakes,
+    shouldAbort: () => abortFlag,
+  });
+
+  assert.equal(outcome.aborted, true);
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.code, 'aborted');
+  assert.equal(fakes.events.includes('start:small'), false, 'no new model starts after abort');
+  assert.deepEqual(fakes.events, [
+    'verify:big',
+    'stop',
+    'start:big',
+    'benchmark:big',
+    'stop',
+    'stop',
+  ]);
+  assert.equal(outcome.results.length, 1, 'no selection is applied');
+});
+
+test('an AbortSignal during verification prevents the next start and still stops', async () => {
+  const controller = new AbortController();
+  const fakes = rig({
+    verify: (id) => {
+      if (id === 'small') controller.abort();
+      return { ok: true, verified: true };
+    },
+  });
+  const outcome = await runAutoModelSelection({
+    candidateIds: ['big', 'small'],
+    models: MODELS,
+    ...fakes,
+    signal: controller.signal,
+  });
+
+  assert.equal(outcome.aborted, true);
+  assert.equal(outcome.ok, false);
+  assert.equal(fakes.events.includes('start:small'), false);
+  assert.equal(fakes.events[fakes.events.length - 1], 'stop');
+});

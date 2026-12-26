@@ -50,8 +50,8 @@ import {
   isLoopbackHost,
 } from '../shared/speech/protocol.js';
 import { createMessageBus } from './bus.js';
-import { createFakeEngine } from './fakeEngine.js';
 import { runBenchmark, BenchmarkCancelled } from './benchmark.js';
+import { computeBackendOf } from './computeBackend.js';
 
 /** The only host this engine ever binds by default. Loopback, always. */
 export const DEFAULT_BIND_HOST = '127.0.0.1';
@@ -140,10 +140,10 @@ export function assertBindHost(host, { allowLan = false, token = null } = {}) {
         'unless --allow-lan (or LD_SPEECH_ALLOW_LAN=1) is explicitly set with a token'
     );
   }
-  if (typeof token !== 'string' || token.length < 16) {
+  if (typeof token !== 'string' || token.length < 32) {
     throw new Error(
-      'speech-engine: --allow-lan requires an explicit LD_SPEECH_TOKEN (or --token) ' +
-        'of at least 16 characters — no generated fallback for a LAN bind'
+      'speech-engine: --allow-lan requires an explicit LD_SPEECH_TOKEN ' +
+        'of at least 32 characters — no generated fallback for a LAN bind'
     );
   }
 
@@ -165,19 +165,83 @@ export function assertLoopbackBindHost(host) {
 }
 
 /**
- * Timing-safe token comparison (length leak is harmless; value leak is not).
- * Exported for the WebSocket upgrade in wsTransport.js, which gates on the
- * `?token=` query parameter with the SAME compare the REST header uses.
+ * Timing-safe token comparison with no length leak: both inputs are hashed to
+ * a fixed 32-byte digest before `timingSafeEqual`. Exported for the WebSocket
+ * upgrade in wsTransport.js, which gates on the `?token=` query parameter with
+ * the SAME compare the REST header uses.
  *
  * @param {unknown} provided
  * @param {unknown} expected
  * @returns {boolean}
  */
 export function tokenMatches(provided, expected) {
-  const a = Buffer.from(String(provided), 'utf8');
-  const b = Buffer.from(String(expected), 'utf8');
-  if (a.length !== b.length) return false;
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false;
+  const a = crypto.createHash('sha256').update(provided, 'utf8').digest();
+  const b = crypto.createHash('sha256').update(expected, 'utf8').digest();
   return crypto.timingSafeEqual(a, b);
+}
+
+/** Is `address` a loopback peer? Tolerates IPv4-mapped spellings. */
+export function isLoopbackPeer(address) {
+  if (typeof address !== 'string') return false;
+  const normalized = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address;
+  return isLoopbackHost(normalized);
+}
+
+/** The peer gate shared by REST and WebSocket — LAN peers need the opt-in. */
+export function isPeerAllowed(address, allowLan = false) {
+  return allowLan === true || isLoopbackPeer(address);
+}
+
+/** Failed-auth attempts allowed per peer before a short lockout. */
+export const AUTH_FAIL_LIMIT = 10;
+export const AUTH_FAIL_WINDOW_MS = 60_000;
+
+/**
+ * Simple per-peer failed-auth rate limiter, shared by the REST and WS gates.
+ * Successful auth resets the counter, so an occasional typo never locks out a
+ * legitimate operator while a brute-force stream gets 429s.
+ */
+export function createAuthRateLimiter({ limit = AUTH_FAIL_LIMIT, windowMs = AUTH_FAIL_WINDOW_MS } = {}) {
+  /** @type {Map<string, {count: number, until: number}>} */
+  const failures = new Map();
+  const keyOf = (peer) => String(peer || 'unknown');
+
+  return {
+    isBlocked(peer) {
+      const entry = failures.get(keyOf(peer));
+      if (!entry) return false;
+      if (Date.now() >= entry.until) {
+        failures.delete(keyOf(peer));
+        return false;
+      }
+      return entry.count >= limit;
+    },
+    recordFailure(peer) {
+      const key = keyOf(peer);
+      const now = Date.now();
+      const entry = failures.get(key);
+      if (!entry || now >= entry.until) {
+        failures.set(key, { count: 1, until: now + windowMs });
+        return 1 >= limit;
+      }
+      entry.count += 1;
+      return entry.count >= limit;
+    },
+    reset(peer) {
+      failures.delete(keyOf(peer));
+    },
+  };
+}
+
+/**
+ * Origin check when the caller explicitly passed `allowedOrigins`: exact match,
+ * not protocol.js's loopback-wide default. `undefined` Origin (non-browser
+ * client) still reaches the token gate.
+ */
+export function isExactAllowedOrigin(origin, allowedOrigins) {
+  if (origin === undefined) return true;
+  return Array.isArray(allowedOrigins) && allowedOrigins.includes(origin);
 }
 
 function sendJson(res, status, payload, extraHeaders = {}) {
@@ -260,13 +324,15 @@ function pcmFrames(pcm, frameBytes = 3200) {
  * than adding a second shape to every driver. Without this, the first real
  * benchmark reported `measured:true, wer:1` because no text was ever read.
  */
-function benchmarkEngineAdapter(engine) {
+export function benchmarkEngineAdapter(engine) {
   if (!engine || typeof engine.transcribe !== 'function' || typeof engine.createSession !== 'function') {
     return engine;
   }
   return {
     kind: engine.kind,
-    backend: engine.backend,
+    // Compute backend for benchmark rows, separate from the provider name.
+    backend: computeBackendOf(engine),
+    provider: engine.backend ?? null,
     ...(typeof engine.loadModel === 'function' ? { loadModel: engine.loadModel.bind(engine) } : {}),
     async transcribe({ pcm } = {}) {
       const frames = pcmFrames(pcmBuffer(pcm));
@@ -277,12 +343,26 @@ function benchmarkEngineAdapter(engine) {
           sessionId: opened.session.sessionId,
           frames,
         });
-        const text = (result?.messages || [])
+        const messages = result?.messages || [];
+        // A driver `error` message is a FAILED measurement, never an empty
+        // transcript: scoring '' against the reference produced wer: 1 and
+        // made an engine failure look like a measured result.
+        const failure = messages.find((message) => message?.t === 'error');
+        if (failure) {
+          const error = new Error('benchmark transcription failed');
+          error.code = String(failure.code || 'transcribe-failed');
+          throw error;
+        }
+        const text = messages
           .filter((message) => message?.t === 'final')
           .map((message) => message.text)
           .join(' ')
           .trim();
-        return { text, backend: engine.backend };
+        return {
+          text,
+          backend: computeBackendOf(engine),
+          provider: engine.backend ?? null,
+        };
       } finally {
         try { engine.closeSession(opened.session.sessionId); } catch { /* best effort */ }
       }
@@ -299,12 +379,13 @@ function benchmarkEngineAdapter(engine) {
  * @param {string} [options.host=DEFAULT_BIND_HOST] bind host — loopback unless
  *   `allowLan` was explicitly set.
  * @param {boolean} [options.allowLan=false] trusted-LAN opt-in; requires a token.
- * @param {object} [options.engine] engine implementation (defaults to fake).
+ * @param {object} options.engine explicit engine implementation — no silent fake.
  * @param {{api:number, minor:number}} [options.apiVersion] version reported
  *   by GET /v1/health (overridable so compatibility tests can fake a major).
  * @param {readonly string[]} [options.allowedOrigins]
  * @param {object} [options.bus] message bus (defaults to a fresh one).
  * @returns {{ bus: object, engine: object, server: import('node:http').Server,
+ *             authLimiter: object,
  *             listen: (port?: number, host?: string) => Promise<{port:number, host:string}>,
  *             close: () => Promise<void>,
  *             address: () => {host:string, port:number}|null }}
@@ -316,20 +397,27 @@ export function createSpeechEngineServer(options = {}) {
     allowLan = false,
     engine = null,
     apiVersion = SPEECH_PROTOCOL_VERSION,
-    allowedOrigins = ALLOWED_ORIGINS,
+    allowedOrigins,
     bus = createMessageBus(),
     server: existingServer = null,
   } = options;
 
   if (typeof token !== 'string' || token.length < 16) {
-    throw new Error('speech-engine: a token of at least 16 characters is required (x-ld-speech-token)');
+    throw new Error('speech-engine: a token of at least 16 characters is required (LD_SPEECH_TOKEN)');
+  }
+  if (!engine) {
+    throw new Error(
+      'speech-engine: an explicit engine is required — no silent fake fallback. ' +
+        'Pass --engine=fake explicitly for canned test mode.'
+    );
   }
 
   // Fails fast (and loudly) on any non-loopback host, at construction time.
   // The LAN opt-in is explicit and token-gated — a host string alone is never
   // enough to widen the bind.
   const bindHost = assertBindHost(host, { allowLan, token });
-  const activeEngine = engine || createFakeEngine({ bus });
+  const activeEngine = engine;
+  const authLimiter = createAuthRateLimiter();
 
   /**
    * Live benchmark runs, keyed by model. The value is a plain `{ cancelled }`
@@ -373,7 +461,9 @@ export function createSpeechEngineServer(options = {}) {
     const origin = req.headers.origin;
     const originAllowed = allowLan
       ? isLanAllowedOrigin(origin)
-      : isAllowedOrigin(origin, allowedOrigins);
+      : (allowedOrigins !== undefined
+          ? isExactAllowedOrigin(origin, allowedOrigins)
+          : isAllowedOrigin(origin, ALLOWED_ORIGINS));
 
     // 1. Origin gate — before anything else, and including preflight.
     //    The trusted-LAN opt-in accepts any http(s) Origin; the token gate
@@ -383,26 +473,46 @@ export function createSpeechEngineServer(options = {}) {
       return;
     }
 
-    const url = new URL(req.url || '/', `http://${DEFAULT_BIND_HOST}`);
+    // 2. REST peer gate — matches the WebSocket peer gate: LAN peers are
+    //    refused even with the right token unless --allow-lan was set.
+    const peer = req.socket?.remoteAddress;
+    if (!isPeerAllowed(peer, allowLan)) {
+      sendJson(res, 403, { error: 'non-loopback-peer' });
+      return;
+    }
+
+    let url;
+    try {
+      url = new URL(req.url || '/', `http://${DEFAULT_BIND_HOST}`);
+    } catch {
+      sendJson(res, 400, { error: 'bad-request-target' });
+      return;
+    }
     const cors = corsHeaders(origin);
 
-    // 2. CORS preflight: origin-checked, token-less by browser design.
+    // 3. CORS preflight: origin-checked, token-less by browser design.
     if (req.method === 'OPTIONS') {
       res.writeHead(204, cors);
       res.end();
       return;
     }
 
-    // 3. Token gate — every real request, no exceptions.
+    // 4. Token gate — every real request, no exceptions, rate-limited.
+    if (authLimiter.isBlocked(peer)) {
+      sendJson(res, 429, { error: 'too-many-failed-auth' }, cors);
+      return;
+    }
     const provided = req.headers[TOKEN_HEADER];
     if (provided === undefined || provided === '') {
       sendJson(res, 401, { error: 'missing-token' }, cors);
       return;
     }
     if (!tokenMatches(provided, token)) {
+      authLimiter.recordFailure(peer);
       sendJson(res, 403, { error: 'invalid-token' }, cors);
       return;
     }
+    authLimiter.reset(peer);
 
     // 4. Routes (ENGINE_ROUTES / ENGINE_HTTP_METHODS from the contract).
     const pathname = url.pathname;
@@ -529,6 +639,18 @@ export function createSpeechEngineServer(options = {}) {
       // its hand-verified transcript; a missing transcript is refused rather
       // than guessed, because scoring against an invented reference would
       // produce a confident, meaningless number.
+      const id = benchmarkTaskId(body?.modelId);
+      // One benchmark per model at a time: a second concurrent run would
+      // overwrite the first run's cancel token and leave one of them uncancellable.
+      if (benchmarkCancels.has(id)) {
+        sendJson(res, 409, { error: 'benchmark-already-running', modelId: body?.modelId ?? null }, cors);
+        return;
+      }
+      // Own this exact token object: `finally` only deletes it if it is still
+      // the one registered for `id`, so a run for model A can never delete
+      // model B's in-flight cancel token.
+      const cancelToken = { cancelled: false };
+      benchmarkCancels.set(id, cancelToken);
       let outcome;
       try {
         outcome = await runBenchmark({
@@ -539,11 +661,9 @@ export function createSpeechEngineServer(options = {}) {
             // Progress rides the message bus, so a subscriber on any transport
             // (WebSocket, or the parent-process mirror) sees the stages.
             //
-            // `stage` is passed as a FIELD rather than spread into the message:
-            // MESSAGE_SCHEMAS.progress validates strictly and knows receivedBytes /
-            // totalBytes / mbps, so an extra `stage` key would be rejected — and
-            // a swallowed rejection here is exactly how a benchmark would end
-            // up looking like a silent hang.
+            // `stage` is an additive field: MESSAGE_SCHEMAS.progress ignores
+            // unknown keys, so extra stage detail rides along without failing
+            // validation (a swallowed rejection here would look like a hang).
             const taskId = `benchmark:${body?.modelId ?? 'unknown'}`;
             try {
               bus.emit({
@@ -558,13 +678,7 @@ export function createSpeechEngineServer(options = {}) {
               /* an invalid progress message must never fail the run */
             }
           },
-          cancel: (() => {
-            // Create the token on first use so the cancel path and this path
-            // share one object; without it, cancel would never be seen.
-            const id = benchmarkTaskId(body?.modelId);
-            if (!benchmarkCancels.has(id)) benchmarkCancels.set(id, { cancelled: false });
-            return benchmarkCancels.get(id);
-          })(),
+          cancel: cancelToken,
         });
       } catch (error) {
         if (error instanceof BenchmarkCancelled || error?.cancelled) {
@@ -573,10 +687,12 @@ export function createSpeechEngineServer(options = {}) {
         }
         sendJson(res, 500, { error: 'benchmark-failed', modelId: body?.modelId ?? null }, cors);
         return;
+      } finally {
+        // ALWAYS release our own token — including cancel and error paths. A
+        // stale cancelled token left in the map would silently kill the next
+        // run; only delete when this run still owns the slot.
+        if (benchmarkCancels.get(id) === cancelToken) benchmarkCancels.delete(id);
       }
-      // Release the token so a later run starts clean, and a stale cancel from
-      // a previous run cannot silently kill the next one.
-      benchmarkCancels.delete(benchmarkTaskId(body?.modelId));
       sendJson(res, 200, { ok: true, ...outcome }, cors);
       return;
     }
@@ -614,7 +730,12 @@ export function createSpeechEngineServer(options = {}) {
     const pattern = new RegExp(`^${escapeRegExp(prefix)}([^/]+)${escapeRegExp(suffix)}$`);
     return (pathname) => {
       const match = pattern.exec(pathname);
-      return match ? decodeURIComponent(match[1]) : null;
+      if (!match) return null;
+      try {
+        return decodeURIComponent(match[1]);
+      } catch {
+        return null; // malformed percent-encoding -> 404, never a 500
+      }
     };
   };
 
@@ -626,13 +747,14 @@ export function createSpeechEngineServer(options = {}) {
     bus,
     engine: activeEngine,
     server,
+    authLimiter,
     /**
-     * Phase 3 benchmark control. `runBenchmark` is the pure entry point for
-     * callers holding a clip; these are the server-side handles for cancel and
-     * for reporting whether anything is currently running.
+     * Phase 3 benchmark control. `runBenchmark` goes through the SAME adapter
+     * as POST /v1/benchmark so a direct caller cannot get different honesty
+     * guarantees from the HTTP route.
      */
     runBenchmark: (options) =>
-      runBenchmark({ engine: activeEngine, ...options }),
+      runBenchmark({ engine: benchmarkEngineAdapter(activeEngine), ...options }),
     cancelBenchmark,
     runningBenchmarks,
 

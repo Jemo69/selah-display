@@ -22,7 +22,8 @@
  * so tests never touch the network. No local fallback.
  */
 import { randomUUID } from 'node:crypto';
-import { framesToWav } from './whispercpp.js';
+import { framesToWav, wavIsSilent } from './whispercpp.js';
+import { createBoundedQueue, unknownSessionError } from './taskQueue.js';
 
 export const CLOUD_PROVIDER = 'openrouter';
 export const CLOUD_ENDPOINT = 'https://openrouter.ai/api/v1/responses';
@@ -33,6 +34,9 @@ export const CLOUD_MODELS = Object.freeze([
 export const DEFAULT_CLOUD_MODEL = 'google/gemini-2.5-flash';
 const SAMPLE_RATE = 16000;
 const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_RETRY_DELAY_MS = 50;
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const TRANSCRIBE_PROMPT =
   'Transcribe this audio segment exactly. Return only the spoken words, with no preface or commentary.';
 
@@ -112,21 +116,27 @@ function extractText(payload) {
  * @param {string} options.apiKey
  * @param {string} [options.model]
  * @param {Function} [options.fetchImpl] injectable fetch for tests
+ * @param {string|null} [options.language] hint carried to the transcription prompt
  * @param {string} [options.endpoint] override for tests / proxies
  * @param {number} [options.timeoutMs]
+ * @param {number} [options.maxRetries=2] bounded retries for 429/5xx
+ * @param {number} [options.retryDelayMs=50] base backoff, doubled per retry
  */
 export function createCloudOpenRouterEngine({
   bus,
   apiKey,
   model = DEFAULT_CLOUD_MODEL,
+  language = null,
   fetchImpl,
   endpoint = CLOUD_ENDPOINT,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxRetries = DEFAULT_MAX_RETRIES,
+  retryDelayMs = DEFAULT_RETRY_DELAY_MS,
 } = {}) {
   const config = resolveCloudConfig({ provider: CLOUD_PROVIDER, apiKey, model });
   const sessions = new Map();
   const elapsed = new Map();
-  let queue = Promise.resolve();
+  const queue = createBoundedQueue({ maxPending: 4 });
   let isClosed = false;
   const doFetch = (...args) => (fetchImpl ?? globalThis.fetch)(...args);
 
@@ -137,7 +147,7 @@ export function createCloudOpenRouterEngine({
       model: config.model,
       provider: CLOUD_PROVIDER,
       sampleRate: SAMPLE_RATE,
-      language: options.language || 'auto',
+      language: options.language || language || 'auto',
     };
     sessions.set(sessionId, session);
     elapsed.set(sessionId, 0);
@@ -148,19 +158,26 @@ export function createCloudOpenRouterEngine({
         sessionId,
         model: config.model,
         sampleRate: SAMPLE_RATE,
+        backend: 'cloud-openrouter',
         provider: CLOUD_PROVIDER,
         wordTimestamps: false,
       }],
     };
   }
 
-  async function requestText(wav) {
+  async function requestText(wav, sessionLanguage) {
+    // OpenRouter's Responses API has no `language` field; thread the requested
+    // language into the transcription prompt so Gemini honors it without
+    // inventing an unsupported request parameter.
+    const prompt = typeof sessionLanguage === 'string' && sessionLanguage && sessionLanguage !== 'auto'
+      ? `${TRANSCRIBE_PROMPT} The spoken language is ${sessionLanguage.replace(/[\r\n]/g, ' ')}.`
+      : TRANSCRIBE_PROMPT;
     const body = {
       model: config.model,
       input: [{
         role: 'user',
         content: [
-          { type: 'input_text', text: TRANSCRIBE_PROMPT },
+          { type: 'input_text', text: prompt },
           { type: 'input_audio', input_audio: { data: wav.toString('base64'), format: 'wav' } },
         ],
       }],
@@ -168,18 +185,27 @@ export function createCloudOpenRouterEngine({
     };
 
     let response;
-    try {
-      response = await doFetch(endpoint, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${config.apiKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch {
-      throw driverError('cloud-network-error', 'The transcription request could not reach OpenRouter.');
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        response = await doFetch(endpoint, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${config.apiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch {
+        throw driverError('cloud-network-error', 'The transcription request could not reach OpenRouter.');
+      }
+      const status = response?.status;
+      const retryable = status === 429 || status === 408 || status >= 500;
+      if (!response?.ok && retryable && attempt < maxRetries) {
+        await delay(retryDelayMs * (2 ** attempt));
+        continue;
+      }
+      break;
     }
 
     if (!response?.ok) {
@@ -216,9 +242,10 @@ export function createCloudOpenRouterEngine({
         provider: CLOUD_PROVIDER,
         wordTimestamps: false,
         biasSupport: false,
-        keyReady: true,
-        binaryReady: true,
-        weightsReady: true,
+        keyReady: Boolean(config.apiKey),
+        binaryReady: Boolean(config.apiKey),
+        weightsReady: Boolean(config.apiKey),
+        localBinaryRequired: false,
       };
     },
 
@@ -239,6 +266,7 @@ export function createCloudOpenRouterEngine({
 
     close() {
       isClosed = true;
+      queue.close();
       sessions.clear();
       elapsed.clear();
     },
@@ -251,30 +279,43 @@ export function createCloudOpenRouterEngine({
           messages: [driverError('engine-closed', 'Speech engine has closed.', { sessionId: body?.sessionId || '' })],
         });
       }
+      if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+        return Promise.reject(unknownSessionError(body.sessionId));
+      }
+
+      const overload = () => ({
+        sessionId: body?.sessionId || '',
+        messages: [driverError('queue-overloaded', 'The speech engine is behind; an older buffered segment was dropped.', { sessionId: body?.sessionId || '' })],
+      });
 
       const task = async () => {
-        if (isClosed) {
-          return {
-            sessionId: body?.sessionId || '',
-            messages: [driverError('engine-closed', 'Speech engine has closed.', { sessionId: body?.sessionId || '' })],
-          };
+        if (isClosed) return overload();
+        if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+          throw unknownSessionError(body.sessionId);
         }
         const frames = Array.isArray(body.frames) ? body.frames : [];
         if (frames.length === 0) return { sessionId: body.sessionId || '', messages: [] };
 
         let sessionId = body.sessionId;
         const created = [];
-        if (!sessionId || !sessions.has(sessionId)) {
+        if (!sessionId) {
           const opened = createSessionInternal({});
           sessionId = opened.session.sessionId;
           created.push(...opened.messages);
         }
+        const session = sessions.get(sessionId);
         const offsetMs = elapsed.get(sessionId) || 0;
         const wav = framesToWav(frames);
         const audioDurationMs = Math.max(1, Math.round(((wav.length - 44) / (SAMPLE_RATE * 2)) * 1000));
 
+        // Silence is never billed to OpenRouter and never hallucinated.
+        if (wavIsSilent(wav)) {
+          if (sessions.has(sessionId)) elapsed.set(sessionId, offsetMs + audioDurationMs);
+          return { sessionId, messages: created };
+        }
+
         try {
-          const text = await requestText(wav);
+          const text = await requestText(wav, session?.language);
           if (sessions.has(sessionId)) elapsed.set(sessionId, offsetMs + audioDurationMs);
           return {
             sessionId,
@@ -303,9 +344,7 @@ export function createCloudOpenRouterEngine({
         }
       };
 
-      const chained = queue.then(task, task);
-      queue = chained.catch(() => {});
-      return chained;
+      return queue.enqueue(task).then((result) => (result === null ? overload() : result));
     },
   };
 }

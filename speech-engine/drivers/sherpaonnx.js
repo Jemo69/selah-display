@@ -47,6 +47,9 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { SAMPLE_RATE } from '../../shared/speech/protocol.js';
 import catalog from '../../shared/speech/models.catalog.json' with { type: 'json' };
+import { wavIsSilent } from '../silence.js';
+import { createBoundedQueue, unknownSessionError } from './taskQueue.js';
+import { framesToWav } from './whispercpp.js';
 
 export const SHERPA_UNAVAILABLE = 'unavailable';
 
@@ -70,7 +73,7 @@ export const NEMOTRON_FILES = Object.freeze([
 
 export const SILERO_VAD = Object.freeze({
   file: 'silero_vad.onnx',
-  sha256: '9e2449e1087496d8d4caba907f23a0bd3f78d91fa552479bb9c23ac09cbb1fd6',
+  sha256: '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6',
   url: 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
 });
 
@@ -124,13 +127,13 @@ export function sha256Of(file) {
  *
  * @param {string} modelDir
  * @param {Array<{file: string, sha256: string}>} [expectedFiles] the digests
- *   to check against. Defaults to the pinned NEMOTRON_FILES. Overridable
- *   because a real digest cannot be fabricated — a test that wants to prove the
- *   PASS path needs to pin against content it actually wrote, or it can only
- *   ever assert failure.
+ *   to check against. Defaults to the pinned model files + Silero VAD.
+ *   Overridable because a real digest cannot be fabricated — a test that wants
+ *   to prove the PASS path needs to pin against content it actually wrote, or
+ *   it can only ever assert failure.
  * @returns {{ok: boolean, missing: string[], mismatched: string[], checked: number}}
  */
-export function verifyInstalledModel(modelDir, expectedFiles = NEMOTRON_FILES) {
+export function verifyInstalledModel(modelDir, expectedFiles = SHERPA_VERIFY_FILES) {
   const missing = [];
   const mismatched = [];
 
@@ -155,6 +158,16 @@ export function verifyInstalledModel(modelDir, expectedFiles = NEMOTRON_FILES) {
     checked: expectedFiles.length,
   };
 }
+
+/**
+ * Every file verified at load time, INCLUDING Silero VAD: a corrupt or missing
+ * VAD makes the streaming transducer mis-segment speech, which is as bad as a
+ * corrupt encoder but was previously only checked at download time.
+ */
+export const SHERPA_VERIFY_FILES = Object.freeze([
+  ...NEMOTRON_FILES,
+  Object.freeze({ file: SILERO_VAD.file, sha256: SILERO_VAD.sha256 }),
+]);
 
 /**
  * Which catalog models this driver could serve.
@@ -204,6 +217,9 @@ export function createSherpaEngine({ bus, binDir, modelsDir, modelDir, expectedF
 
   const sessions = new Map();
   const elapsed = new Map();
+  const activeChildren = new Set();
+  const queue = createBoundedQueue({ maxPending: 4 });
+  let isClosed = false;
   const model = NEMOTRON_ROW?.id || 'nemotron';
 
   /**
@@ -229,15 +245,18 @@ export function createSherpaEngine({ bus, binDir, modelsDir, modelDir, expectedF
       let child;
       try {
         child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'], shell: false });
+        activeChildren.add(child);
       } catch {
         reject(Object.assign(new Error('could not start sherpa-onnx'), { code: 'spawn-failed' }));
         return;
       }
+      const cleanupChild = () => activeChildren.delete(child);
 
       const stdout = [];
       let settled = false;
       const timer = setTimeout(() => {
         if (settled) return;
+        cleanupChild();
         try { child.kill('SIGKILL'); } catch { /* already gone */ }
         settled = true;
         reject(Object.assign(new Error('sherpa-onnx timed out'), { code: 'timeout' }));
@@ -248,12 +267,14 @@ export function createSherpaEngine({ bus, binDir, modelsDir, modelDir, expectedF
       child.stderr.on('data', () => {});
 
       child.on('error', () => {
+        cleanupChild();
         if (settled) return;
         settled = true;
         clearTimeout(timer);
         reject(Object.assign(new Error('sherpa-onnx could not run'), { code: 'spawn-failed' }));
       });
       child.on('close', (code) => {
+        cleanupChild();
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -309,6 +330,7 @@ export function createSherpaEngine({ bus, binDir, modelsDir, modelDir, expectedF
           sessionId,
           model,
           sampleRate: SAMPLE_RATE,
+          backend: 'sherpaonnx',
           wordTimestamps: false,
         }],
       };
@@ -323,39 +345,114 @@ export function createSherpaEngine({ bus, binDir, modelsDir, modelDir, expectedF
       return sessions.has(sessionId);
     },
 
+    close() {
+      isClosed = true;
+      queue.close();
+      for (const child of activeChildren) {
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+      }
+      activeChildren.clear();
+      sessions.clear();
+      elapsed.clear();
+    },
+
     /**
      * @param {{ sessionId?: string, frames?: Array<Buffer> }} body
      * @returns {Promise<{sessionId: string, messages: Array<object>}>}
      */
-    async transcribe(body = {}) {
-      const frames = Array.isArray(body.frames) ? body.frames : [];
-      if (frames.length === 0) return { sessionId: body.sessionId || '', messages: [] };
-
-      let sessionId = body.sessionId;
-      const created = [];
-      if (!sessionId || !sessions.has(sessionId)) {
-        const opened = this.createSession({});
-        sessionId = opened.session.sessionId;
-        created.push(...opened.messages);
+    transcribe(body = {}) {
+      if (isClosed) {
+        const error = new Error('Speech engine has closed.');
+        error.code = 'engine-closed';
+        return Promise.reject(error);
       }
-      const offsetMs = elapsed.get(sessionId) || 0;
-      const segmentMs = frames.length * 100;
+      if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+        return Promise.reject(unknownSessionError(body.sessionId));
+      }
+      const overload = () => ({
+        sessionId: body?.sessionId || '',
+        messages: [{
+          t: 'error',
+          sessionId: body?.sessionId || '',
+          code: 'queue-overloaded',
+          message: 'The speech engine is behind; an older buffered segment was dropped.',
+          fatal: false,
+        }],
+      });
 
-      try {
+      const task = async () => {
+        if (isClosed) return overload();
+        if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+          throw unknownSessionError(body.sessionId);
+        }
+        const frames = Array.isArray(body.frames) ? body.frames : [];
+        if (frames.length === 0) return { sessionId: body.sessionId || '', messages: [] };
+
+        let sessionId = body.sessionId;
+        const created = [];
+        if (!sessionId) {
+          const opened = this.createSession({});
+          sessionId = opened.session.sessionId;
+          created.push(...opened.messages);
+        }
+        const offsetMs = elapsed.get(sessionId) || 0;
+        const segmentMs = frames.length * 100;
+
         // Reuse the WAV builder rather than duplicating the header: two copies
         // of a binary format is two places for an endianness bug to hide.
-        const { framesToWav } = await import('./whispercpp.js');
-        const stdout = await runCli(framesToWav(frames));
+        const wav = framesToWav(frames);
+        // Same shared silence floor as the WS VAD and every other driver: a
+        // quiet room never spawns sherpa-onnx or hallucinates a transcript.
+        if (wavIsSilent(wav)) {
+          if (sessions.has(sessionId)) elapsed.set(sessionId, offsetMs + segmentMs);
+          return { sessionId, messages: created };
+        }
 
-        // Line-based, because the streaming transducer emits no brackets.
-        const lines = String(stdout)
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          // A streaming encoder marks non-speech with blank lines and blanks;
-          // forwarding those as text would put a hallucination on the rail.
-          .filter((line) => line.length > 0 && !/^\[[^\]]*\]$/.test(line));
+        try {
+          const stdout = await runCli(wav);
 
-        if (lines.length === 0) {
+          // Line-based, because the streaming transducer emits no brackets.
+          const lines = String(stdout)
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            // A streaming encoder marks non-speech with blank lines and blanks;
+            // forwarding those as text would put a hallucination on the rail.
+            .filter((line) => line.length > 0 && !/^\[[^\]]*\]$/.test(line));
+
+          if (lines.length === 0) {
+            if (sessions.has(sessionId)) elapsed.set(sessionId, offsetMs + segmentMs);
+            return {
+              sessionId,
+              messages: [
+                ...created,
+                {
+                  t: 'error',
+                  sessionId,
+                  code: 'no-transcript',
+                  message: 'The speech engine decoded this segment but produced no transcript.',
+                  fatal: false,
+                },
+              ],
+            };
+          }
+
+          const text = lines.join(' ');
+          const messages = lines.map((line, index) => ({
+            t: 'final',
+            sessionId,
+            text: line,
+            // Evenly spread across the segment. Coarse, and honest about it:
+            // this is why `wordTimestamps` is false and the lyric lane is off.
+            tStartMs: offsetMs + Math.round((segmentMs * index) / lines.length),
+            tEndMs: offsetMs + Math.round((segmentMs * (index + 1)) / lines.length),
+            startMs: offsetMs + Math.round((segmentMs * index) / lines.length),
+            endMs: offsetMs + Math.round((segmentMs * (index + 1)) / lines.length),
+          }));
+
+          if (sessions.has(sessionId)) elapsed.set(sessionId, offsetMs + segmentMs);
+          return { sessionId, messages: [...created, ...messages], text };
+        } catch (error) {
+          if (sessions.has(sessionId)) elapsed.set(sessionId, offsetMs + segmentMs);
           return {
             sessionId,
             messages: [
@@ -363,44 +460,16 @@ export function createSherpaEngine({ bus, binDir, modelsDir, modelDir, expectedF
               {
                 t: 'error',
                 sessionId,
-                code: 'no-transcript',
-                message: 'The speech engine decoded this segment but produced no transcript.',
+                code: error?.code || 'transcribe-failed',
+                message: 'The speech engine could not transcribe this segment.',
                 fatal: false,
               },
             ],
           };
         }
+      };
 
-        const text = lines.join(' ');
-        const messages = lines.map((line, index) => ({
-          t: 'final',
-          sessionId,
-          text: line,
-          // Evenly spread across the segment. Coarse, and honest about it:
-          // this is why `wordTimestamps` is false and the lyric lane is off.
-          tStartMs: offsetMs + Math.round((segmentMs * index) / lines.length),
-          tEndMs: offsetMs + Math.round((segmentMs * (index + 1)) / lines.length),
-          startMs: offsetMs + Math.round((segmentMs * index) / lines.length),
-          endMs: offsetMs + Math.round((segmentMs * (index + 1)) / lines.length),
-        }));
-
-        elapsed.set(sessionId, offsetMs + segmentMs);
-        return { sessionId, messages: [...created, ...messages], text };
-      } catch (error) {
-        return {
-          sessionId,
-          messages: [
-            ...created,
-            {
-              t: 'error',
-              sessionId,
-              code: error?.code || 'transcribe-failed',
-              message: 'The speech engine could not transcribe this segment.',
-              fatal: false,
-            },
-          ],
-        };
-      }
+      return queue.enqueue(task).then((result) => (result === null ? overload() : result));
     },
   };
 }

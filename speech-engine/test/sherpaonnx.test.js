@@ -50,9 +50,9 @@ function installVerifiedModel(contents) {
     expected.push({ file: entry.file, sha256: sha256Of(path.join(dir, entry.file)) });
   }
 
-  // The verifier only checks the four model files; Silero is verified at
-  // download time. Present so the reason it exists is visible in the test.
-  writeFileSync(path.join(dir, SILERO_VAD.file), 'vad');
+  // Silero VAD is verified at load time too (a corrupt VAD mis-segments speech).
+  writeFileSync(path.join(dir, SILERO_VAD.file), 'vad-for-test');
+  expected.push({ file: SILERO_VAD.file, sha256: sha256Of(path.join(dir, SILERO_VAD.file)) });
 
   return { dir, expected };
 }
@@ -60,7 +60,11 @@ function installVerifiedModel(contents) {
 function installFakeBinary(dir) {
   const name = process.platform === 'win32' ? 'sherpa-onnx.exe' : 'sherpa-onnx';
   const full = path.join(dir, name);
-  writeFileSync(full, '#!/bin/sh\ncat > /dev/null\nprintf "%s" "$SHERPA_FAKE_STDOUT"\nexit 0\n', { mode: 0o755 });
+  writeFileSync(
+    full,
+    '#!/bin/sh\ncat > /dev/null\nprintf "%s" "$SHERPA_FAKE_STDOUT"\nexit ${SHERPA_FAKE_EXIT:-0}\n',
+    { mode: 0o755 }
+  );
   chmodSync(full, 0o755);
   return full;
 }
@@ -89,7 +93,7 @@ test('verifyInstalledModel passes only when every pinned file matches', () => {
   const { dir, expected } = installVerifiedModel();
   const result = verifyInstalledModel(dir, expected);
   assert.equal(result.ok, true);
-  assert.equal(result.checked, NEMOTRON_FILES.length);
+  assert.equal(result.checked, NEMOTRON_FILES.length + 1);
   assert.deepEqual(result.missing, []);
   assert.deepEqual(result.mismatched, []);
 });
@@ -244,6 +248,13 @@ test('an empty segment emits nothing', async () => {
   assert.deepEqual(result.messages, []);
 });
 
+/** One 100 ms frame of audible PCM (above SILENCE_RMS_FLOOR). */
+function speechFrame(samples = 1600) {
+  const pcm = Buffer.alloc(samples * 2);
+  for (let i = 0; i + 1 < pcm.length; i += 2) pcm.writeInt16LE(i % 4 === 0 ? 1200 : -1200, i);
+  return pcm;
+}
+
 test('transcript lines become segment messages with advancing timestamps', async () => {
   const binDir = tempRoot();
   if (process.platform === 'win32') return;
@@ -252,7 +263,7 @@ test('transcript lines become segment messages with advancing timestamps', async
   const engine = createSherpaEngine({ bus: null, binDir, modelDir: modelDir0.dir, expectedFiles: modelDir0.expected });
 
   process.env.SHERPA_FAKE_STDOUT = 'For God so loved the world';
-  const result = await engine.transcribe({ frames: [Buffer.alloc(1600 * 2)] });
+  const result = await engine.transcribe({ frames: [speechFrame()] });
 
   const last = result.messages[result.messages.length - 1];
   assert.equal(last.t, 'final');
@@ -268,7 +279,7 @@ test('blank and bracketed non-speech lines are dropped', async () => {
   const engine = createSherpaEngine({ bus: null, binDir, modelDir: modelDir0.dir, expectedFiles: modelDir0.expected });
 
   process.env.SHERPA_FAKE_STDOUT = '[MUSIC]\n\n   \nAmen\n';
-  const result = await engine.transcribe({ frames: [Buffer.alloc(1600 * 2)] });
+  const result = await engine.transcribe({ frames: [speechFrame()] });
 
   const texts = result.messages.filter((m) => m.t === 'final').map((m) => m.text);
   assert.deepEqual(texts, ['Amen']);
@@ -284,10 +295,54 @@ test('a decoder failure is an error, never silence', async () => {
 
   const modelDir0 = installVerifiedModel();
   const engine = createSherpaEngine({ bus: null, binDir, modelDir: modelDir0.dir, expectedFiles: modelDir0.expected });
-  const result = await engine.transcribe({ frames: [Buffer.alloc(1600 * 2)] });
+  const result = await engine.transcribe({ frames: [speechFrame()] });
 
   const error = result.messages.find((message) => message.t === 'error');
   assert.ok(error, 'a non-zero exit must surface as an error, not as silence');
   assert.equal(error.code, 'transcribe-failed');
   assert.equal(error.fatal, false);
+});
+
+test('an empty transcript advances the session clock so later segments do not overlap', async () => {
+  const binDir = tempRoot();
+  if (process.platform === 'win32') return;
+  installFakeBinary(binDir);
+  const modelDir0 = installVerifiedModel();
+  const engine = createSherpaEngine({ bus: null, binDir, modelDir: modelDir0.dir, expectedFiles: modelDir0.expected });
+  const { session } = engine.createSession({});
+
+  process.env.SHERPA_FAKE_STDOUT = '';
+  const empty = await engine.transcribe({ sessionId: session.sessionId, frames: [speechFrame()] });
+  assert.equal(empty.messages.find((m) => m.t === 'error')?.code, 'no-transcript');
+
+  // One 100 ms frame elapsed on the empty path: the next final must start at 100 ms.
+  process.env.SHERPA_FAKE_STDOUT = 'Amen';
+  const next = await engine.transcribe({ sessionId: session.sessionId, frames: [speechFrame()] });
+  const final = next.messages.find((m) => m.t === 'final');
+  assert.equal(final.tStartMs, 100);
+  assert.equal(final.tEndMs, 200);
+  delete process.env.SHERPA_FAKE_STDOUT;
+  engine.close();
+});
+
+test('an inference error advances the session clock so later segments do not overlap', async () => {
+  const binDir = tempRoot();
+  if (process.platform === 'win32') return;
+  installFakeBinary(binDir);
+  const modelDir0 = installVerifiedModel();
+  const engine = createSherpaEngine({ bus: null, binDir, modelDir: modelDir0.dir, expectedFiles: modelDir0.expected });
+  const { session } = engine.createSession({});
+
+  process.env.SHERPA_FAKE_EXIT = '4';
+  const failed = await engine.transcribe({ sessionId: session.sessionId, frames: [speechFrame()] });
+  assert.equal(failed.messages.find((m) => m.t === 'error')?.code, 'transcribe-failed');
+
+  delete process.env.SHERPA_FAKE_EXIT;
+  process.env.SHERPA_FAKE_STDOUT = 'Amen';
+  const next = await engine.transcribe({ sessionId: session.sessionId, frames: [speechFrame()] });
+  const final = next.messages.find((m) => m.t === 'final');
+  assert.equal(final.tStartMs, 100);
+  assert.equal(final.tEndMs, 200);
+  delete process.env.SHERPA_FAKE_STDOUT;
+  engine.close();
 });

@@ -108,6 +108,7 @@ function unmeasured(modelId, trust, extra = {}) {
     rtf: null,
     firstPartialMs: null,
     backend: null,
+    provider: null,
     loadTimeMs: null,
     gpuUtilMean: null,
     gpuUtilPeak: null,
@@ -190,22 +191,25 @@ export async function runBenchmark({
 
   // --- load ---------------------------------------------------------------
   // Paid on every cold start, so it is reported rather than assumed: "a 3 GB
-  // model that takes 40 s to load is a real cost" (plan 9.3).
+  // model that takes 40 s to load is a real cost" (plan 9.3). An engine with
+  // no real loadModel() reports loadTimeMs: null — never 0.
   onProgress?.({ stage: 'loading', modelId });
-  const loadStart = now();
   let loaded = null;
-  try {
-    if (typeof engine.loadModel === 'function') {
-      loaded = await engine.loadModel({ modelId });
+  let loadTimeMs = null;
+  if (typeof engine.loadModel === 'function') {
+    const loadStart = now();
+    try {
+      loaded = await raceWithCancel(Promise.resolve().then(() => engine.loadModel({ modelId })), cancel);
+    } catch (error) {
+      if (error instanceof BenchmarkCancelled || error?.cancelled) throw new BenchmarkCancelled();
+      return {
+        ...unmeasured(modelId, trust),
+        reason: `The model could not be loaded: ${errorCode(error)}.`,
+      };
     }
-  } catch (error) {
-    return {
-      ...unmeasured(modelId, trust),
-      reason: `The model could not be loaded: ${errorCode(error)}.`,
-    };
+    loadTimeMs = now() - loadStart;
   }
   throwIfCancelled();
-  const loadTimeMs = now() - loadStart;
   onProgress?.({ stage: 'loaded', modelId, loadTimeMs });
 
   // --- transcribe ---------------------------------------------------------
@@ -218,7 +222,12 @@ export async function runBenchmark({
     if (typeof engine.transcribe !== 'function') {
       return { ...unmeasured(modelId, trust), reason: 'This engine exposes no transcribe call to measure.' };
     }
-    output = await engine.transcribe({ pcm: clip.pcm, sampleRate: clip.sampleRate ?? 16000 });
+    // Race the in-flight call against cancel: a hung decoder must not keep the
+    // benchmark waiting after the operator pressed Cancel.
+    output = await raceWithCancel(
+      Promise.resolve().then(() => engine.transcribe({ pcm: clip.pcm, sampleRate: clip.sampleRate ?? 16000 })),
+      cancel
+    );
   } catch (error) {
     if (error instanceof BenchmarkCancelled || error?.cancelled) throw new BenchmarkCancelled();
     return { ...unmeasured(modelId, trust), reason: `Transcription failed: ${errorCode(error)}.` };
@@ -227,6 +236,12 @@ export async function runBenchmark({
 
   const transcribeMs = now() - startedAt;
   const hypothesis = typeof output?.text === 'string' ? output.text : '';
+  if (!hypothesis.trim()) {
+    return {
+      ...unmeasured(modelId, trust),
+      reason: 'The engine returned no transcript for the reference clip, so nothing was measured.',
+    };
+  }
 
   // --- score --------------------------------------------------------------
   const detail = werDetail(hypothesis, clip.transcript);
@@ -247,6 +262,9 @@ export async function runBenchmark({
     loadTimeMs,
     firstPartialMs: typeof output?.firstPartialMs === 'number' ? output.firstPartialMs : null,
     backend: typeof output?.backend === 'string' ? output.backend : null,
+    // Provider identity ('whispercpp', 'cloud-openai', ...) is distinct from
+    // the compute backend above ('cpu', 'cuda', 'metal', 'vulkan').
+    provider: typeof output?.provider === 'string' ? output.provider : null,
     gpuUtilMean: typeof output?.gpuUtilMean === 'number' ? output.gpuUtilMean : null,
     gpuUtilPeak: typeof output?.gpuUtilPeak === 'number' ? output.gpuUtilPeak : null,
     peakRssBytes: typeof output?.peakRssBytes === 'number' ? output.peakRssBytes : null,
@@ -254,8 +272,37 @@ export async function runBenchmark({
     // Left null rather than inferred from one number.
     firstThirdRtf: null,
     lastThirdRtf: null,
-    ...(loaded && typeof loaded.modelPath === 'string' ? {} : {}),
   };
+}
+
+/**
+ * Stop awaiting a promise as soon as `cancel.cancelled` flips, without needing
+ * cancellation plumbing through every driver. The underlying work may still
+ * finish (the engine owns its process), but the benchmark never waits for it.
+ */
+function raceWithCancel(promise, cancel) {
+  if (!cancel || typeof cancel !== 'object') return promise;
+  // Even when cancel is already set and we return immediately, the abandoned
+  // promise must have a rejection handler or Node reports an unhandled rejection.
+  promise.catch(() => {});
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(timer);
+      fn(value);
+    };
+    const timer = setInterval(() => {
+      if (cancel.cancelled) finish(reject, new BenchmarkCancelled());
+    }, 25);
+    timer.unref?.();
+    if (cancel.cancelled) {
+      finish(reject, new BenchmarkCancelled());
+      return;
+    }
+    promise.then((value) => finish(resolve, value), (error) => finish(reject, error));
+  });
 }
 
 function now() {

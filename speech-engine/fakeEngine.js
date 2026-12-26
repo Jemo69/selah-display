@@ -22,7 +22,7 @@ import catalog from '../shared/speech/models.catalog.json' with { type: 'json' }
  */
 const CATALOG_MODEL_ROWS = catalog.models.map((entry) => ({
   id: entry.id,
-  name: entry.name,
+  name: entry.displayName ?? entry.name,
   providerId: entry.providerId,
   downloadBytes: entry.downloadBytes,
 }));
@@ -57,13 +57,16 @@ const FAKE_HEALTH = Object.freeze({
  * @param {Object} options
  * @param {ReturnType<typeof import('./bus.js').createMessageBus>} options.bus
  *   message bus every emitted message travels through.
- * @param {string} [options.model='fake-canned'] model id reported by health.
  * @returns {object} engine interface consumed by server.js.
  */
-export function createFakeEngine({ bus, model = 'fake-canned' } = {}) {
+export function createFakeEngine({ bus } = {}) {
   if (!bus || typeof bus.emit !== 'function') {
     throw new TypeError('createFakeEngine: a message bus is required');
   }
+
+  // Never echo a caller's requested model: canned output is not "large-v3",
+  // and a health/ready payload that claimed otherwise would be a lie.
+  const model = 'fake-canned';
 
   /** @type {Map<string, { sessionId: string, model: string, sampleRate: number, createdAt: number }>} */
   const sessions = new Map();
@@ -73,12 +76,13 @@ export function createFakeEngine({ bus, model = 'fake-canned' } = {}) {
     sessionId: session.sessionId,
     model: session.model,
     sampleRate: session.sampleRate,
+    backend: 'fake',
   });
 
-  const createSession = ({ model: requestedModel } = {}) => {
+  const createSession = () => {
     const session = {
       sessionId: randomUUID(),
-      model: typeof requestedModel === 'string' && requestedModel ? requestedModel : model,
+      model,
       sampleRate: SAMPLE_RATE,
       createdAt: Date.now(),
     };
