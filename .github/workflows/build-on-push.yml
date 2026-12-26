@@ -3,6 +3,13 @@ name: Build on Push
 on:
   push:
     branches: ['**']
+  # Feature-branch pushes run the test job only and finish in about a minute
+  # instead of the 7 to 35 minutes three installer builds took. The installer
+  # jobs below carry an `if` that keeps them on pull requests and master
+  # pushes, so pull requests keep full validation and master keeps producing
+  # installers on every merge. No base filter, so stacked PRs whose base is
+  # another branch build installers too.
+  pull_request:
 
 jobs:
   # Phase 10: "Add the invariant tests to .github/workflows/build-on-push.yml so
@@ -53,6 +60,7 @@ jobs:
 
   build-windows:
     needs: test
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
     runs-on: windows-2022
     steps:
       - name: Checkout code
@@ -105,6 +113,7 @@ jobs:
 
   build-macos:
     needs: test
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
     runs-on: macos-latest
     steps:
       - name: Checkout code
@@ -153,6 +162,7 @@ jobs:
 
   build-linux:
     needs: test
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
