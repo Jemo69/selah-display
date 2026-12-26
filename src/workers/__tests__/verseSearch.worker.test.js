@@ -56,12 +56,14 @@ describe('verseSearch.worker', () => {
     return self.onmessage;
   };
 
-  const lastPost = () => postMessage.mock.calls.at(-1)[0];
+  const lastReply = () => postMessage.mock.calls.at(-1)[0];
+  const lastPost = () => lastReply().results;
 
   it('answers a query with scored, normalized verse results', async () => {
     const handler = await loadHandler();
-    handler({ data: { query: 'For God so loved the world that he gave', currentBible: bible, maxResults: 5 } });
+    handler({ data: { requestId: 7, query: 'For God so loved the world that he gave', currentBible: bible, maxResults: 5 } });
     expect(postMessage).toHaveBeenCalledTimes(1);
+    expect(lastReply().requestId).toBe(7);
     const results = lastPost();
     expect(Array.isArray(results)).toBe(true);
     expect(results.length).toBeGreaterThan(0);

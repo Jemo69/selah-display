@@ -29,7 +29,7 @@ describe('Live Sermon Assist: Engine Mode (Production vs. Test)', () => {
     expect(useSpeechStore.getState().engineMode).toBe('prod');
   });
 
-  it('renders PROD / TEST toggle in SermonAssistRail header and allows operator to toggle', () => {
+  it('renders Live / Practice toggle in SermonAssistRail header and allows operator to toggle', () => {
     // Open the rail and enable speech
     useSpeechStore.getState().setEnabled(true);
     useSpeechStore.getState().setUI({ railCollapsed: false });
@@ -55,7 +55,7 @@ describe('Live Sermon Assist: Engine Mode (Production vs. Test)', () => {
 
     const toggleBtn = screen.getByTestId('speech-rail-engine-mode-toggle');
     expect(toggleBtn).toBeDefined();
-    expect(toggleBtn.textContent).toBe('PROD');
+    expect(toggleBtn.textContent).toBe('Live');
 
     // Click toggle button to switch to test mode
     fireEvent.click(toggleBtn);
@@ -67,7 +67,7 @@ describe('Live Sermon Assist: Engine Mode (Production vs. Test)', () => {
         devices={mockDevices}
       />
     );
-    expect(screen.getByTestId('speech-rail-engine-mode-toggle').textContent).toBe('TEST');
+    expect(screen.getByTestId('speech-rail-engine-mode-toggle').textContent).toBe('Practice');
   });
 
   it('renders Engine Mode radio group in SpeechSettingsSection', () => {

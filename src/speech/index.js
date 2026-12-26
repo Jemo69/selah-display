@@ -56,6 +56,8 @@ export {
   toFreeNoteDraft,
 } from './sermonNote.js';
 
+export { recordTuningEvent } from './tuningData.js';
+
 export { rankVerses, textOverlapScore } from './verseCorpus.js';
 
 // Phase 1 — the inverted index and its scorer.

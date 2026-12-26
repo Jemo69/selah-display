@@ -60,10 +60,12 @@ function probeCudaVersion(gpu) {
  * @param {string|null} [options.engineBackend] manifest backend: cuda|cpu|null
  * @param {string|null} [options.engineSelectionCode] why the installed backend was chosen
  * @param {string[]} [options.installedIds] model ids already on disk
+ * @param {string|null} [options.platform] 'mac'|'win'|'linux' from the renderer
  * @returns {{backend: string, probeBackend: string, engineBackend: string|null,
  *            graphicsCard: boolean, modelId: string, modelName: string,
  *            steps: Array<object>, needsEngine: boolean, needsModel: boolean,
- *            ready: boolean, sizeNote: string, deviceNote: string}}
+ *            unsupportedPlatform: boolean, ready: boolean,
+ *            sizeNote: string, deviceNote: string}}
  */
 export function setupPlan({
   gpu = null,
@@ -72,6 +74,7 @@ export function setupPlan({
   engineSelectionCode = null,
   engineCudaVersion = null,
   installedIds = [],
+  platform = null,
 } = {}) {
   const probeBackend = probeBackendOf(gpu);
   const installedBackend = engineInstalled ? normalizeBackend(engineBackend) : null;
@@ -114,18 +117,34 @@ export function setupPlan({
         : 'the standard engine (about 9 MB)'
     );
   }
+  const candidateIds = setupCandidates(targetBackend);
+  const candidateRows = candidateIds
+    .map((id) => (catalog.models ?? []).find((model) => model.id === id))
+    .filter(Boolean);
   if (needsModel) {
-    downloads.push(`the voice model (${row?.downloadLabel ?? 'the right size for this computer'})`);
+    const firstSize = candidateRows[0]?.downloadLabel ?? row?.downloadLabel ?? 'the right size for this computer';
+    downloads.push(
+      candidateIds.length > 1
+        ? `voice models (starting with ${firstSize})`
+        : `the voice model (${firstSize})`
+    );
   }
   const sizeNote = downloads.length
     ? `Selah will download ${downloads.join(' and ')}.`
     : 'Everything needed is already installed. Selah will check it and finish setup.';
 
+  // macOS has no ready-made local whisper.cpp payload in this build. Do not
+  // promise a one-click local install that cannot succeed there.
+  const unsupportedPlatform = platform === 'mac' && engineInstalled !== true;
+
   let deviceNote;
-  if (graphicsCard) {
+  if (unsupportedPlatform) {
+    deviceNote =
+      'Selah does not yet ship a ready-made local speech engine for macOS. Cloud, Network, and Practice still work.';
+  } else if (graphicsCard) {
     deviceNote = 'A graphics-card engine is installed. The benchmark will confirm whether it actually runs on the graphics card.';
   } else if (engineInstalled) {
-    deviceNote = 'This computer is using its processor. It still works, but larger voice models are too slow for live use.';
+    deviceNote = 'This computer is using its processor. Small voice models can run slowly here; the benchmark will tell you whether any installed model keeps up with live speech.';
   } else if (probeBackend === 'cuda') {
     deviceNote = 'Selah found a graphics card. It will install the matching engine, then choose the larger voice model only if that engine is really installed.';
   } else {
@@ -144,7 +163,8 @@ export function setupPlan({
     steps,
     needsEngine,
     needsModel,
-    ready: !needsEngine && !needsModel,
+    unsupportedPlatform,
+    ready: !needsEngine && !needsModel && !unsupportedPlatform,
     sizeNote,
     deviceNote,
   };

@@ -189,7 +189,7 @@ describe('QuickSetupCard', () => {
     await waitFor(() => expect(speech.gpuCapabilities).toHaveBeenCalled());
     fireEvent.click(screen.getByTestId('speech-quick-setup-what-toggle'));
     await waitFor(() => expect(screen.getByTestId('speech-quick-setup-what')).toHaveTextContent(/graphics card/));
-    expect(screen.getByTestId('speech-quick-setup-what')).toHaveTextContent(/1\.51 GiB/);
+    expect(screen.getByTestId('speech-quick-setup-what')).toHaveTextContent(/voice models \(starting with 181 MiB\)/);
     expect(screen.getByTestId('speech-quick-setup-what')).toHaveTextContent(/Large v3 Turbo/);
   });
   it('does not download the large model when CUDA was detected but the installer falls back to CPU', async () => {
@@ -288,6 +288,74 @@ describe('QuickSetupCard', () => {
     expect(screen.getByTestId('speech-quick-setup-error')).toHaveTextContent(/could not find a voice model/i);
     expect(useSpeechStore.getState().enabled).toBe(false);
     expect(useSpeechStore.getState().autoStartRequested).toBe(false);
+  });
+
+  it('skips the whisper engine, model downloads, and auto-selection for a nothing-to-install provider', async () => {
+    useSpeechStore.setState({ ...speechDefaults(), providerId: 'osondevice' });
+    const speech = createBridge();
+    window.electronAPI = { speech };
+    render(<QuickSetupCard />);
+
+    fireEvent.click(screen.getByTestId('speech-quick-setup-start'));
+
+    await waitFor(() => expect(screen.getByTestId('speech-quick-setup-ready')).toBeInTheDocument());
+    expect(speech.installEngine).not.toHaveBeenCalled();
+    expect(speech.testEngine).not.toHaveBeenCalled();
+    expect(speech.install).not.toHaveBeenCalled();
+    expect(speech.autoSelectModel).not.toHaveBeenCalled();
+    expect(speech.selectModel).not.toHaveBeenCalled();
+    expect(speech.calls).toEqual([]);
+    expect(useSpeechStore.getState()).toMatchObject({
+      providerId: 'osondevice',
+      where: 'local',
+      engineMode: 'prod',
+      enabled: true,
+      autoStartRequested: true,
+    });
+    expect(screen.getByTestId('speech-quick-setup')).toHaveTextContent('built-in OS speech service');
+  });
+
+  it('does not treat a joined model download as a completed install', async () => {
+    const speech = createBridge();
+    speech.install = vi.fn(async ({ modelId }) => {
+      speech.calls.push(`model:${modelId}`);
+      return {
+        ok: true,
+        modelId,
+        state: 'downloading',
+        alreadyRunning: true,
+      };
+    });
+    window.electronAPI = { speech };
+    render(<QuickSetupCard />);
+
+    fireEvent.click(screen.getByTestId('speech-quick-setup-start'));
+
+    await waitFor(() => expect(screen.getByTestId('speech-quick-setup-error')).toBeInTheDocument());
+    expect(screen.getByTestId('speech-quick-setup-error')).toHaveTextContent(/already downloading/i);
+    expect(speech.calls).toEqual(['engine', 'test', 'model:small.en-q5_1']);
+    expect(speech.autoSelectModel).not.toHaveBeenCalled();
+    expect(speech.selectModel).not.toHaveBeenCalled();
+    expect(useSpeechStore.getState().enabled).toBe(false);
+    expect(useSpeechStore.getState().autoStartRequested).toBe(false);
+  });
+
+  it('does not treat a joined engine download as a completed install', async () => {
+    const speech = createBridge();
+    speech.installEngine = vi.fn(async () => {
+      speech.calls.push('engine');
+      return { ok: true, state: 'downloading', alreadyRunning: true };
+    });
+    window.electronAPI = { speech };
+    render(<QuickSetupCard />);
+
+    fireEvent.click(screen.getByTestId('speech-quick-setup-start'));
+
+    await waitFor(() => expect(screen.getByTestId('speech-quick-setup-error')).toBeInTheDocument());
+    expect(screen.getByTestId('speech-quick-setup-error')).toHaveTextContent(/already in progress/i);
+    expect(speech.testEngine).not.toHaveBeenCalled();
+    expect(speech.install).not.toHaveBeenCalled();
+    expect(useSpeechStore.getState().enabled).toBe(false);
   });
 
 });

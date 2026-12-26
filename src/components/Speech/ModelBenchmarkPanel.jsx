@@ -19,7 +19,7 @@
  * can see what they will get; the panel is ready the moment a real engine
  * exists and needs no further change.
  */
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import useSpeechStore from '../../context/SpeechStore';
 import { loadBenchmarkClip } from '../../speech/benchmarkClip.js';
 import { modelsForProvider } from '../../../shared/speech/index.js';
@@ -51,6 +51,34 @@ const speed = (rtf) =>
 /** A stable-ish id for a result row, used as a React key and test handle. */
 const rowId = (result) => result.modelId;
 
+/** Main may answer `stopped` as a boolean or as an object from a cancel probe. */
+const wasStopped = (stopped) =>
+  stopped !== false && !(stopped && typeof stopped === 'object' && stopped.ok === false);
+
+/**
+ * Auto-selection runs in the MAIN process, outliving any single settings-panel
+ * mount. A module-scoped flag (with subscribers) is the only honest source of
+ * "is it running?" across unmount/remount — otherwise a remount shows the idle
+ * button while main is still measuring models.
+ */
+let autoSelectInFlight = false;
+const autoSelectListeners = new Set();
+const setAutoSelectInFlight = (running) => {
+  autoSelectInFlight = running;
+  for (const listener of autoSelectListeners) {
+    try {
+      listener(running);
+    } catch {
+      /* one bad subscriber must not break the run */
+    }
+  }
+};
+const subscribeAutoSelect = (listener) => {
+  autoSelectListeners.add(listener);
+  return () => autoSelectListeners.delete(listener);
+};
+const getAutoSelectInFlight = () => autoSelectInFlight;
+
 const ModelBenchmarkPanel = ({ darkMode = true, cardClass, titleClass }) => {
   const providerId = useSpeechStore((state) => state.providerId);
   const currentModelId = useSpeechStore((state) => state.modelId);
@@ -64,7 +92,11 @@ const ModelBenchmarkPanel = ({ darkMode = true, cardClass, titleClass }) => {
   const [errors, setErrors] = useState({});
   const [notice, setNotice] = useState(null);
   const [selecting, setSelecting] = useState(false);
-  const [autoSelecting, setAutoSelecting] = useState(false);
+  const autoSelecting = useSyncExternalStore(
+    subscribeAutoSelect,
+    getAutoSelectInFlight,
+    () => false
+  );
   const [autoChoice, setAutoChoice] = useState(null);
   const [autoRefusal, setAutoRefusal] = useState(null);
   // Read-only accelerator probe. Until it answers, the conservative CPU
@@ -79,6 +111,18 @@ const ModelBenchmarkPanel = ({ darkMode = true, cardClass, titleClass }) => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      // A benchmark in flight is owned by the main process; unmounting the
+      // settings panel must not leave a "running" claim that disables every
+      // button permanently on remount. Cancel the work and clear runtime state.
+      const runningId = useSpeechStore.getState().benchmarkRunningId;
+      if (runningId) {
+        try {
+          Promise.resolve(bridge()?.benchmark?.({ modelId: runningId, cancel: true })).catch(() => {});
+        } catch {
+          // Bridge already torn down — clearing the flag is still required.
+        }
+        useSpeechStore.getState().setBenchmarkRunning(null);
+      }
     };
   }, []);
 
@@ -164,9 +208,9 @@ const ModelBenchmarkPanel = ({ darkMode = true, cardClass, titleClass }) => {
       }
       if (reply.cancelled) {
         setNotice(
-          reply.stopped === false
-            ? 'There was no benchmark running to cancel.'
-            : 'The benchmark was cancelled.'
+          wasStopped(reply.stopped)
+            ? 'The benchmark was cancelled.'
+            : 'There was no benchmark running to cancel.'
         );
         return;
       }
@@ -188,8 +232,13 @@ const ModelBenchmarkPanel = ({ darkMode = true, cardClass, titleClass }) => {
       if (reply && reply.ok === false) {
         setNotice(reply.message ?? 'The suggested model could not be selected.');
       } else {
+        // The bridge verified the model; commit the choice to the store too,
+        // otherwise the rail keeps reporting the old model.
+        useSpeechStore.getState().setModelId(recommendation.modelId);
         setNotice(`Using ${recommendation.modelId}.`);
       }
+    } catch {
+      if (mountedRef.current) setNotice('The suggested model could not be selected.');
     } finally {
       if (mountedRef.current) setSelecting(false);
     }
@@ -210,7 +259,6 @@ const ModelBenchmarkPanel = ({ darkMode = true, cardClass, titleClass }) => {
       return;
     }
     setSelecting(false);
-    setAutoSelecting(true);
     setAutoRefusal(null);
     setAutoChoice(null);
 
@@ -219,11 +267,13 @@ const ModelBenchmarkPanel = ({ darkMode = true, cardClass, titleClass }) => {
       clip = await loadBenchmarkClip();
     } catch {
       if (mountedRef.current) {
-        setAutoSelecting(false);
         setAutoRefusal('The benchmark reference clip could not be loaded.');
       }
       return;
     }
+
+    // Mark in flight before the IPC invoke: main owns the run, not this mount.
+    setAutoSelectInFlight(true);
 
     try {
       const reply = await speech.autoSelectModel({ clip, providerId, where, engineMode });
@@ -258,19 +308,25 @@ const ModelBenchmarkPanel = ({ darkMode = true, cardClass, titleClass }) => {
     } catch {
       if (mountedRef.current) setAutoRefusal('Auto-selection could not be run.');
     } finally {
-      if (mountedRef.current) setAutoSelecting(false);
+      setAutoSelectInFlight(false);
     }
   }, [engineMode, providerId, where]);
 
   const cancel = useCallback(async (modelId) => {
     const speech = bridge();
     if (!speech || typeof speech.benchmark !== 'function') return;
-    const reply = await speech.benchmark({ modelId, cancel: true });
+    let reply;
+    try {
+      reply = await speech.benchmark({ modelId, cancel: true });
+    } catch {
+      if (mountedRef.current) setNotice('The benchmark could not be cancelled.');
+      return;
+    }
     if (!mountedRef.current || !reply || reply.ok === false) return;
     setNotice(
-      reply.stopped === false
-        ? 'There was no benchmark running to cancel.'
-        : 'Cancelling — the engine stops the work, it does not just hide the result.'
+      wasStopped(reply.stopped)
+        ? 'Cancelling — the engine stops the work, it does not just hide the result.'
+        : 'There was no benchmark running to cancel.'
     );
   }, []);
 
@@ -418,7 +474,7 @@ const ModelBenchmarkPanel = ({ darkMode = true, cardClass, titleClass }) => {
         {models.map((model) => {
           const result = results.find((r) => r.modelId === model.id) ?? null;
           const isRunning = runningId === model.id;
-          const canRun = model.id === currentModelId;
+          const canRun = model.id === currentModelId && !sessionActive;
           const notes = result?.measured ? warningsFor(result) : [];
           const gatedOut = result?.measured === true && !passesRtfGate(result);
 
@@ -448,7 +504,13 @@ const ModelBenchmarkPanel = ({ darkMode = true, cardClass, titleClass }) => {
                     type="button"
                     data-testid={`benchmark-run-${model.id}`}
                     disabled={!canRun}
-                    title={canRun ? undefined : 'Select this model first'}
+                    title={
+                      sessionActive
+                        ? 'Stop the live speech session before running a benchmark.'
+                        : canRun
+                          ? undefined
+                          : 'Select this model first'
+                    }
                     onClick={() => run(model.id)}
                     className={`rounded-md border px-2 py-1 font-semibold ${
                       darkMode

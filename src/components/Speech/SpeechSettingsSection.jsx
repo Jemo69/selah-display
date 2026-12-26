@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -16,7 +16,7 @@ import {
 import useSpeechStore from '../../context/SpeechStore';
 import useToast from '../../hooks/useToast';
 import { useSpeechEnabled, useSpeechMode } from '../../hooks/useStoreSelectors';
-import { engineModeLabel, isCannedEngine } from '../../speech';
+import { engineModeLabel, isCannedEngine, isRealEngine } from '../../speech';
 import ProviderPicker from './ProviderPicker';
 import QuickSetupCard from './QuickSetupCard';
 import InstallEngineWizard from './InstallEngineWizard';
@@ -147,125 +147,202 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
   const status = useSpeechStore((state) => state.status);
   const isLive = status === 'starting' || status === 'listening' || status === 'transcribing' || Boolean(engineHealth);
   const isCanned = isCannedEngine(engineHealth);
+  const isHealthyReal = isRealEngine(engineHealth);
   const { showToast } = useToast();
 
   // Only the DRAFT key lives in component memory. Saving hands it to main,
   // which stores it in the OS keychain; the renderer only ever sees a boolean
   // status and never writes key text to the store or localStorage.
+  // Every cloud-provider surface is keyed by provider id: saving a key,
+  // choosing a model, or granting consent for one lane must never display or
+  // modify another lane's state.
   const [draftKeys, setDraftKeys] = useState({});
+  const [cloudModels, setCloudModels] = useState({});
+  const [keyStatuses, setKeyStatuses] = useState({});
+  const [cloudConsents, setCloudConsents] = useState({});
   // The network token lives in session memory only (SpeechStore runtime
   // state). Test feedback is local to this component and never carries the
   // token or transcript text.
   const [networkStatus, setNetworkStatus] = useState(null);
   const [testingNetwork, setTestingNetwork] = useState(false);
-  const [keyStatus, setKeyStatus] = useState('checking'); // checking | saved | missing | error
-  const [cloudConsent, setCloudConsentState] = useState(false);
 
   const cloudBridge = () => (typeof window === 'undefined' ? null : window.electronAPI?.speech ?? null);
   const activeCloudProvider = CLOUD_PROVIDERS.find((p) => p.id === cloudProviderId && p.available) ?? null;
-  const activeModels = activeCloudProvider?.models ?? [];
-  const activeModel = cloudModelId ?? activeModels[0]?.id ?? null;
+  const setKeyStatus = (providerId, status) =>
+    setKeyStatuses((previous) => ({ ...previous, [providerId]: status }));
+  const keyStatusFor = (providerId) => keyStatuses[providerId] ?? 'checking';
+  // The store owns the ACTIVE provider's model; a remembered local draft must
+  // never display a non-default model while the store holds null (e.g. after
+  // a switch or reset).
+  const modelFor = (provider) =>
+    provider.id === activeCloudProvider?.id
+      ? cloudModelId ?? provider.models[0]?.id ?? null
+      : cloudModels[provider.id] ?? provider.models[0]?.id ?? null;
 
-  // Status is a boolean check on mount / on entering Cloud / on switching
+  // Status is a boolean check on mount / on entering Cloud, for EVERY enabled
   // provider. Nothing is read back into an input and nothing is logged.
   useEffect(() => {
-    if (where !== 'cloud' || !activeCloudProvider) return undefined;
+    if (where !== 'cloud') return undefined;
     let cancelled = false;
     const bridge = cloudBridge();
+    const providers = CLOUD_PROVIDERS.filter((provider) => provider.available);
     if (!bridge?.cloudKeyStatus) {
-      setKeyStatus('missing');
+      setKeyStatuses(Object.fromEntries(providers.map((provider) => [provider.id, 'missing'])));
       return undefined;
     }
-    bridge.cloudKeyStatus(activeCloudProvider.id)
-      .then((reply) => {
-        if (cancelled) return;
-        setKeyStatus(reply?.configured === true ? 'saved' : 'missing');
-      })
-      .catch(() => { if (!cancelled) setKeyStatus('error'); });
+    for (const provider of providers) {
+      bridge.cloudKeyStatus(provider.id)
+        .then((reply) => {
+          if (cancelled) return;
+          setKeyStatus(provider.id, reply?.configured === true ? 'saved' : 'missing');
+        })
+        .catch(() => { if (!cancelled) setKeyStatus(provider.id, 'error'); });
+    }
     return () => { cancelled = true; };
-  }, [where, cloudProviderId]);
+  }, [where]);
 
-  const handleSaveCloudKey = async () => {
-    const providerId = activeCloudProvider?.id;
+  const handleSaveCloudKey = async (provider) => {
+    if (!provider) return;
+    const providerId = provider.id;
     const key = (draftKeys[providerId] ?? '').trim();
     const bridge = cloudBridge();
-    if (!providerId) {
-      setKeyStatus('error');
-      showToast({ title: 'Choose a provider first', message: 'Select OpenAI or OpenRouter before saving a key.', variant: 'error' });
-      return;
-    }
     if (!key) {
-      setKeyStatus('error');
-      showToast({ title: 'No key entered', message: `Paste your ${activeCloudProvider.name} API key before clicking Save.`, variant: 'error' });
+      setKeyStatus(providerId, 'error');
+      showToast({ title: 'No key entered', message: `Paste your ${provider.name} API key before clicking Save.`, variant: 'error' });
       return;
     }
     if (!bridge?.saveCloudKey) {
-      setKeyStatus('error');
+      setKeyStatus(providerId, 'error');
       showToast({ title: 'Secure storage unavailable', message: 'The app bridge could not save the key.', variant: 'error' });
       return;
     }
     try {
       const reply = await bridge.saveCloudKey({ provider: providerId, key });
       if (reply?.ok !== true) throw new Error(reply?.code || 'save-failed');
-      setKeyStatus('saved');
+      setKeyStatus(providerId, 'saved');
       setDraftKeys((previous) => ({ ...previous, [providerId]: '' }));
-      showToast({ title: 'Cloud key saved', message: `Stored in your computer’s secure keychain for ${activeCloudProvider.name}. The key is never shown again.`, variant: 'success' });
+      showToast({ title: 'Cloud key saved', message: `Stored in your computer’s secure keychain for ${provider.name}. The key is never shown again.`, variant: 'success' });
     } catch {
-      setKeyStatus('error');
+      setKeyStatus(providerId, 'error');
       showToast({ title: 'Could not save key', message: 'Secure storage refused the key. Check the app logs for the storage error.', variant: 'error' });
     }
   };
 
-  const handleClearCloudKey = async () => {
-    const providerId = activeCloudProvider?.id;
+  const handleClearCloudKey = async (provider) => {
+    if (!provider) return;
+    const providerId = provider.id;
     const bridge = cloudBridge();
     try {
-      if (!providerId || !bridge?.clearCloudKey) throw new Error('no-bridge');
+      if (!bridge?.clearCloudKey) throw new Error('no-bridge');
       const reply = await bridge.clearCloudKey({ provider: providerId });
       if (reply?.ok !== true) throw new Error(reply?.code || 'clear-failed');
-      setKeyStatus('missing');
+      setKeyStatus(providerId, 'missing');
       setDraftKeys((previous) => ({ ...previous, [providerId]: '' }));
-      showToast({ title: 'Cloud key cleared', message: `${activeCloudProvider.name} will refuse to start until a key is saved again.`, variant: 'info' });
+      // Main's clearCloudKey deletes this provider's egress acknowledgement.
+      setCloudConsents((previous) => ({ ...previous, [providerId]: false }));
+      showToast({ title: 'Cloud key cleared', message: `${provider.name} will refuse to start until a key is saved again.`, variant: 'info' });
     } catch {
-      setKeyStatus('error');
+      setKeyStatus(providerId, 'error');
       showToast({ title: 'Could not clear key', message: 'Secure storage could not delete the saved key.', variant: 'error' });
     }
   };
 
-  const handleCloudConsent = async (checked) => {
-    // The checkbox is an explicit session action. Main enforces the same
-    // gate; a stale UI state can never silently start a cloud session.
-    setCloudConsentState(checked);
+  /** Best-effort consent revoke with visible feedback — never an unhandled rejection. */
+  const revokeCloudConsent = async (providerId) => {
+    if (!providerId) return;
     try {
-      await cloudBridge()?.setCloudConsent?.(activeCloudProvider?.id, checked);
+      await cloudBridge()?.setCloudConsent?.(providerId, false);
     } catch {
+      showToast({
+        title: 'Acknowledgement not saved',
+        message: 'Cloud egress acknowledgement could not be revoked.',
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleCloudConsent = async (provider, checked) => {
+    // The checkbox is an explicit session action for the SELECTED provider.
+    // Main enforces the same gate; a stale UI state can never silently start
+    // a cloud session or pre-grant consent when none is selected.
+    if (!provider) return;
+    setCloudConsents((previous) => ({ ...previous, [provider.id]: checked }));
+    try {
+      const reply = await cloudBridge()?.setCloudConsent?.(provider.id, checked);
+      // Reconcile with main's actual decision: a refused acknowledgement must
+      // not leave the box looking granted for the service.
+      if (reply && typeof reply.granted === 'boolean' && reply.granted !== checked) {
+        setCloudConsents((previous) => ({ ...previous, [provider.id]: reply.granted }));
+      }
+      if (reply && reply.ok === false) {
+        setCloudConsents((previous) => ({ ...previous, [provider.id]: !checked }));
+        showToast({ title: 'Acknowledgement not saved', message: 'Cloud start will refuse until the acknowledgement can be recorded.', variant: 'error' });
+      }
+    } catch {
+      // Main still owns the previous decision: roll the checkbox back to it.
+      setCloudConsents((previous) => ({ ...previous, [provider.id]: !checked }));
       showToast({ title: 'Acknowledgement not saved', message: 'Cloud start will refuse until the acknowledgement can be recorded.', variant: 'error' });
     }
   };
 
-  // Phase 6 guardrail report (limits + current trip state). One read on mount:
-  // these change when the machine trips, and the engine announces that over
-  // speech:error rather than by polling. Polling here would be a second timer
-  // disagreeing with the supervisor's own.
-  const [guardrail, setGuardrail] = useState(null);
+  // Main revokes every provider's cloud acknowledgement on stop, teardown,
+  // error, and erase. The local checkbox must follow, or it claims consent
+  // that main has already withdrawn.
   useEffect(() => {
-    let cancelled = false;
+    const speech = cloudBridge();
+    if (typeof speech?.onStatus !== 'function') return undefined;
+    return speech.onStatus((payload) => {
+      const status = payload?.status;
+      const reason = typeof payload?.reason === 'string' ? payload.reason : '';
+      if (status === 'error' || (status === 'idle' && reason !== 'remote-connected')) {
+        setCloudConsents({});
+      }
+    });
+  }, []);
+
+  // Phase 6 guardrail report (limits + current trip state). Read on mount AND
+  // whenever the engine announces an error or lifecycle status change — a trip
+  // is reported over speech:error, so a mount-only read leaves a stale "all
+  // clear" on screen for the whole service.
+  const [guardrail, setGuardrail] = useState(null);
+  const lastTripCountRef = useRef(null);
+  const refreshGuardrail = useCallback(async () => {
+    const speech = typeof window === 'undefined' ? null : window.electronAPI?.speech ?? null;
+    if (!speech?.getState) return;
+    try {
+      const state = await speech.getState();
+      const report = state?.guardrail;
+      if (!report) return;
+      setGuardrail(report);
+      // A NEW suspension re-arms the notice, so a dismissed banner reappears
+      // when the machine trips again. The first sample establishes the baseline.
+      const trips = report.trips;
+      if (typeof trips === 'number' && Number.isFinite(trips)) {
+        const previous = lastTripCountRef.current;
+        if (typeof previous === 'number' && trips > previous) {
+          useSpeechStore.getState().noteGuardrailTrip();
+        }
+        lastTripCountRef.current = trips;
+      }
+    } catch {
+      /* no report available; the panel shows its loading copy, not a guess */
+    }
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
     const speech = typeof window === 'undefined' ? null : window.electronAPI?.speech ?? null;
     if (!speech?.getState) return undefined;
+    void refreshGuardrail();
 
-    speech
-      .getState()
-      .then((state) => {
-        if (!cancelled && state?.guardrail) setGuardrail(state.guardrail);
-      })
-      .catch(() => {
-        /* no report available; the panel shows its loading copy, not a guess */
-      });
-
+    const offs = [speech.onError?.(() => { if (alive) void refreshGuardrail(); }),
+      speech.onStatus?.(() => { if (alive) void refreshGuardrail(); })]
+      .filter((off) => typeof off === 'function');
     return () => {
-      cancelled = true;
+      alive = false;
+      offs.forEach((off) => off());
     };
-  }, []);
+  }, [refreshGuardrail]);
 
   const handleToggle = (checked) => {
     // Explicit user click only — never called from an effect.
@@ -290,11 +367,12 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
       return;
     }
     setCloudProviderId(providerId);
-    // Consent is per egress destination. Switching lanes requires a fresh
-    // explicit acknowledgement even within the same session.
-    setCloudConsentState(false);
-    setKeyStatus('checking');
-    void cloudBridge()?.setCloudConsent?.(activeCloudProvider?.id, false);
+    // Consent is per egress destination. Revoke consent for the NEW provider
+    // explicitly, so a remembered grant on the old provider cannot be
+    // mistaken for consent to the destination now selected. Key status and
+    // model choice are also per provider and are left untouched here.
+    setCloudConsents((previous) => ({ ...previous, [providerId]: false }));
+    void revokeCloudConsent(providerId);
   };
 
   const handleWhere = (value) => {
@@ -311,8 +389,10 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
     // and the egress acknowledgement must be given again on return.
     if (value !== 'cloud') {
       setCloudProviderId(null);
-      setCloudConsentState(false);
-      void cloudBridge()?.setCloudConsent?.(activeCloudProvider?.id, false);
+      if (activeCloudProvider) {
+        setCloudConsents((previous) => ({ ...previous, [activeCloudProvider.id]: false }));
+        void revokeCloudConsent(activeCloudProvider.id);
+      }
     }
   };
 
@@ -343,9 +423,13 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
   const handleReset = () => {
     resetToDefaults();
     setDraftKeys({});
+    setCloudModels({});
+    setKeyStatuses({});
     setNetworkStatus(null);
-    setCloudConsentState(false);
-    void cloudBridge()?.setCloudConsent?.(activeCloudProvider?.id, false);
+    setCloudConsents({});
+    if (activeCloudProvider) {
+      void revokeCloudConsent(activeCloudProvider.id);
+    }
     showToast({
       title: 'Sermon Assist reset',
       message: 'All Sermon Assist settings restored to defaults. The feature stays off until you turn it on.',
@@ -412,9 +496,8 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
               </span>
             </div>
             <p className={mutedClass}>
-              Transcribes the live sermon into the assist rail: next-lyric suggestions, Bible
-              references, and sermon notes. Turning it on does not open a microphone — you choose
-              the audio source separately below.
+              Adds the assist rail with next-lyric suggestions, Bible references, and sermon notes.
+              Turning it on does not open the microphone.
             </p>
           </div>
           <Switch
@@ -436,9 +519,8 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
             <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-500" />
             <div>
               <span className="font-semibold">Sermon Assist is ON</span> — the assist rail is on
-              the right of the control panel. The microphone stays closed until Set up Sermon
-              Assist or Start; it uses your remembered input or the system default. The mode shown
-              at the bottom of this page is what actually runs.
+              the right of the control panel, and the microphone stays closed until you choose an
+              audio source and start.
             </div>
           </div>
         ) : (
@@ -649,7 +731,11 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
                         : 'bg-amber-100 text-amber-800 border border-amber-300'
                   }`}
                 >
-                  {engineMode === 'prod' ? 'Production Mode' : 'Test Mode'}
+                  {engineMode === 'prod'
+                    ? isHealthyReal
+                      ? 'Live — real engine'
+                      : 'Live mode (waiting for engine)'
+                    : 'Practice mode (canned)'}
                 </span>
               </div>
               <p className={mutedClass}>
@@ -681,10 +767,10 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
                   <CheckCircle2
                     className={`w-4 h-4 ${engineMode === 'prod' ? 'text-[#7DDBD3]' : 'text-gray-500'}`}
                   />
-                  <span>Production (Live Mic)</span>
+                  <span>Live (real transcription)</span>
                 </div>
                 <p className={`text-[11px] ${darkMode ? 'text-gray-400' : 'text-gray-600'}`}>
-                  Uses whisper.cpp and your installed model to transcribe live speech from your microphone.
+                  Uses the local engine and an installed model to transcribe live speech from your microphone.
                 </p>
               </button>
               <button
@@ -707,10 +793,10 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
                   <FlaskConical
                     className={`w-4 h-4 ${engineMode === 'test' ? 'text-amber-400' : 'text-gray-500'}`}
                   />
-                  <span>Test Mode (Simulated)</span>
+                  <span>Practice (simulated)</span>
                 </div>
                 <p className={`text-[11px] ${darkMode ? 'text-gray-400' : 'text-gray-600'}`}>
-                  Generates canned sermon segments for rehearsals and testing display layouts without microphone or CPU load.
+                  Replays canned sermon segments for rehearsals and display checks. Nothing shown here came from this room.
                 </p>
               </button>
             </div>
@@ -856,8 +942,13 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
                             <select
                               data-testid={`speech-cloud-model-${provider.id}`}
                               aria-label={`${provider.name} model`}
-                              value={activeModel ?? ''}
-                              onChange={(event) => setCloudModelId(event.target.value)}
+                              value={modelFor(provider) ?? ''}
+                              onChange={(event) => {
+                                setCloudModels((previous) => ({ ...previous, [provider.id]: event.target.value }));
+                                if (provider.id === activeCloudProvider?.id) {
+                                  setCloudModelId(event.target.value);
+                                }
+                              }}
                               className={`w-full h-8 rounded-md border px-2 text-xs ${
                                 darkMode ? 'bg-gray-950 border-gray-800 text-white' : 'bg-white border-gray-300 text-gray-900'
                               }`}
@@ -887,27 +978,27 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
                             />
                           </label>
                           <div className="flex items-center gap-2 flex-wrap">
-                            <Button type="button" size="sm" data-testid={`speech-cloud-key-save-${provider.id}`} onClick={handleSaveCloudKey}>
+                            <Button type="button" size="sm" data-testid={`speech-cloud-key-save-${provider.id}`} onClick={() => handleSaveCloudKey(provider)}>
                               Save key
                             </Button>
-                            <Button type="button" size="sm" variant="outline" data-testid={`speech-cloud-key-clear-${provider.id}`} onClick={handleClearCloudKey}>
+                            <Button type="button" size="sm" variant="outline" data-testid={`speech-cloud-key-clear-${provider.id}`} onClick={() => handleClearCloudKey(provider)}>
                               Clear key
                             </Button>
                             <span
                               data-testid={`speech-cloud-key-status-${provider.id}`}
                               className={`text-[11px] ${
-                                keyStatus === 'saved'
+                                keyStatusFor(provider.id) === 'saved'
                                   ? 'text-emerald-500'
-                                  : keyStatus === 'error'
+                                  : keyStatusFor(provider.id) === 'error'
                                     ? 'text-amber-500'
                                     : darkMode ? 'text-gray-400' : 'text-gray-600'
                               }`}
                             >
-                              {keyStatus === 'checking'
+                              {keyStatusFor(provider.id) === 'checking'
                                 ? 'Checking secure storage…'
-                                : keyStatus === 'saved'
+                                : keyStatusFor(provider.id) === 'saved'
                                   ? 'Key saved in secure storage'
-                                  : keyStatus === 'error'
+                                  : keyStatusFor(provider.id) === 'error'
                                     ? 'Secure storage error'
                                     : 'No key saved'}
                             </span>
@@ -925,9 +1016,10 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
                 <input
                   type="checkbox"
                   className="mt-0.5"
-                  checked={cloudConsent}
+                  checked={Boolean(activeCloudProvider && cloudConsents[activeCloudProvider.id])}
+                  disabled={!activeCloudProvider}
                   data-testid="speech-cloud-consent"
-                  onChange={(event) => void handleCloudConsent(event.target.checked)}
+                  onChange={(event) => void handleCloudConsent(activeCloudProvider, event.target.checked)}
                 />
                 <span>
                   <span className={labelClass}>I understand audio leaves this computer</span>
@@ -990,9 +1082,9 @@ const SpeechSettingsSection = ({ darkMode = false }) => {
           data-testid="speech-canned-engine-notice"
           className={`text-xs leading-snug ${mutedClass}`}
         >
-          The only engine available today is a test scaffold. It ignores the audio
-          completely and replays a fixed sentence. Nothing you see below came from
-          this room, and no suggestion will be offered from it.
+          Practice mode is active: this engine ignores the audio completely and replays
+          a fixed sentence. Nothing you see below came from this room, and no suggestion
+          will be offered from it. Switch to Live and install a real engine to transcribe.
         </p>
       ) : null}
 

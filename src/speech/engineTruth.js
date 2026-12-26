@@ -54,25 +54,26 @@ const CANNED = new Set(CANNED_BACKENDS);
  * @returns {boolean} TRUE only when the running engine is known-canned
  */
 export function isCannedEngine(health) {
-  const backend = health?.backend;
-  return typeof backend === 'string' && CANNED.has(backend);
+  const backend = typeof health?.backend === 'string' ? health.backend.trim().toLowerCase() : '';
+  return CANNED.has(backend);
 }
 
 /**
  * Is this health payload trustworthy as evidence of real transcription?
  *
- * Inverse of {@link isCannedEngine}, named for the call site: it answers
- * "may I treat this engine's output as a real transcript?". An unknown or
- * absent backend is NOT canned, because the only canned engine this codebase
- * ships is named `fake` and reports itself honestly. Failing closed on
- * `backend === 'unknown'` would disable the real engine too, the moment a
- * future whisper.cpp build reported a backend this file has not heard of.
+ * Fails CLOSED. `isCannedEngine` only names what is known-canned (so an absent
+ * health payload does not fabricate a "TEST ENGINE" caveat), but calling an
+ * unknown engine "Production / Real" is the worse error: it promises live
+ * transcription when no engine has reported a real backend yet. Only a known,
+ * non-canned backend string counts as proof.
  *
  * @param {unknown} health a `speech:health` payload, or anything else
  * @returns {boolean}
  */
 export function isRealEngine(health) {
-  return !isCannedEngine(health);
+  if (isCannedEngine(health)) return false;
+  const backend = typeof health?.backend === 'string' ? health.backend.trim() : '';
+  return backend.length > 0 && backend.toLowerCase() !== 'unknown';
 }
 
 /**

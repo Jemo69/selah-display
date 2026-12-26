@@ -1,14 +1,22 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { formatForDisplay } from '@tanstack/hotkeys';
 import { GripVertical, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import useSpeechStore from '../../context/SpeechStore';
 import { useAudioDevices } from '../../hooks/useAudioDevices';
 import { useAudioCapture } from '../../hooks/useAudioCapture';
 import { usePanicStop } from '../../hooks/usePanicStop';
-import { useSpeechRuntime, useSermonAssistToggle } from '../../hooks/useSpeechRuntime';
+import {
+  useSpeechRuntime,
+  useSermonAssistToggle,
+  getLastRuntimeUrl,
+  subscribeRuntimeUrl,
+  setLastRuntimeUrl,
+} from '../../hooks/useSpeechRuntime';
 import { useEngineInstallState } from '../../hooks/useEngineInstallState';
-import { engineModeLabel, isCannedEngine } from '../../speech';
+import { getProvider } from 'shared/speech';
+import { engineModeLabel, isCannedEngine, isRealEngine } from '../../speech';
 import AudioSourcePicker from './AudioSourcePicker';
+import { detectPlatform } from './ProviderPicker';
 import TranscriptTail from './TranscriptTail';
 import SuggestionLanes from './SuggestionLanes';
 
@@ -88,6 +96,7 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
   const cloudProviderId = useSpeechStore((state) => state.cloudProviderId);
   const sourceKind = useSpeechStore((state) => state.audio.sourceKind);
   const lastError = useSpeechStore((state) => state.lastError);
+  const runtimeUrl = useSyncExternalStore(subscribeRuntimeUrl, getLastRuntimeUrl, () => null);
   const vad = useSpeechStore((state) => state.vad);
   // Operator preference: whether the engine error banner is shown. Old blobs
   // predate the key, so anything but an explicit `false` means ON.
@@ -96,14 +105,21 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
   // only thing standing between the operator and a rail that confidently
   // reports transcribing a sermon it never heard.
   const engineHealth = useSpeechStore((state) => state.health);
+  const providerId = useSpeechStore((state) => state.providerId);
   const isCanned = isCannedEngine(engineHealth);
+  const isHealthyReal = isRealEngine(engineHealth);
   const ui = useSpeechStore((state) => state.ui);
   const setUI = useSpeechStore((state) => state.setUI);
   const engineMode = useSpeechStore((state) => state.engineMode);
   const setEngineMode = useSpeechStore((state) => state.setEngineMode);
-  // The other half of the truth: PROD selected on a machine with no engine.
+  // Only a local provider that actually needs a downloaded binary can be
+  // "not installed". OS on-device, network, cloud, and Practice mode need none.
   const engineInstall = useEngineInstallState();
-  const engineMissing = where === 'local' && engineMode === 'prod' && engineInstall?.installed === false;
+  const needsLocalBinary =
+    where === 'local' &&
+    engineMode === 'prod' &&
+    getProvider(providerId)?.needsNoInstall !== true;
+  const engineMissing = needsLocalBinary && engineInstall?.installed === false;
 
   const [isResizing, setIsResizing] = useState(false);
   // The device-lost banner stays a banner until the operator asks for the
@@ -292,12 +308,29 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
           <button
             type="button"
             data-testid="speech-rail-engine-mode-toggle"
-            title={engineMode === 'prod' ? 'Current Mode: Production (Real). Click to switch to Test Mode.' : 'Current Mode: Test (Canned). Click to switch to Production Mode.'}
-            onClick={() => {
+            title={
+              engineMode === 'prod'
+                ? isHealthyReal
+                  ? 'Live mode: real transcription is running. Click to switch to Practice.'
+                  : 'Live mode selected — waiting for a healthy engine. Click to switch to Practice.'
+                : 'Practice mode: canned text for rehearsals. Click to switch to Live.'
+            }
+            onClick={async () => {
               const nextMode = engineMode === 'prod' ? 'test' : 'prod';
+              if (capturing) {
+                const proceed =
+                  typeof window === 'undefined' ||
+                  typeof window.confirm !== 'function' ||
+                  window.confirm(
+                    'Switching mode stops the current listening session. Continue?'
+                  );
+                if (!proceed) return;
+                // Stop with the PRIOR mode so the live engine gets its flush
+                // window before the mode flips and the mic re-arms.
+                await capture.stop();
+              }
               setEngineMode(nextMode);
               if (capturing) {
-                capture.stop();
                 setTimeout(() => capture.arm(), 200);
               }
             }}
@@ -311,7 +344,7 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
                   : 'border-amber-500 bg-amber-50 text-amber-800 hover:bg-amber-100'
             }`}
           >
-            {engineMode === 'prod' ? 'PROD' : 'TEST'}
+            {engineMode === 'prod' ? 'Live' : 'Practice'}
           </button>
         </div>
         <button
@@ -445,7 +478,7 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
             </p>
           )}
 
-          {capturing && status === 'listening' && engineMode === 'prod' ? (
+          {capturing && status === 'listening' && engineMode === 'prod' && isHealthyReal ? (
             <p
               data-testid="speech-listening-hint"
               className={`text-xs leading-snug ${vad?.state === 'speech' ? 'text-emerald-500' : darkMode ? 'text-gray-400' : 'text-gray-500'}`}
@@ -466,7 +499,23 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
                   : 'border-amber-500/40 bg-amber-500/10 text-amber-600'
               }`}
             >
-              <span className="flex-1">{lastError}</span>
+              <span className="flex-1">
+                {lastError}
+                {runtimeUrl ? (
+                  <>
+                    {' '}
+                    <a
+                      data-testid="speech-runtime-link"
+                      href={runtimeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline font-semibold"
+                    >
+                      Download the Visual C++ Runtime
+                    </a>
+                  </>
+                ) : null}
+              </span>
               <button
                 type="button"
                 data-testid="speech-error-test-engine"
@@ -474,15 +523,27 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
                 onClick={async () => {
                   const speech = typeof window === 'undefined' ? null : window.electronAPI?.speech;
                   if (!speech || typeof speech.testEngine !== 'function') return;
-                  const result = await speech.testEngine();
                   const store = useSpeechStore.getState();
+                  let result;
+                  try {
+                    result = await speech.testEngine();
+                  } catch {
+                    store.setLastError('The engine test could not complete. Check the app logs.');
+                    setLastRuntimeUrl(null);
+                    store.setStatus('error');
+                    return;
+                  }
                   if (result?.ok === true) {
                     store.setLastError(null);
+                    setLastRuntimeUrl(null);
                     // A passing self-test proves the engine recovered: a stale
                     // red chip must not outlive the condition it described.
                     if (store.status === 'error') store.setStatus('idle');
                   } else {
                     store.setLastError(result?.message ?? 'The engine test failed.');
+                    // Main forwards the safe remedy URL on probe failures; the
+                    // rail's download link reads it from the runtime URL store.
+                    setLastRuntimeUrl(result?.runtimeUrl ?? null);
                     store.setStatus('error');
                   }
                 }}
@@ -495,7 +556,10 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
               <button
                 type="button"
                 aria-label="Dismiss engine error"
-                onClick={() => useSpeechStore.getState().setLastError(null)}
+                onClick={() => {
+                  useSpeechStore.getState().setLastError(null);
+                  setLastRuntimeUrl(null);
+                }}
                 className="shrink-0 px-1 text-sm leading-none opacity-70 hover:opacity-100"
               >
                 ×
@@ -566,7 +630,9 @@ const SermonAssistRail = ({ darkMode, capture, devices, panicCombo, toggleCombo 
           }`}
         >
           {engineMissing
-            ? 'Speech engine not installed — install it in User Preferences → Experimental → Live Sermon Assist, or switch to TEST.'
+            ? detectPlatform() === 'mac'
+              ? 'No prebuilt local engine for macOS in this build. Use a cloud provider, a network engine, or Practice mode.'
+              : 'Speech engine not installed — install it in User Preferences → Experimental → Speech & AI, or switch to Practice.'
             : engineModeLabel({ where, modelId, cloudProviderId, health: engineHealth })}
         </div>
       </div>

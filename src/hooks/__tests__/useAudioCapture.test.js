@@ -315,28 +315,38 @@ describe('useAudioCapture', () => {
     expect(media.state.tracks.filter((t) => t.readyState === 'live')).toHaveLength(0);
   });
 
-  it('removes every window/document listener it registered, on cleanup', () => {
-    installAll();
+  it('removes every window listener it registered, and never kills capture on visibilitychange', async () => {
+    const { media } = installAll({
+      inputs: [{ deviceId: 'mic-a', label: 'Built-in Microphone' }],
+    });
     resetStore({ enabled: true });
 
     const windowAdd = vi.spyOn(window, 'addEventListener');
     const windowRemove = vi.spyOn(window, 'removeEventListener');
     const docAdd = vi.spyOn(document, 'addEventListener');
-    const docRemove = vi.spyOn(document, 'removeEventListener');
 
-    const { unmount } = renderHook(() => useAudioCapture());
+    const { result, unmount } = renderHook(() => useAudioCapture());
+    await act(async () => {
+      expect((await result.current.arm()).ok).toBe(true);
+    });
+
+    // Minimizing the Electron window mid-service must NOT tear down the mic.
+    expect(docAdd.mock.calls.filter((call) => call[0] === 'visibilitychange')).toHaveLength(0);
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(result.current.getLiveTrackCount()).toBe(1);
+    expect(media.state.tracks.filter((t) => t.readyState === 'live')).toHaveLength(1);
+
     unmount();
-
     for (const type of ['pagehide', 'beforeunload']) {
       const added = windowAdd.mock.calls.filter((call) => call[0] === type).map((call) => call[1]);
       const removed = windowRemove.mock.calls.filter((call) => call[0] === type).map((call) => call[1]);
       expect(added.length).toBeGreaterThan(0);
       expect(removed).toEqual(added);
     }
-    const addedVis = docAdd.mock.calls.filter((call) => call[0] === 'visibilitychange').map((call) => call[1]);
-    const removedVis = docRemove.mock.calls.filter((call) => call[0] === 'visibilitychange').map((call) => call[1]);
-    expect(addedVis.length).toBeGreaterThan(0);
-    expect(removedVis).toEqual(addedVis);
+    expect(media.state.tracks.filter((t) => t.readyState === 'live')).toHaveLength(0);
   });
 
   it('pagehide while armed tears the session down', async () => {
@@ -361,8 +371,8 @@ describe('useAudioCapture', () => {
     expect(useSpeechStore.getState().status).toBe('idle');
   });
 
-  it('mute suspends the context so no frames are produced; unmute resumes', async () => {
-    const { web } = installAll({
+  it('mute stops the mic tracks so no frames are produced; unmute reopens the input', async () => {
+    const { media, web } = installAll({
       inputs: [{ deviceId: 'mic-a', label: 'Built-in Microphone' }],
     });
     resetStore({ enabled: true });
@@ -389,8 +399,10 @@ describe('useAudioCapture', () => {
     expect(web.contexts[0].suspend).toHaveBeenCalledTimes(1);
     expect(result.current.muted).toBe(true);
     expect(result.current.level).toBe(0);
+    // Tracks are stopped: the OS microphone indicator goes off.
+    expect(result.current.getLiveTrackCount()).toBe(0);
+    expect(media.state.tracks.every((t) => t.readyState === 'ended')).toBe(true);
 
-    // Suspended context ⇒ the worklet does not run ⇒ no frame production.
     const delivered = (() => {
       let produced = false;
       act(() => {
@@ -405,13 +417,52 @@ describe('useAudioCapture', () => {
       const outcome = await result.current.unmute();
       expect(outcome.ok).toBe(true);
     });
-    expect(web.contexts[0].resume).toHaveBeenCalledTimes(1);
     expect(result.current.muted).toBe(false);
+    expect(result.current.getLiveTrackCount()).toBe(1);
 
     act(() => {
-      deliver(node, frame());
+      deliver(web.nodes[web.nodes.length - 1], frame());
     });
     expect(onFrame).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses non-contract frame sizes and sample rates', async () => {
+    const { web } = installAll({
+      inputs: [{ deviceId: 'mic-a', label: 'Built-in Microphone' }],
+    });
+    resetStore({ enabled: true });
+
+    const onFrame = vi.fn();
+    const { result } = renderHook(() => useAudioCapture({ onFrame }));
+    await act(async () => {
+      expect((await result.current.arm()).ok).toBe(true);
+    });
+    const node = web.nodes[0];
+    act(() => {
+      deliver(node, { pcm: new Int16Array(800), samples: 800, rms: 0.2, peak: 0.3 });
+    });
+    expect(onFrame).not.toHaveBeenCalled();
+    act(() => {
+      deliver(node, { pcm: new Int16Array(1600), samples: 1600, rms: 0.2, peak: 0.3 });
+    });
+    expect(onFrame).toHaveBeenCalledTimes(1);
+    result.current.teardown();
+
+    // 44.1 kHz is not an integer multiple of 16 kHz: the worklet cannot
+    // produce the 1600-sample frame the engine contract requires.
+    const originalCtor = window.AudioContext;
+    window.AudioContext = class extends originalCtor {
+      constructor(options = {}) {
+        super(options);
+        this.sampleRate = 44100;
+      }
+    };
+    await act(async () => {
+      const outcome = await result.current.arm();
+      expect(outcome.ok).toBe(false);
+      expect(outcome.error).toMatch(/sample rate/i);
+    });
+    expect(useSpeechStore.getState().status).toBe('error');
   });
 
   it('stop flushes the pending partial frame before releasing everything', async () => {
@@ -613,6 +664,8 @@ describe('useAudioCapture — the engine transport bridge', () => {
       // starts carry the default null so the gate is never bypassed.
       cloudProviderId: null,
       cloudModelId: null,
+      historyEnabled: true,
+      redactionEnabled: true,
     });
     // The renderer dialed the engine itself, with the token as
     // the upgrade query parameter (plan 7.1).
@@ -731,5 +784,82 @@ describe('useAudioCapture — the engine transport bridge', () => {
 
     unmount();
     expect(result.current.getLiveTrackCount()).toBe(0);
+  });
+
+  it('unmounting a secondary useAudioCapture (Settings) does not stop the rail engine', async () => {
+    installAll({ inputs: [{ deviceId: 'mic-a', label: 'Built-in Microphone' }] });
+    resetStore({ enabled: true });
+    const speech = installSpeechBridge();
+
+    const rail = renderHook(() => useAudioCapture());
+    await act(async () => {
+      expect((await rail.result.current.arm()).ok).toBe(true);
+    });
+    expect(speech.start).toHaveBeenCalledTimes(1);
+
+    const settings = renderHook(() => useAudioCapture({ ownsEngine: false }));
+    settings.unmount();
+
+    // The rail's engine and microphone are untouched by Settings closing.
+    expect(rail.result.current.getLiveTrackCount()).toBe(1);
+    await waitForFlushGrace();
+    expect(speech.stop).not.toHaveBeenCalled();
+    expect(useSpeechStore.getState().status).toBe('listening');
+
+    rail.unmount();
+    await waitForFlushGrace();
+    expect(speech.stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('teardown during a pending permission prompt cannot resurrect the mic or engine', async () => {
+    const { media } = installAll({ inputs: [{ deviceId: 'mic-a', label: 'Built-in Microphone' }] });
+    resetStore({ enabled: true });
+    const speech = installSpeechBridge();
+
+    let releasePermission;
+    const permissionGate = new Promise((resolve) => { releasePermission = resolve; });
+    const devices = {
+      requestPermission: async () => {
+        await permissionGate;
+        return { ok: true, devices: media.state.inputs };
+      },
+    };
+
+    const { result, unmount } = renderHook(() => useAudioCapture({ devices }));
+    let armPromise;
+    act(() => {
+      armPromise = result.current.arm();
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // Teardown while the operator is still looking at the permission dialog.
+    unmount();
+    await act(async () => {
+      releasePermission({ ok: true, devices: media.state.inputs });
+      expect(await armPromise).toEqual({ ok: false, reason: 'cancelled' });
+    });
+
+    expect(media.getUserMedia).not.toHaveBeenCalled();
+    expect(speech.start).not.toHaveBeenCalled();
+    expect(speech.stop).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the Electron bridge exists but .start is missing', async () => {
+    const { media } = installAll({ inputs: [{ deviceId: 'mic-a', label: 'Built-in Microphone' }] });
+    resetStore({ enabled: true });
+    window.electronAPI = { speech: { stop: vi.fn(async () => ({})) } };
+
+    const { result } = renderHook(() => useAudioCapture());
+    let outcome;
+    await act(async () => {
+      outcome = await result.current.arm();
+    });
+
+    expect(outcome.ok).toBe(false);
+    expect(outcome.reason).toBe('missing-speech-start');
+    expect(media.getUserMedia).toHaveBeenCalledTimes(2); // permission probe + stream open; no engine start
+    expect(result.current.getLiveTrackCount()).toBe(0);
+    expect(useSpeechStore.getState().status).toBe('error');
   });
 });

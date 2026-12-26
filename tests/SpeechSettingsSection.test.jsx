@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, fireEvent, within, cleanup, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, within, cleanup, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import UserPreferencesModal from '@/components/UserPreferencesModal';
 import useSpeechStore, { speechDefaults } from '@/context/SpeechStore';
@@ -328,16 +328,13 @@ const card = screen.getByTestId('sermon-assist-experimental-card');
     // the card says something TRUE about its digest rather than a fixed string.
     const q8 = screen.getByTestId('speech-model-large-v3-q5_0');
     expect(
-      within(q8).getByText(/digest not pinned yet|^sha256 [0-9a-f]{12}/)
+      within(q8).getByText(/safety check pinned on first use|^sha256 [0-9a-f]{12}/)
     ).toBeInTheDocument();
     expect(q8.textContent).not.toContain('null');
 
-    // Benchmark affordance exists, honestly disabled.
-    const benchmark = within(q8.closest('li')).getByRole('button', {
-      name: /Run benchmark/,
-    });
-    expect(benchmark).toBeDisabled();
-    expect(benchmark).toHaveAttribute('title', 'Benchmarking arrives in Phase 3');
+    // Benchmarking lives in its own measured panel; no dead per-card button.
+    expect(within(q8.closest('li')).queryByRole('button', { name: /Run benchmark/ })).toBeNull();
+    expect(screen.getByTestId('model-benchmark-panel')).toBeInTheDocument();
 
     // Selecting another model moves the selection.
     fireEvent.click(q8);
@@ -349,58 +346,23 @@ const card = screen.getByTestId('sermon-assist-experimental-card');
     );
   });
 
-  itRenders('shows an honest empty model state (and capability gating) for a catalog-less provider', () => {
-    // The INTENT of this test is unchanged by Phase 6: a provider with no
-    // downloadable models must say so in plain words and list nothing, rather
-    // than showing an empty picker that reads as "nothing is installed" when it
-    // really means "there is nothing to install".
-    //
-    // sherpaonnx was the empty provider when this was written. Phase 6 gave it
-    // a real pinned Nemotron row, so the assertion moved to vosk — still a
-    // declared provider with zero models, which is exactly the case under test.
-    // `sherpaonnx` now has its own assertions in modelsCatalog.test.js.
+  itRenders('disables unwired providers with a plain reason instead of failing at start', () => {
     renderLocalAi();
 
     fireEvent.click(screen.getByRole('button', { name: /Show all providers/ }));
-    expect(screen.getByTestId('speech-provider-vosk')).toBeInTheDocument();
+    const vosk = screen.getByTestId('speech-provider-vosk');
+    expect(vosk).toBeDisabled();
+    expect(screen.getByTestId('speech-provider-unavailable-vosk')).toHaveTextContent(
+      /not yet available|choose whisper\.cpp/i
+    );
+    fireEvent.click(vosk);
+    expect(getState().providerId).toBe('whispercpp');
 
-    fireEvent.click(screen.getByTestId('speech-provider-vosk'));
-    expect(getState().providerId).toBe('vosk');
-
-    expect(
-      screen.getByText('No downloadable models for this provider')
-    ).toBeInTheDocument();
-    expect(
-      document.querySelectorAll('[data-testid^="speech-model-"]')
-    ).toHaveLength(0);
-
-    // The empty state must say WHAT would have been here — a provider reading
-    // a format the app does not host is a different situation from a broken
-    // download, and "nothing to choose from" alone does not distinguish them.
-    expect(
-      screen.getByText(/It reads vosk supplied separately/)
-    ).toBeInTheDocument();
-  });
-
-  itRenders('sherpaonnx now offers its pinned Nemotron model with its exclusions stated', () => {
-    // Phase 6. The provider was a declared row with zero models; it is now the
-    // choice for a non-English congregation, so the UI has to be honest about
-    // BOTH what it offers and where it cannot run.
-    renderLocalAi();
-
-    fireEvent.click(screen.getByRole('button', { name: /Show all providers/ }));
-    fireEvent.click(screen.getByTestId('speech-provider-sherpaonnx'));
-    expect(getState().providerId).toBe('sherpaonnx');
-
-    expect(
-      document.querySelectorAll('[data-testid^="speech-model-"]').length
-    ).toBeGreaterThan(0);
-
-    // Its stated capability gap must still be visible — a lane that cannot
-    // align words is disabled with a reason, never silently.
-    expect(
-      screen.getByText(/Sermon profile biasing/)
-    ).toBeInTheDocument();
+    const sherpa = screen.getByTestId('speech-provider-sherpaonnx');
+    expect(sherpa).toBeDisabled();
+    expect(screen.getByTestId('speech-provider-unavailable-sherpaonnx')).toHaveTextContent(
+      /not yet available|choose whisper\.cpp/i
+    );
   });
 
   itRenders('always shows an accurate mode indicator', () => {
@@ -452,33 +414,50 @@ const card = screen.getByTestId('sermon-assist-experimental-card');
 
   itRenders('selects OpenRouter/Gemini, changes model, and scopes key status to the provider', async () => {
     const OR_KEY = 'sk-or-ui-test-NEVER-STORED';
+    let configured = { openai: true, openrouter: false };
     const cloudKeyStatus = vi.fn(async (provider) => ({
       ok: true,
-      configured: provider === 'openai',
+      configured: configured[provider] === true,
     }));
-    const saveCloudKey = vi.fn(async () => ({ ok: true, configured: true }));
+    const saveCloudKey = vi.fn(async ({ provider }) => {
+      configured = { ...configured, [provider]: true };
+      return { ok: true, configured: true };
+    });
     const setCloudConsent = vi.fn(async () => ({ ok: true, granted: true }));
     window.electronAPI = { speech: { cloudKeyStatus, saveCloudKey, setCloudConsent } };
     try {
       resetStore({ where: 'cloud', cloudProviderId: 'openai' });
       renderLocalAi();
-      expect(await screen.findByTestId('speech-cloud-key-status-openrouter')).toHaveTextContent('Key saved in secure storage');
+      // Each row shows its OWN key status — the unselected row must not
+      // inherit the selected provider's saved key.
+      await waitFor(() => {
+        expect(screen.getByTestId('speech-cloud-key-status-openai')).toHaveTextContent('Key saved in secure storage');
+      });
+      expect(screen.getByTestId('speech-cloud-key-status-openrouter')).toHaveTextContent('No key saved');
+      expect(screen.getByTestId('speech-cloud-model-openai')).toHaveValue('whisper-1');
+      expect(screen.getByTestId('speech-cloud-model-openrouter')).toHaveValue('google/gemini-2.5-flash');
 
       fireEvent.click(screen.getByTestId('speech-cloud-provider-openrouter'));
       expect(getState().cloudProviderId).toBe('openrouter');
       expect(getState().cloudModelId).toBeNull();
-      expect(await screen.findByTestId('speech-cloud-key-status-openrouter')).toHaveTextContent('No key saved');
+      // Switching does not overwrite OpenAI's status with OpenRouter's.
+      expect(screen.getByTestId('speech-cloud-key-status-openai')).toHaveTextContent('Key saved in secure storage');
+      expect(screen.getByTestId('speech-cloud-key-status-openrouter')).toHaveTextContent('No key saved');
       await vi.waitFor(() => expect(cloudKeyStatus).toHaveBeenCalledWith('openrouter'));
-      await vi.waitFor(() => expect(setCloudConsent).toHaveBeenCalledWith('openai', false));
+      await vi.waitFor(() => expect(setCloudConsent).toHaveBeenCalledWith('openrouter', false));
 
       const modelSelect = screen.getByTestId('speech-cloud-model-openrouter');
       expect(modelSelect).toHaveValue('google/gemini-2.5-flash');
       fireEvent.change(modelSelect, { target: { value: 'google/gemini-3.8-flash' } });
       expect(getState().cloudModelId).toBe('google/gemini-3.8-flash');
+      // OpenAI's model choice is not affected by changing OpenRouter's.
+      expect(screen.getByTestId('speech-cloud-model-openai')).toHaveValue('whisper-1');
 
       fireEvent.change(screen.getByTestId('speech-cloud-key-input-openrouter'), { target: { value: OR_KEY } });
       fireEvent.click(screen.getByTestId('speech-cloud-key-save-openrouter'));
       await vi.waitFor(() => expect(saveCloudKey).toHaveBeenCalledWith({ provider: 'openrouter', key: OR_KEY }));
+      await vi.waitFor(() => expect(screen.getByTestId('speech-cloud-key-status-openrouter')).toHaveTextContent('Key saved in secure storage'));
+      expect(screen.getByTestId('speech-cloud-key-status-openai')).toHaveTextContent('Key saved in secure storage');
       expect(JSON.stringify(localStorage)).not.toContain(OR_KEY);
     } finally {
       delete window.electronAPI;
@@ -501,19 +480,137 @@ const card = screen.getByTestId('sermon-assist-experimental-card');
     }
   });
 
+  itRenders('clears cloud consent on key clear and on a speech:status stop', async () => {
+    let statusListener = null;
+    const setCloudConsent = vi.fn(async () => ({ ok: true, granted: true }));
+    const clearCloudKey = vi.fn(async () => ({ ok: true, configured: false }));
+    window.electronAPI = {
+      speech: {
+        setCloudConsent,
+        clearCloudKey,
+        onStatus: (listener) => { statusListener = listener; return () => { statusListener = null; }; },
+      },
+    };
+    try {
+      resetStore({ where: 'cloud', cloudProviderId: 'openai' });
+      renderLocalAi();
+      const checkbox = screen.getByTestId('speech-cloud-consent');
+      fireEvent.click(checkbox);
+      await vi.waitFor(() => expect(checkbox).toBeChecked());
+
+      // Clearing the key revokes that provider's acknowledgement in main.
+      fireEvent.click(screen.getByTestId('speech-cloud-key-clear-openai'));
+      await vi.waitFor(() => expect(checkbox).not.toBeChecked());
+
+      fireEvent.click(checkbox);
+      await vi.waitFor(() => expect(checkbox).toBeChecked());
+      // A stop/error status invalidates every provider's acknowledgement.
+      await act(async () => { statusListener?.({ status: 'idle', reason: 'renderer-request' }); });
+      expect(checkbox).not.toBeChecked();
+    } finally {
+      delete window.electronAPI;
+    }
+  });
+
+  itRenders('rolls back cloud consent when the IPC rejects instead of throwing', async () => {
+    const setCloudConsent = vi.fn(async () => { throw new Error('ipc exploded'); });
+    window.electronAPI = { speech: { setCloudConsent } };
+    try {
+      resetStore({ where: 'cloud', cloudProviderId: 'openai' });
+      renderLocalAi();
+      const checkbox = screen.getByTestId('speech-cloud-consent');
+      fireEvent.click(checkbox);
+      await vi.waitFor(() => expect(setCloudConsent).toHaveBeenCalledWith('openai', true));
+      await vi.waitFor(() => expect(checkbox).not.toBeChecked());
+    } finally {
+      delete window.electronAPI;
+    }
+  });
+
+  itRenders('keeps the displayed cloud model in sync with the store', async () => {
+    resetStore({ where: 'cloud', cloudProviderId: 'openai', cloudModelId: 'gpt-4o-transcribe' });
+    renderLocalAi();
+    const select = screen.getByTestId('speech-cloud-model-openai');
+    expect(select).toHaveValue('gpt-4o-transcribe');
+
+    fireEvent.change(select, { target: { value: 'whisper-1' } });
+    expect(getState().cloudModelId).toBe('whisper-1');
+    expect(select).toHaveValue('whisper-1');
+
+    fireEvent.change(select, { target: { value: 'gpt-4o-transcribe' } });
+    expect(getState().cloudModelId).toBe('gpt-4o-transcribe');
+    expect(select).toHaveValue('gpt-4o-transcribe');
+
+    // An external reset clears the store's cloudModelId; the displayed value
+    // must follow it back to the provider default, not a remembered draft.
+    await act(async () => { useSpeechStore.getState().setCloudModelId(null); });
+    expect(select).toHaveValue('whisper-1');
+  });
+
+  itRenders('never pre-grants cloud consent when no provider is selected', async () => {
+    const setCloudConsent = vi.fn(async () => ({ ok: true, granted: false }));
+    window.electronAPI = { speech: { setCloudConsent } };
+    try {
+      resetStore({ where: 'cloud', cloudProviderId: null });
+      renderLocalAi();
+      const checkbox = screen.getByTestId('speech-cloud-consent');
+      expect(checkbox).not.toBeChecked();
+      expect(checkbox).toBeDisabled();
+      expect(setCloudConsent).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByTestId('speech-cloud-provider-openai'));
+      expect(checkbox).not.toBeChecked();
+      expect(checkbox).toBeEnabled();
+    } finally {
+      delete window.electronAPI;
+    }
+  });
+
+  itRenders('re-arms a dismissed guardrail notice on each new suspension trip', async () => {
+    let trips = 0;
+    const listeners = {};
+    const getStateSpy = vi.fn(async () => ({
+      ok: true,
+      guardrail: { status: trips > 0 ? 'suspended' : 'ok', trips, lastMessage: 'over the limit' },
+    }));
+    const onStatus = vi.fn((cb) => { listeners.status = cb; return () => {}; });
+    const onError = vi.fn((cb) => { listeners.error = cb; return () => {}; });
+    window.electronAPI = { speech: { getState: getStateSpy, onStatus, onError } };
+    try {
+      resetStore({ where: 'cloud', cloudProviderId: 'openai', guardrailNoticeDismissed: true });
+      renderLocalAi();
+      // First sample is the baseline: no new trip observed yet.
+      await vi.waitFor(() => expect(getStateSpy).toHaveBeenCalled());
+      expect(getState().guardrailNoticeDismissed).toBe(true);
+
+      trips = 1;
+      await act(async () => { listeners.status?.({ status: 'error' }); });
+      // A status change refreshes the guardrail report and sees the new trip.
+      expect(getState().guardrailNoticeDismissed).toBe(false);
+
+      getState().dismissGuardrailNotice();
+      trips = 2;
+      await act(async () => { listeners.error?.({ code: 'guardrail-trip' }); });
+      expect(getState().guardrailNoticeDismissed).toBe(false);
+    } finally {
+      delete window.electronAPI;
+    }
+  });
+
   itRenders('resets every Sermon Assist setting in one click and stays off', () => {
     renderLocalAi();
 
     fireEvent.click(screen.getByTestId('speech-enable-toggle'));
     fireEvent.click(screen.getByTestId('speech-where-cloud'));
     fireEvent.click(screen.getByTestId('speech-cloud-provider-openai'));
-    fireEvent.click(screen.getByRole('button', { name: /Show all providers/ }));
+    // Text queries avoid getByRole's full-tree accessible-name computation on
+    // this very large modal, which under parallel CI load can blow the 30s
+    // budget even though the click itself is instant.
+    fireEvent.click(screen.getByText(/Show all providers/));
     fireEvent.click(screen.getByTestId('speech-provider-vosk'));
     expect(getState().enabled).toBe(true);
 
-    fireEvent.click(
-      screen.getByRole('button', { name: 'Reset all Sermon Assist settings' })
-    );
+    fireEvent.click(screen.getByText(/Reset all Sermon Assist settings/));
 
     expect(getState()).toMatchObject({
       ...speechDefaults(),

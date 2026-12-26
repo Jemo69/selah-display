@@ -46,8 +46,10 @@ const fail = (reason) => ({ ok: false, reason });
  * floor discards the segment, even if the other statistic is loud.
  */
 export function energyGate(energy) {
-  const peak = energy && Number.isFinite(Number(energy.peak)) ? Number(energy.peak) : null;
-  const rms = energy && Number.isFinite(Number(energy.rms)) ? Number(energy.rms) : null;
+  // Only a real number counts as a reported statistic: Number(null) is 0,
+  // which would treat an absent reading as silence and discard valid speech.
+  const peak = typeof energy?.peak === 'number' && Number.isFinite(energy.peak) ? energy.peak : null;
+  const rms = typeof energy?.rms === 'number' && Number.isFinite(energy.rms) ? energy.rms : null;
 
   if (peak === null && rms === null) return pass();
   if (peak !== null && peak < THRESHOLDS.noiseFloor.peak) return fail(GATE_REASONS.BELOW_NOISE_FLOOR);

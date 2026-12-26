@@ -131,10 +131,35 @@ function installWebAudioMocks() {
 
 // --- stubs ------------------------------------------------------------------
 
+class FakeEngineSocket {
+  constructor() {
+    this.readyState = 0;
+    this.onopen = null;
+    this.onmessage = null;
+    this.onerror = null;
+    this.onclose = null;
+  }
+  send() {}
+  close() {
+    this.readyState = 3;
+  }
+}
+
 const installSpeechBridge = () => {
   const listeners = new Set();
+  Object.defineProperty(globalThis, 'WebSocket', { value: FakeEngineSocket, configurable: true, writable: true });
   window.electronAPI = {
     speech: {
+      start: vi.fn(async () => ({
+        ok: true,
+        started: true,
+        engine: {
+          endpoint: 'http://127.0.0.1:4731',
+          token: 'e'.repeat(64),
+          path: '/v1/stream',
+        },
+      })),
+      stop: vi.fn(async () => ({ ok: true })),
       history: {
         list: vi.fn(async () => ({ ok: true, sessions: [], status: { recording: false } })),
         get: vi.fn(async () => ({ ok: true, session: null })),
@@ -224,6 +249,7 @@ describe('SermonAssistRail (Phase 4 transcript runtime)', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     delete window.electronAPI;
+    Object.defineProperty(globalThis, 'WebSocket', { value: undefined, configurable: true, writable: true });
   });
 
   // --- 1. nothing that was said reaches localStorage ------------------------

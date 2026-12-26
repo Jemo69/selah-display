@@ -16,7 +16,7 @@ import useToast from '../../hooks/useToast';
 // Capability gaps are stated inline, never silently dropped (plan 8.2).
 // ---------------------------------------------------------------------------
 
-const detectPlatform = () => {
+export const detectPlatform = () => {
   if (typeof navigator === 'undefined') return null;
   try {
     const haystack = `${navigator.userAgent || ''} ${navigator.platform || ''}`.toLowerCase();
@@ -34,6 +34,56 @@ const detectPlatform = () => {
 };
 
 const PLATFORM_LABELS = { mac: 'macOS', win: 'Windows', linux: 'Linux' };
+
+/**
+ * Providers declared in the catalog whose runtime is not wired up in this
+ * build. They stay visible with a plain reason rather than pretending to be
+ * selectable and failing at start time.
+ */
+const UNAVAILABLE_REASONS = Object.freeze({
+  sherpaonnx: 'Not yet available in this build. Choose whisper.cpp instead.',
+  vosk: 'Not yet available in this build. Choose whisper.cpp instead.',
+  fasterwhisper: 'This engine needs a Python runtime that is not set up here. Choose whisper.cpp instead.',
+  custom: 'Custom commands are not available in this build. Choose whisper.cpp instead.',
+});
+
+export const unavailableProviderReason = (provider, platform) => {
+  if (UNAVAILABLE_REASONS[provider.id]) {
+    return platform === 'mac'
+      ? UNAVAILABLE_REASONS[provider.id].replace(
+          'Choose whisper.cpp instead.',
+          'Cloud, network, and Practice modes still work.'
+        )
+      : UNAVAILABLE_REASONS[provider.id];
+  }
+  // This build ships no prebuilt local speech engine for macOS, and the OS
+  // on-device driver exists only on Windows. Never tell a macOS operator to
+  // "choose whisper.cpp instead" — name the modes that actually work there.
+  if (platform === 'mac' && (provider.id === 'whispercpp' || provider.id === 'osondevice')) {
+    return provider.id === 'osondevice'
+      ? 'Not available on macOS. Use a cloud provider, a network engine, or Practice mode instead.'
+      : 'No prebuilt local engine for macOS in this build. Use a cloud provider, a network engine, or Practice mode instead.';
+  }
+  if (platform && Array.isArray(provider.platforms) && !provider.platforms.includes(platform)) {
+    return platform === 'mac'
+      ? 'Not available on macOS. Use a cloud provider, a network engine, or Practice mode instead.'
+      : `Not available on ${PLATFORM_LABELS[platform] ?? platform}. Choose whisper.cpp instead.`;
+  }
+  return null;
+};
+
+/**
+ * The catalogue description for `osondevice` explains the Linux alternative as
+ * "whisper.cpp". On macOS no prebuilt local engine ships at all, so repeating
+ * that name contradicts the availability copy — name the modes that work.
+ */
+export const providerDescriptionFor = (description, platform) =>
+  platform === 'mac'
+    ? String(description ?? '').replace(
+        /Linux uses whisper\.cpp[^;]*; macOS currently uses cloud, network, or Practice\./i,
+        'macOS uses a cloud provider, a network engine, or Practice mode instead.'
+      )
+    : description;
 
 // true | false | null -> "yes" | "no" | "unknown". null is NEVER rendered as
 // "no": an unreported capability is not a missing one.
@@ -74,6 +124,8 @@ const ProviderPicker = ({ darkMode = false }) => {
   const [showAll, setShowAll] = useState(false);
 
   const chooseProvider = (id) => {
+    const candidate = SPEECH_PROVIDERS.find((provider) => provider.id === id);
+    if (unavailableProviderReason(candidate ?? {}, platform)) return;
     if (id === providerId) return;
     if (isLive) {
       showToast({
@@ -136,8 +188,7 @@ const ProviderPicker = ({ darkMode = false }) => {
   }
 
   const renderProvider = (provider, isSelected) => {
-    const unavailableHere =
-      platform !== null && Array.isArray(provider.platforms) && !provider.platforms.includes(platform);
+    const unavailableReason = unavailableProviderReason(provider, platform);
 
     return (
       <div
@@ -156,9 +207,10 @@ const ProviderPicker = ({ darkMode = false }) => {
           type="button"
           role="radio"
           aria-checked={isSelected}
+          disabled={unavailableReason !== null}
           data-testid={`speech-provider-${provider.id}`}
           onClick={() => chooseProvider(provider.id)}
-          className="w-full text-left p-3 space-y-2"
+          className="w-full text-left p-3 space-y-2 disabled:opacity-60 disabled:cursor-not-allowed"
         >
           <span className="flex items-center gap-2 flex-wrap">
             <span className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-gray-900'}`}>
@@ -191,16 +243,23 @@ const ProviderPicker = ({ darkMode = false }) => {
             )}
           </span>
           <span className={`block text-xs leading-relaxed ${darkMode ? 'text-gray-400' : 'text-gray-600'}`}>
-            {provider.description}
+            {providerDescriptionFor(provider.description, platform)}
           </span>
           <span className={`block text-[11px] ${darkMode ? 'text-gray-500' : 'text-gray-500'}`}>
             Requires: {provider.requires ?? 'nothing extra'} · Reads:{' '}
             {(provider.reads ?? []).length ? provider.reads.join(', ') : 'no downloadable format'}
             {' · '}Licence: {provider.license}
-            {unavailableHere
-              ? ` · Not available on ${PLATFORM_LABELS[platform] ?? platform}`
-              : ''}
           </span>
+          {unavailableReason ? (
+            <span
+              data-testid={`speech-provider-unavailable-${provider.id}`}
+              className={`block text-[11px] font-semibold ${
+                darkMode ? 'text-amber-300' : 'text-amber-700'
+              }`}
+            >
+              {unavailableReason}
+            </span>
+          ) : null}
           <span className="flex items-center gap-1.5 flex-wrap">
             <CapabilityChip darkMode={darkMode} label="Word timestamps" value={provider.wordTimestamps} />
             <CapabilityChip darkMode={darkMode} label="Prompt bias" value={provider.biasSupport} />

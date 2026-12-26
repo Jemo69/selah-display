@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import QRCode from 'qrcode';
 import { X, Smartphone, Wifi, Copy, RefreshCw, Info, Link } from 'lucide-react';
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,14 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
 
   const [joinCode, setJoinCode] = useState(null);
   const { showToast } = useToast();
+  // Async bridge/fetch/QR work can settle after jsdom tears this dialog down.
+  // Guard every state write so teardown never emits an unhandled rejection or
+  // a setState-on-unmounted-component warning.
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   // The page is served from the backend itself (packaged app or custom
   // PORT boot), so its port IS the port the phone must dial — not a
@@ -41,7 +49,7 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
       if (window.electronAPI?.getJoinCode) {
         const code = await window.electronAPI.getJoinCode();
         if (code) {
-          setJoinCode(code);
+          if (mountedRef.current) setJoinCode(code);
           return;
         }
       }
@@ -51,7 +59,7 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
         throw new Error(`Failed to fetch join code: ${response.status}`);
       }
       const payload = await response.json();
-      setJoinCode(payload?.joinCode || null);
+      if (mountedRef.current) setJoinCode(payload?.joinCode || null);
     } catch (error) {
       console.warn('Failed to load join code for QR dialog', error);
     }
@@ -64,6 +72,7 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
 
   useEffect(() => {
     const handleJoinCodeUpdated = (event) => {
+      if (!mountedRef.current) return;
       const nextCode = event?.detail?.joinCode;
       if (typeof nextCode === 'string') {
         setJoinCode(nextCode);
@@ -86,6 +95,7 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
       try {
         if (window.electronAPI?.getLocalIPs) {
           const res = await window.electronAPI.getLocalIPs();
+          if (!mountedRef.current) return;
           const list = res?.all || [...(res?.lan || []), ...(res?.tailnet || [])];
           setAllIPs({ lan: res?.lan || [], tailnet: res?.tailnet || [], all: list });
           const first = list[0]?.address || list[0];
@@ -96,13 +106,13 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
         }
         if (window.electronAPI && window.electronAPI.getLocalIP) {
           const ip = await window.electronAPI.getLocalIP();
-          setLocalIP(ip);
-        } else {
+          if (mountedRef.current) setLocalIP(ip);
+        } else if (mountedRef.current) {
           setLocalIP('localhost');
         }
       } catch (error) {
         console.error('Error getting local IP:', error);
-        setLocalIP('localhost');
+        if (mountedRef.current) setLocalIP('localhost');
       }
     };
 
@@ -114,6 +124,7 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
 
     setQrError(false);
     const generateQRCode = async () => {
+      if (!mountedRef.current) return;
       setIsGenerating(true);
 
       try {
@@ -129,16 +140,17 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
           errorCorrectionLevel: 'M'
         });
 
-        setQRCodeDataURL(dataURL);
+        if (mountedRef.current) setQRCodeDataURL(dataURL);
       } catch (error) {
         console.error('Error generating QR code:', error);
-        setQrError(true);
+        if (mountedRef.current) setQrError(true);
       } finally {
-        setIsGenerating(false);
+        if (mountedRef.current) setIsGenerating(false);
       }
     };
 
-    generateQRCode();
+    // The promise handles its own errors; never leak a rejection on teardown.
+    void generateQRCode().catch(() => {});
   }, [localIP, isOpen, darkMode, joinCode]);
 
 
@@ -183,6 +195,7 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
 
   const copyToClipboard = (text, label) => {
     navigator.clipboard.writeText(text).then(() => {
+      if (!mountedRef.current) return;
       showToast({
         title: 'Copied',
         message: `${label} copied to clipboard`,
@@ -190,6 +203,7 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
         duration: 2000,
       });
     }).catch(() => {
+      if (!mountedRef.current) return;
       showToast({
         title: 'Copy failed',
         message: `Could not copy ${label.toLowerCase()}`,
@@ -294,12 +308,13 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
                       },
                       errorCorrectionLevel: 'M'
                     }).then((dataURL) => {
+                      if (!mountedRef.current) return;
                       setQRCodeDataURL(dataURL);
                       setQrError(false);
                     }).catch(() => {
-                      setQrError(true);
+                      if (mountedRef.current) setQrError(true);
                     }).finally(() => {
-                      setIsGenerating(false);
+                      if (mountedRef.current) setIsGenerating(false);
                     });
                   }}
                   variant="outline"
