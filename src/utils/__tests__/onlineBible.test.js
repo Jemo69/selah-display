@@ -18,6 +18,7 @@ afterEach(() => {
   global.fetch = realFetch;
   clearOnlineCache();
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 
 describe('onlineBible client', () => {
@@ -61,6 +62,10 @@ describe('onlineBible client', () => {
   });
 
   it('downloads a translation into the store shape with progress', async () => {
+    // The download paces itself with real sleeps (150ms per chapter). Drive
+    // them on the virtual clock so this test measures the store shape, not
+    // the rate limiter's patience.
+    vi.useFakeTimers();
     mockFetch(async (url) => {
       if (url.includes('/get-books/')) {
         return {
@@ -78,9 +83,11 @@ describe('onlineBible client', () => {
       };
     });
     const seen = [];
-    const bible = await downloadOnlineTranslation('WEB', {
+    const pending = downloadOnlineTranslation('WEB', {
       onProgress: (p) => seen.push(p.done),
     });
+    await vi.runAllTimersAsync();
+    const bible = await pending;
     expect(bible.id).toBe('bolls-web');
     expect(bible.name).toBe('World English Bible');
     expect(bible.books).toHaveLength(66);
@@ -91,6 +98,9 @@ describe('onlineBible client', () => {
   });
 
   it('retries a rate-limited chapter with backoff', async () => {
+    // Backoff is 1s, 2s, 4s… of real wall time per retry. The virtual clock
+    // still fires every backoff timer in order; it just does not sleep.
+    vi.useFakeTimers();
     let calls = 0;
     mockFetch(async (url) => {
       if (url.includes('/get-books/')) {
@@ -106,12 +116,17 @@ describe('onlineBible client', () => {
       if (calls <= 2) return { ok: false, status: 429, json: async () => ({}) };
       return { ok: true, json: async () => [{ pk: 1, verse: 1, text: 'x' }] };
     });
-    const bible = await downloadOnlineTranslation('YLT', { onProgress: () => {} });
+    const pending = downloadOnlineTranslation('YLT', { onProgress: () => {} });
+    await vi.runAllTimersAsync();
+    const bible = await pending;
     expect(bible.books).toHaveLength(66);
     expect(calls).toBeGreaterThanOrEqual(3);
   });
 
   it('gives up on persistent rate limiting with a friendly message', async () => {
+    // Five attempts with 1s/2s/4s/8s backoff = 15s of wall time. On the
+    // virtual clock the give-up path runs the same sequence in milliseconds.
+    vi.useFakeTimers();
     mockFetch(async (url) => {
       if (url.includes('/get-books/')) {
         return {
@@ -124,7 +139,10 @@ describe('onlineBible client', () => {
       }
       return { ok: false, status: 429, json: async () => ({}) };
     });
-    await expect(downloadOnlineTranslation('YLT', { onProgress: () => {} })).rejects.toThrow('busy right now');
+    const assertion = expect(downloadOnlineTranslation('YLT', { onProgress: () => {} }))
+      .rejects.toThrow('busy right now');
+    await vi.runAllTimersAsync();
+    await assertion;
   });
 
   it('aborts a download cleanly', async () => {
