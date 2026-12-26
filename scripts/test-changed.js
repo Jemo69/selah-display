@@ -31,7 +31,7 @@ const jj = (...args) =>
 const base = jj(
   'log',
   '-r',
-  'heads(::@ & master)',
+  'heads(::@ & ::master)',
   '--no-graph',
   '-T',
   'commit_id',
@@ -63,7 +63,7 @@ for (const f of relevant) console.log(`  ${f}`);
 console.log('Running related tests...');
 
 const vitest = path.join(repoRoot, 'node_modules', '.bin', 'vitest');
-const result = spawnSync(vitest, ['related', ...relevant], {
+const result = spawnSync(vitest, ['related', '--run', ...relevant], {
   cwd: repoRoot,
   stdio: 'inherit',
 });
