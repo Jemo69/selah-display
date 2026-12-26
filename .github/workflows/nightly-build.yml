@@ -312,6 +312,17 @@ jobs:
       # provider would create a `release` (not a prerelease) that owns
       # latest.yml, and a stable install's updater reads that file. The release
       # is created by the publish job below, which knows it is a nightly.
+      # electron-builder downloads the Electron dist (about 110MB) and its
+      # own tooling on every run. The lockfile pins both, so cache on it.
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: ${{ runner.os }}-electron-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-electron-
       - name: Build Windows installer
         run: npx electron-builder --win --publish never
 
@@ -366,6 +377,15 @@ jobs:
       - name: Build Vite app
         run: npm run build
 
+      - name: Cache Electron downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: ${{ runner.os }}-electron-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-electron-
       - name: Build Linux installers
         run: npx electron-builder --linux --publish never
 
