@@ -213,8 +213,10 @@ describe('speech:start with where=network', () => {
       messages.push(JSON.parse(text));
     };
     await waitFor(() => messages.some((message) => message.t === 'ready'));
-    const frame = new Int16Array(1600); // silence trips the canned endpointing
-    for (let i = 0; i < 8; i += 1) socket.send(frame);
+    const speechFrame = new Int16Array(1600).fill(1000); // non-silent speech frame
+    const silenceFrame = new Int16Array(1600); // trailing silence triggers endpointing
+    socket.send(speechFrame);
+    for (let i = 0; i < 8; i += 1) socket.send(silenceFrame);
     await waitFor(() => messages.some((message) => message.t === 'final'));
     expect(messages.some((message) => message.t === 'final' && typeof message.text === 'string')).toBe(true);
     socket.close();

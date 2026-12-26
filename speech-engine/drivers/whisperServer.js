@@ -21,7 +21,7 @@
  * false in health/models, same as the CLI driver, so the lane gates stay honest.
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -34,11 +34,21 @@ import {
   WHISPER_ROWS,
   framesToWav,
   resolveWeights,
+  wavIsSilent,
+  framesAreSilent,
 } from './whispercpp.js';
+import { createBackendLogObserver } from '../computeBackend.js';
+import { createBoundedQueue, unknownSessionError } from './taskQueue.js';
+import { primaryLanguageSubtag } from './language.js';
+
+// Re-exported so the shared silence gate has one source of truth (silence.js)
+// while existing imports from this module keep working.
+export { wavIsSilent, framesAreSilent };
 
 const SAMPLE_RATE = 16000;
 const START_TIMEOUT_MS = 60_000;
 const TRANSCRIBE_TIMEOUT_MS = 120_000;
+const MAX_PORT_ATTEMPTS = 3;
 
 /** Server binary name per platform. */
 export function serverBinaryName(platform = process.platform) {
@@ -87,30 +97,27 @@ function freePort() {
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Is this buffered segment effectively silence?
- *
- * The WS transport finalizes on 500 ms of silence even when nobody spoke. A
- * whisper model can answer that silence with a hallucinated word (tiny says
- * "you"). Transcribing it is waste; showing it is worse. The floor is half the
- * transport's speech threshold so quiet speech still goes to the model.
+ * Crash-safe termination of the `whisper-server` process TREE. On POSIX the
+ * child is spawned detached (its own process group), so `process.kill(-pid)`
+ * reaches any grandchild the server may have spawned. On Windows `taskkill /T`
+ * does the same. A bare child.kill() could leave a model-holding grandchild
+ * alive after shutdown or a parent crash.
  */
-/** Is an already-built WAV silent? */
-export function wavIsSilent(wav, floor = 0.005) {
-  const pcm = wav.subarray(44);
-  if (pcm.length < 2) return true;
-  let energy = 0;
-  let samples = 0;
-  for (let i = 0; i + 1 < pcm.length; i += 2) {
-    const value = pcm.readInt16LE(i) / 32768;
-    energy += value * value;
-    samples += 1;
+function killTree(child) {
+  if (!child) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    } catch { /* fall through to child.kill */ }
+  } else if (child.pid) {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      // Process group already gone — the direct kill below is the backstop.
+    }
   }
-  return Math.sqrt(energy / samples) < floor;
-}
-
-/** Is a list of PCM frames silent? */
-export function framesAreSilent(frames, floor = 0.005) {
-  return wavIsSilent(framesToWav(frames), floor);
+  try { child.kill('SIGKILL'); } catch { /* already gone */ }
 }
 
 /**
@@ -147,11 +154,23 @@ export function createWhisperServerEngine({
 
   const sessions = new Map();
   const elapsed = new Map();
-  let queue = Promise.resolve();
+  const queue = createBoundedQueue({ maxPending: 4 });
   let isClosed = false;
   let server = null;
-  let starting = null;
+  let startMutex = Promise.resolve();
   let pendingChild = null;
+  // LD_SPEECH_COMPUTE_BACKEND is a declaration, not proof of GPU execution.
+  const declaredBackend = typeof process.env.LD_SPEECH_COMPUTE_BACKEND === 'string'
+    ? process.env.LD_SPEECH_COMPUTE_BACKEND.trim() || null
+    : null;
+  // Only verified binary output from a ready server can prove a GPU backend.
+  let verifiedComputeBackend = 'cpu';
+  let computeBackendVerified = false;
+
+  function resetComputeBackend() {
+    verifiedComputeBackend = 'cpu';
+    computeBackendVerified = false;
+  }
 
   function alive(child) {
     return Boolean(child) && child.exitCode === null && child.signalCode === null;
@@ -159,14 +178,24 @@ export function createWhisperServerEngine({
 
   function stopServer() {
     for (const child of new Set([server?.child, pendingChild])) {
-      if (child) {
-        try { child.kill('SIGKILL'); } catch { /* already gone */ }
-      }
+      killTree(child);
     }
     server = null;
     pendingChild = null;
-    starting = null;
+    resetComputeBackend();
   }
+
+  /** Serialize start/stop decisions so concurrent sessions cannot orphan a model. */
+  function withStartLock(task) {
+    const run = startMutex.then(task, task);
+    startMutex = run.catch(() => {});
+    return run;
+  }
+
+  // Safety net for an abrupt parent exit (crash / SIGKILL): kill the whole
+  // whisper-server tree rather than orphaning a model-holding process.
+  const onParentExit = () => stopServer();
+  process.on('exit', onParentExit);
 
   function closedResult(sessionId, created = []) {
     return {
@@ -184,101 +213,114 @@ export function createWhisperServerEngine({
     };
   }
 
-  async function startServer(sessionLanguage) {
+  function startServer(sessionLanguage) {
+    if (isClosed) return Promise.reject(Object.assign(new Error('Speech engine has closed.'), { code: 'engine-closed' }));
+    return withStartLock(() => startServerLocked(sessionLanguage));
+  }
+
+  async function startServerLocked(sessionLanguage) {
     if (isClosed) throw Object.assign(new Error('Speech engine has closed.'), { code: 'engine-closed' });
-    if (starting) {
-      await starting;
-    }
-    const requested = typeof sessionLanguage === 'string' && sessionLanguage && sessionLanguage !== 'auto'
-      ? sessionLanguage
-      : (language || 'auto');
+    // Explicit 'auto' is a distinct server language; only absence inherits the
+    // constructor's configured language.
+    const requested = sessionLanguage === 'auto'
+      ? 'auto'
+      : (typeof sessionLanguage === 'string' && sessionLanguage ? sessionLanguage : (language || 'auto'));
 
     if (server) {
-      if (alive(server.child) && (
-        requested === 'auto' ||
-        server.language === requested ||
-        server.language === 'auto'
-      )) return server;
+      // Exact language match required: an 'auto' server cannot silently serve
+      // a session that asked for 'en', nor can an 'en' server serve 'es'.
+      if (alive(server.child) && server.language === requested) return server;
       stopServer();
     }
 
-    const attempt = (async () => {
-      const port = await freePort();
-      const args = [
-        '-m', weights,
-        '-t', String(threads),
-        '--host', '127.0.0.1',
-        '--port', String(port),
-        '-nt',
-        '-l', requested,
-      ];
-      const child = spawn(path.join(binDir, serverBinaryName()), args, {
-        stdio: ['ignore', 'pipe', 'pipe'],
-        shell: false,
-      });
-      pendingChild = child;
-      let stderr = '';
-      let stdout = '';
-      let spawnError = null;
-      child.stderr?.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4000); });
-      child.stdout?.on('data', (chunk) => { stdout = (stdout + chunk).slice(-4000); });
-      child.on('error', (error) => { spawnError = error; });
-      child.on('exit', () => {
-        if (server?.child === child) server = null;
-        if (pendingChild === child) pendingChild = null;
-      });
-
-      const deadline = Date.now() + START_TIMEOUT_MS;
-      while (Date.now() < deadline) {
-        if (isClosed) {
-          try { child.kill('SIGKILL'); } catch { /* already gone */ }
-          throw Object.assign(new Error('Speech engine has closed.'), { code: 'engine-closed' });
-        }
-        if (spawnError) {
-          throw Object.assign(new Error(`whisper-server could not start: ${spawnError.code || 'error'}`), {
-            code: 'server-start-failed',
-          });
-        }
-        if (!alive(child)) {
-          throw Object.assign(
-            new Error(`whisper-server exited ${child.exitCode ?? child.signalCode ?? 'unknown'} before ready`),
-            { code: 'server-start-failed' }
-          );
-        }
-        try {
-          const res = await fetch(`http://127.0.0.1:${port}/`, {
-            signal: AbortSignal.timeout(1000),
-          });
-          const body = await res.text();
-          if (res.ok && /Whisper\.cpp/i.test(body)) {
-            pendingChild = null;
-            server = { child, port, language: requested };
-            return server;
+    return (async () => {
+      // freePort() has a TOCTOU window between releasing the probe socket and
+      // the child binding it; a bounded retry with a FRESH port recovers from
+      // a collision instead of failing the segment.
+      for (let portTry = 0; portTry < MAX_PORT_ATTEMPTS; portTry += 1) {
+        resetComputeBackend();
+        const port = await freePort();
+        const args = [
+          '-m', weights,
+          '-t', String(threads),
+          '--host', '127.0.0.1',
+          '--port', String(port),
+          '-nt',
+          '-l', primaryLanguageSubtag(requested),
+        ];
+        const child = spawn(path.join(binDir, serverBinaryName()), args, {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          shell: false,
+          detached: process.platform !== 'win32',
+        });
+        pendingChild = child;
+        let spawnError = null;
+        // stdout/stderr are never printed (whisper can echo decoded text);
+        // only known ASCII ggml backend-init markers are observed.
+        const backendLog = createBackendLogObserver();
+        child.stderr?.on('data', (chunk) => backendLog.push(chunk));
+        child.stdout?.on('data', (chunk) => backendLog.push(chunk));
+        child.on('error', (error) => { spawnError = error; });
+        child.on('exit', () => {
+          // An unexpected crash must not leave a dead process's verified GPU
+          // claim on health() or on the next session's ready message.
+          if (server?.child === child) {
+            server = null;
+            resetComputeBackend();
           }
-        } catch {
-          // still loading the model
-        }
-        await delay(150);
-      }
+          if (pendingChild === child) {
+            pendingChild = null;
+            resetComputeBackend();
+          }
+        });
 
-      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        const deadline = Date.now() + START_TIMEOUT_MS;
+        let collided = false;
+        while (Date.now() < deadline) {
+          if (isClosed) throw Object.assign(new Error('Speech engine has closed.'), { code: 'engine-closed' });
+          if (spawnError) {
+            throw Object.assign(new Error(`whisper-server could not start: ${spawnError.code || 'error'}`), {
+              code: 'server-start-failed',
+            });
+          }
+          if (!alive(child)) {
+            collided = true;
+            break;
+          }
+          try {
+            const res = await fetch(`http://127.0.0.1:${port}/`, {
+              signal: AbortSignal.timeout(1000),
+            });
+            const body = await res.text();
+            if (res.ok && /Whisper\.cpp/i.test(body)) {
+              pendingChild = null;
+              server = { child, port, language: requested };
+              const observed = backendLog.backend();
+              if (observed) {
+                verifiedComputeBackend = observed;
+                computeBackendVerified = true;
+              }
+              return server;
+            }
+          } catch {
+            // still loading the model, or the port was stolen
+          }
+          await delay(150);
+        }
+
+        killTree(child);
+        pendingChild = null;
+        if (!collided || portTry === MAX_PORT_ATTEMPTS - 1) {
+          throw Object.assign(new Error('whisper-server did not become ready'), { code: 'server-start-failed' });
+        }
+      }
       throw Object.assign(new Error('whisper-server did not become ready'), { code: 'server-start-failed' });
     })().catch((error) => {
-      // Do not leave a permanently rejected promise in `starting`: the next
-      // segment must be allowed to retry (e.g. a transient port collision).
-      if (pendingChild) {
-        try { pendingChild.kill('SIGKILL'); } catch { /* already gone */ }
-        pendingChild = null;
-      }
+      killTree(pendingChild);
+      pendingChild = null;
+      resetComputeBackend();
       throw error;
     });
-
-    starting = attempt;
-    try {
-      return await attempt;
-    } finally {
-      if (starting === attempt) starting = null;
-    }
   }
 
   function createSessionInternal(options = {}) {
@@ -287,7 +329,9 @@ export function createWhisperServerEngine({
       sessionId,
       model,
       sampleRate: SAMPLE_RATE,
-      language: options.language || language,
+      // Distinguish an explicit 'auto' from an absent language: the former asks
+      // for a dedicated auto server, the latter inherits the configured one.
+      language: options.language !== undefined && options.language !== null ? options.language : language,
     };
     sessions.set(sessionId, session);
     elapsed.set(sessionId, 0);
@@ -298,6 +342,11 @@ export function createWhisperServerEngine({
         sessionId,
         model,
         sampleRate: SAMPLE_RATE,
+        backend: 'whispercpp',
+        // Before the server proves its GPU backend, do not report 'cpu' as
+        // though startup had already established the compute identity.
+        ...(computeBackendVerified ? { computeBackend: verifiedComputeBackend } : {}),
+        computeBackendVerified,
         wordTimestamps: false,
       }],
     };
@@ -307,10 +356,13 @@ export function createWhisperServerEngine({
     if (isClosed) return closedResult(body.sessionId);
     const frames = Array.isArray(body.frames) ? body.frames : [];
     if (frames.length === 0) return { sessionId: body.sessionId || '', messages: [] };
+    if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+      throw unknownSessionError(body.sessionId);
+    }
 
     let sessionId = body.sessionId;
     const created = [];
-    if (!sessionId || !sessions.has(sessionId)) {
+    if (!sessionId) {
       const opened = createSessionInternal({});
       sessionId = opened.session.sessionId;
       created.push(...opened.messages);
@@ -403,13 +455,30 @@ export function createWhisperServerEngine({
 
   return {
     kind: 'whispercpp-server',
-    backend: process.env.LD_SPEECH_COMPUTE_BACKEND || 'whispercpp',
+    // Provider identity; the verified compute backend is reported separately.
+    backend: 'whispercpp',
+    get computeBackend() { return verifiedComputeBackend; },
     model,
+
+    /** Warm up the persistent server so benchmarks can separate load from RTF. */
+    async loadModel({ modelId } = {}) {
+      if (modelId && modelId !== model) {
+        const error = new Error(`model mismatch: ${modelId}`);
+        error.code = 'model-mismatch';
+        throw error;
+      }
+      const startedAt = Date.now();
+      await startServer();
+      return { modelPath: weights, loadTimeMs: Date.now() - startedAt };
+    },
 
     health() {
       return {
         model,
-        backend: process.env.LD_SPEECH_COMPUTE_BACKEND || 'whispercpp',
+        backend: 'whispercpp',
+        computeBackend: verifiedComputeBackend,
+        computeBackendDeclared: declaredBackend,
+        computeBackendVerified,
         wordTimestamps: false,
         biasSupport: false,
         binaryReady: hasServerBinary(binDir),
@@ -437,6 +506,8 @@ export function createWhisperServerEngine({
 
     close() {
       isClosed = true;
+      process.removeListener('exit', onParentExit);
+      queue.close();
       stopServer();
       sessions.clear();
       elapsed.clear();
@@ -455,10 +526,22 @@ export function createWhisperServerEngine({
           }],
         });
       }
-      const task = () => (isClosed ? Promise.resolve(closedResult(body?.sessionId)) : transcribeOne(body));
-      const chained = queue.then(task, task);
-      queue = chained.catch(() => {});
-      return chained;
+      if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+        return Promise.reject(unknownSessionError(body.sessionId));
+      }
+      const overload = () => ({
+        sessionId: body?.sessionId || '',
+        messages: [{
+          t: 'error',
+          sessionId: body?.sessionId || '',
+          code: 'queue-overloaded',
+          message: 'The speech engine is behind; an older buffered segment was dropped.',
+          fatal: false,
+        }],
+      });
+      return queue
+        .enqueue(() => (isClosed ? Promise.resolve(closedResult(body?.sessionId)) : transcribeOne(body)))
+        .then((result) => (result === null ? overload() : result));
     },
   };
 }

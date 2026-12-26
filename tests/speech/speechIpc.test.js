@@ -194,9 +194,8 @@ describe('speechIpc — the speech:start chain, end to end', () => {
     // The engine's session opens with the connection (`ready`).
     await waitFor(() => messages.some((message) => message.t === 'ready'));
 
-    // Raw PCM: 100 ms Int16 frames, 16 kHz mono, back to back,
-    // no envelope. Zeros are silence, which trips the engine's
-    // endpointing and produces its canned partial/final/stats.
+    // A non-silent frame followed by silence exercises utterance endpointing.
+    socket.send(new Int16Array(1600).fill(1000));
     const frame = new Int16Array(1600);
     for (let i = 0; i < SILENCE_FRAMES; i += 1) socket.send(frame);
 

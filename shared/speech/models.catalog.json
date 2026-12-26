@@ -3,12 +3,12 @@
   "catalogVersion": "2.0.0",
   "generated": "refreshModelCatalog.mjs — mirrors the published upstream blob list",
   "note": "Metadata only. No model weights ship with the app. Sizes are upstream published figures for whisper.cpp GGML.",
-  "digestNote": "sha1/sha256 of null means digest not yet pinned - record sha256 on first fetch and verify against it thereafter. sha256 values that are present were read from the Hugging Face API (git-lfs object ids are sha256 of the file content) and are real, not synthesised; sha1 is null everywhere because the API exposes git blob ids for pointers, not content sha1. digestsPinned stays false until every row has a recorded digest.",
-  "digestSource": "https://huggingface.co/api/models/ggerganov/whisper.cpp?blobs=true (observed 2026-10-10)",
+  "digestNote": "Every row pins a real sha256: the 29 ggml rows use the git-lfs object id (sha256 of file content) published by the Hugging Face API at commit 5359861c739e955e79d9a303bcbc70fb988958b1, with exact matching byte sizes; the sherpaonnx row pins its published per-file digests. sha1 stays null because the API exposes git blob ids for LFS pointers, not content sha1.",
+  "digestSource": "https://huggingface.co/api/models/ggerganov/whisper.cpp?blobs=true (commit 5359861c739e955e79d9a303bcbc70fb988958b1)",
   "sizeNote": "downloadBytes are the exact published Hugging Face blob sizes, not rounded figures. ramGb is the upstream inference-memory estimate at default settings and is approximate by nature.",
   "defaultModelId": "large-v3",
   "defaultProviderId": "whispercpp",
-  "digestsPinned": false,
+  "digestsPinned": true,
   "providers": [
     {
       "id": "whispercpp",
@@ -17,8 +17,8 @@
       "reads": [
         "ggml"
       ],
-      "wordTimestamps": true,
-      "biasSupport": true,
+      "wordTimestamps": false,
+      "biasSupport": false,
       "streaming": true,
       "gpu": [
         "metal",
@@ -28,7 +28,7 @@
       "needsInstall": true,
       "installMethod": "binary",
       "license": "MIT",
-      "description": "Local default. Static whisper.cpp binary: best local accuracy, word timestamps, prompt bias, and GPU backends when the machine has them.",
+      "description": "Local default. Prebuilt CLI for Windows and Linux; macOS has no prebuilt CLI in the pinned b5454 release and requires a local build. Reports wordTimestamps=false and biasSupport=false, matching the engine driver, so lyric suggestions and prompt biasing stay off with a stated reason rather than claiming unsupported capabilities.",
       "platforms": [
         "win",
         "mac",
@@ -75,7 +75,7 @@
       "needsNoInstall": true,
       "installMethod": "probe",
       "license": "varies-by-platform",
-      "description": "Built into Windows (System.Speech, in-box since Vista, offline). Nothing to install and nothing to download. Other platforms report unavailable with the working alternative — Linux and macOS use whisper.cpp (Tiny English is 78 MB) instead.",
+      "description": "Built into Windows (System.Speech, in-box since Vista, offline). Nothing to install and nothing to download. Other platforms report unavailable with their working alternatives — Linux uses whisper.cpp (Tiny English is 78 MB); macOS currently uses cloud, network, or Practice.",
       "platforms": [
         "win"
       ]
@@ -165,7 +165,7 @@
       "fileName": "ggml-tiny-q5_1.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q5_1.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "818710568da3ca15689e31a743197b520007872ff9576237bda97bd1b469c3d7",
       "verdict": "Emergency floor only at q5_1. Not usable for live sermon transcription. Listed for completeness.",
       "tier": "floor"
     },
@@ -203,7 +203,7 @@
       "fileName": "ggml-tiny-q8_0.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny-q8_0.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "c2085835d3f50733e2ff6e4b41ae8a2b8d8110461e18821b09a15c40c42d1cca",
       "verdict": "Emergency floor only at q8_0. Not usable for live sermon transcription. Listed for completeness.",
       "tier": "floor"
     },
@@ -222,7 +222,7 @@
       "fileName": "ggml-tiny.en-q8_0.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en-q8_0.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "5bc2b3860aa151a4c6e7bb095e1fcce7cf12c7b020ca08dcec0c6d018bb7dd94",
       "verdict": "Emergency floor only at q8_0. Not usable for live sermon transcription. Listed for completeness.",
       "tier": "floor"
     },
@@ -241,7 +241,7 @@
       "fileName": "ggml-base-q5_1.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
       "verdict": "Light and quick at q5_1. Reference detection and short segments; not for a whole sermon.",
       "tier": "floor"
     },
@@ -260,7 +260,7 @@
       "fileName": "ggml-base.en-q5_1.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f",
       "verdict": "Light and quick at q5_1. Reference detection and short segments; not for a whole sermon.",
       "tier": "floor"
     },
@@ -279,7 +279,7 @@
       "fileName": "ggml-tiny.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
       "verdict": "Emergency floor only. Not usable for live sermon transcription. Listed for completeness.",
       "tier": "floor"
     },
@@ -298,7 +298,7 @@
       "fileName": "ggml-tiny.en.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "921e4cf8686fdd993dcd081a5da5b6c365bfde1162e72b08d75ac75289920b1f",
       "verdict": "Emergency floor only. Not usable for live sermon transcription. Listed for completeness.",
       "tier": "floor"
     },
@@ -317,7 +317,7 @@
       "fileName": "ggml-base-q8_0.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q8_0.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "c577b9a86e7e048a0b7eada054f4dd79a56bbfa911fbdacf900ac5b567cbb7d9",
       "verdict": "Light and quick at q8_0. Reference detection and short segments; not for a whole sermon.",
       "tier": "floor"
     },
@@ -355,7 +355,7 @@
       "fileName": "ggml-base.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
       "verdict": "Light and quick. Reference detection and short segments; not for a whole sermon.",
       "tier": "floor"
     },
@@ -374,7 +374,7 @@
       "fileName": "ggml-base.en.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002",
       "verdict": "Light and quick. Reference detection and short segments; not for a whole sermon.",
       "tier": "floor"
     },
@@ -393,7 +393,7 @@
       "fileName": "ggml-small-q5_1.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
       "verdict": "For weak machines at q5_1. Audible accuracy loss on accents and reverb.",
       "tier": "weak"
     },
@@ -431,7 +431,7 @@
       "fileName": "ggml-small-q8_0.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q8_0.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f",
       "verdict": "For weak machines at q8_0. Audible accuracy loss on accents and reverb.",
       "tier": "weak"
     },
@@ -469,7 +469,7 @@
       "fileName": "ggml-small.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b",
       "verdict": "For weak machines. Audible accuracy loss on accents and reverb.",
       "tier": "weak"
     },
@@ -488,7 +488,7 @@
       "fileName": "ggml-small.en.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
       "verdict": "For weak machines. Audible accuracy loss on accents and reverb.",
       "tier": "weak"
     },
@@ -507,7 +507,7 @@
       "fileName": "ggml-medium-q5_0.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q5_0.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "19fea4b380c3a618ec4723c3eef2eb785ffba0d0538cf43f8f235e7b3b34220f",
       "verdict": "Multilingual workhorse at q5_0 for a machine that cannot hold large-v3 in RAM.",
       "tier": "balanced"
     },
@@ -526,7 +526,7 @@
       "fileName": "ggml-medium.en-q5_0.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.en-q5_0.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "76733e26ad8fe1c7a5bf7531a9d41917b2adc0f20f2e4f5531688a8c6cd88eb0",
       "verdict": "English-only sensible pick at q5_0. Rarely better than large-v3-turbo, at a fraction of the size.",
       "tier": "balanced"
     },
@@ -564,7 +564,7 @@
       "fileName": "ggml-medium-q8_0.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium-q8_0.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "42a1ffcbe4167d224232443396968db4d02d4e8e87e213d3ee2e03095dea6502",
       "verdict": "Multilingual workhorse at q8_0 for a machine that cannot hold large-v3 in RAM.",
       "tier": "balanced"
     },
@@ -640,7 +640,7 @@
       "fileName": "ggml-medium.bin",
       "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-medium.bin",
       "sha1": null,
-      "sha256": null,
+      "sha256": "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208",
       "verdict": "Multilingual workhorse for a machine that cannot hold large-v3 in RAM.",
       "tier": "balanced"
     },
@@ -738,7 +738,7 @@
         }
       ],
       "vadFile": "silero_vad.onnx",
-      "vadSha256": "9e2449e1087496d8d4caba907f23a0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+      "vadSha256": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
       "vadUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx",
       "platforms": [
         "win",

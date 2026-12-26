@@ -27,7 +27,9 @@
  *   - `fetchImpl` is injectable so unit tests never touch the network.
  */
 import { randomUUID } from 'node:crypto';
-import { framesToWav } from './whispercpp.js';
+import { framesToWav, wavIsSilent } from './whispercpp.js';
+import { createBoundedQueue, unknownSessionError } from './taskQueue.js';
+import { primaryLanguageSubtag } from './language.js';
 
 export const CLOUD_PROVIDER = 'openai';
 export const CLOUD_ENDPOINT = 'https://api.openai.com/v1/audio/transcriptions';
@@ -35,6 +37,9 @@ export const CLOUD_MODELS = Object.freeze(['whisper-1', 'gpt-4o-transcribe']);
 export const DEFAULT_CLOUD_MODEL = 'whisper-1';
 const SAMPLE_RATE = 16000;
 const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_RETRIES = 2;
+const DEFAULT_RETRY_DELAY_MS = 50;
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Validate the cloud launch configuration. No silent fallback to a local
@@ -111,6 +116,8 @@ const driverError = (code, message, extra = {}) => ({
  * @param {Function} [options.fetchImpl] injectable fetch for tests
  * @param {string} [options.endpoint] override only for tests / enterprise proxies
  * @param {number} [options.timeoutMs]
+ * @param {number} [options.maxRetries=2] bounded retries for 429/5xx
+ * @param {number} [options.retryDelayMs=50] base backoff, doubled per retry
  */
 export function createCloudOpenAiEngine({
   bus,
@@ -120,11 +127,13 @@ export function createCloudOpenAiEngine({
   fetchImpl,
   endpoint = CLOUD_ENDPOINT,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  maxRetries = DEFAULT_MAX_RETRIES,
+  retryDelayMs = DEFAULT_RETRY_DELAY_MS,
 } = {}) {
   const config = resolveCloudConfig({ provider: CLOUD_PROVIDER, apiKey, model });
   const sessions = new Map();
   const elapsed = new Map();
-  let queue = Promise.resolve();
+  const queue = createBoundedQueue({ maxPending: 4 });
   let isClosed = false;
   // Resolved at call time so a test can stub globalThis.fetch without having
   // to pass fetchImpl everywhere.
@@ -148,6 +157,7 @@ export function createCloudOpenAiEngine({
         sessionId,
         model: config.model,
         sampleRate: SAMPLE_RATE,
+        backend: 'cloud-openai',
         provider: CLOUD_PROVIDER,
         wordTimestamps: false,
       }],
@@ -159,23 +169,33 @@ export function createCloudOpenAiEngine({
     const form = new FormData();
     form.append('model', config.model);
     form.append('file', new Blob([wav], { type: 'audio/wav' }), 'segment.wav');
-    if (typeof sessionLanguage === 'string' && sessionLanguage && sessionLanguage !== 'auto') {
-      form.append('language', sessionLanguage);
+    const language = primaryLanguageSubtag(sessionLanguage);
+    if (language !== 'auto') {
+      form.append('language', language);
     }
 
     let response;
-    try {
-      response = await doFetch(endpoint, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${config.apiKey}` },
-        body: form,
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-    } catch {
-      throw driverError(
-        'cloud-network-error',
-        'The transcription request could not reach OpenAI.'
-      );
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        response = await doFetch(endpoint, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${config.apiKey}` },
+          body: form,
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+      } catch {
+        throw driverError(
+          'cloud-network-error',
+          'The transcription request could not reach OpenAI.'
+        );
+      }
+      const status = response?.status;
+      const retryable = status === 429 || status === 408 || status >= 500;
+      if (!response?.ok && retryable && attempt < maxRetries) {
+        await delay(retryDelayMs * (2 ** attempt));
+        continue;
+      }
+      break;
     }
 
     if (!response?.ok) {
@@ -215,11 +235,11 @@ export function createCloudOpenAiEngine({
         provider: CLOUD_PROVIDER,
         wordTimestamps: false,
         biasSupport: false,
-        keyReady: true,
-        // Cloud has no local binary or weights. These fields exist so the
-        // health payload stays shape-compatible with the local drivers.
-        binaryReady: true,
-        weightsReady: true,
+        // Cloud readiness is the configured key, not a local binary or weights.
+        keyReady: Boolean(config.apiKey),
+        binaryReady: Boolean(config.apiKey),
+        weightsReady: Boolean(config.apiKey),
+        localBinaryRequired: false,
       };
     },
 
@@ -245,6 +265,7 @@ export function createCloudOpenAiEngine({
 
     close() {
       isClosed = true;
+      queue.close();
       sessions.clear();
       elapsed.clear();
     },
@@ -264,13 +285,19 @@ export function createCloudOpenAiEngine({
           messages: [driverError('engine-closed', 'Speech engine has closed.', { sessionId: body?.sessionId || '' })],
         });
       }
+      if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+        return Promise.reject(unknownSessionError(body.sessionId));
+      }
+
+      const overload = () => ({
+        sessionId: body?.sessionId || '',
+        messages: [driverError('queue-overloaded', 'The speech engine is behind; an older buffered segment was dropped.', { sessionId: body?.sessionId || '' })],
+      });
 
       const task = async () => {
-        if (isClosed) {
-          return {
-            sessionId: body?.sessionId || '',
-            messages: [driverError('engine-closed', 'Speech engine has closed.', { sessionId: body?.sessionId || '' })],
-          };
+        if (isClosed) return overload();
+        if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+          throw unknownSessionError(body.sessionId);
         }
         const frames = Array.isArray(body.frames) ? body.frames : [];
         if (frames.length === 0) {
@@ -279,7 +306,7 @@ export function createCloudOpenAiEngine({
 
         let sessionId = body.sessionId;
         const created = [];
-        if (!sessionId || !sessions.has(sessionId)) {
+        if (!sessionId) {
           const opened = createSessionInternal({});
           sessionId = opened.session.sessionId;
           created.push(...opened.messages);
@@ -294,6 +321,12 @@ export function createCloudOpenAiEngine({
           1,
           Math.round(((wav.length - 44) / (SAMPLE_RATE * 2)) * 1000)
         );
+
+        // Silence is never billed to the cloud API and never hallucinated.
+        if (wavIsSilent(wav)) {
+          if (sessions.has(sessionId)) elapsed.set(sessionId, offsetMs + audioDurationMs);
+          return { sessionId, messages: created };
+        }
 
         try {
           const text = await requestText(wav, session?.language);
@@ -329,9 +362,7 @@ export function createCloudOpenAiEngine({
         }
       };
 
-      const chained = queue.then(task, task);
-      queue = chained.catch(() => {});
-      return chained;
+      return queue.enqueue(task).then((result) => (result === null ? overload() : result));
     },
   };
 }

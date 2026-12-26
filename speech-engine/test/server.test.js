@@ -28,6 +28,8 @@ import {
   assertLoopbackBindHost,
   DEFAULT_BIND_HOST,
 } from '../server.js';
+import { createFakeEngine } from '../fakeEngine.js';
+import { createMessageBus } from '../bus.js';
 
 const INDEX_JS = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'index.js');
 const TOKEN = 'a'.repeat(32) + 'b'.repeat(32);
@@ -36,7 +38,9 @@ const TOKEN = 'a'.repeat(32) + 'b'.repeat(32);
 const openHandles = [];
 
 async function startServer(options = {}) {
-  const handle = createSpeechEngineServer({ token: TOKEN, host: DEFAULT_BIND_HOST, ...options });
+  const bus = options.bus ?? createMessageBus();
+  const engine = options.engine ?? createFakeEngine({ bus });
+  const handle = createSpeechEngineServer({ token: TOKEN, host: DEFAULT_BIND_HOST, bus, engine, ...options });
   const address = await handle.listen(0, options.host ?? DEFAULT_BIND_HOST);
   const record = { handle, child: null };
   openHandles.push(record);
@@ -157,14 +161,16 @@ describe('speech-engine HTTP contract', () => {
   });
 
   test('a non-loopback bind is refused at construction AND at listen()', async () => {
+    const bus = createMessageBus();
+    const engine = createFakeEngine({ bus });
     assert.throws(
-      () => createSpeechEngineServer({ token: TOKEN, host: '192.168.1.5' }),
+      () => createSpeechEngineServer({ token: TOKEN, host: '192.168.1.5', bus, engine }),
       /loopback/i
     );
     assert.throws(() => assertLoopbackBindHost('10.0.0.7'), /loopback/i);
     assert.equal(assertLoopbackBindHost('127.0.0.1'), '127.0.0.1');
 
-    const handle = createSpeechEngineServer({ token: TOKEN });
+    const handle = createSpeechEngineServer({ token: TOKEN, bus, engine });
     openHandles.push({ handle, child: null });
     await assert.rejects(() => handle.listen(0, '192.168.1.5'), /loopback/i);
   });
@@ -253,6 +259,8 @@ describe('speech-engine HTTP contract', () => {
     assert.ok(Array.isArray(res.json.models));
     assert.ok(res.json.models.some((model) => model.id === 'large-v3'));
     assert.ok(res.json.models.every((model) => model.installed === false));
+    const tiny = res.json.models.find((model) => model.id === 'tiny.en-q5_1');
+    assert.equal(tiny.name, 'Tiny English (Q5_1)', 'GET /v1/models uses displayName');
   });
 
   // Phase 3 replaced the /v1/benchmark 501 stub with a real harness, so this
@@ -304,8 +312,15 @@ describe('speech-engine HTTP contract', () => {
 });
 
 describe('speech-engine CLI entry (index.js)', () => {
-  test('--engine=whisper is refused loudly until the native binding lands', async () => {
-    const child = spawn(process.execPath, [INDEX_JS, '--engine=whisper'], { stdio: 'pipe' });
+  test('--engine=whisper without a binary or weights exits 2, never a silent fake', async () => {
+    // Pin empty dirs so the test asserts the missing-install refusal on every
+    // machine, including one that has whisper.cpp installed in ~/.config.
+    const child = spawn(process.execPath, [
+      INDEX_JS,
+      '--engine=whisper',
+      '--bin-dir=/definitely/missing/bin',
+      '--models-dir=/definitely/missing/models',
+    ], { stdio: 'pipe' });
     const exitCode = await new Promise((resolve, reject) => {
       // Generous, not tight: this asserts a process.exit(2) refusal, but it
       // pays for a full cold `node` start first. On a loaded or CI machine

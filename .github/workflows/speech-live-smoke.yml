@@ -15,7 +15,7 @@ name: Speech Live Smoke
 # WHY THIS IS A SEPARATE WORKFLOW. It should be visible as its own check, not
 # buried inside a platform build, and a cache/download failure should fail one
 # clearly named job rather than every installer. It also keeps the engine's
-# plugin workflow (build-speech-engine.yml) independent of the app build.
+# validation workflow (build-speech-engine.yml) separate from the app build.
 
 on:
   pull_request:
@@ -28,7 +28,7 @@ on:
       - '.github/workflows/speech-live-smoke.yml'
   push:
     branches:
-      - master
+      - main
     paths:
       - 'speech-engine/**'
       - 'shared/speech/**'

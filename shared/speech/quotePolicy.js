@@ -15,13 +15,13 @@
  *
  * WHAT MAKES THIS LANE DIFFERENT FROM THE CLOUD TRANSCRIPTION PATH.
  *
- * Cloud transcription sends AUDIO to a provider and gets text back. That is bad,
- * and it is gated. But the audio never left the room, and the provider is
- * being paid to do exactly one thing with it.
+ * Cloud transcription sends AUDIO to a provider and gets text back. That audio
+ * leaves the machine and is gated separately by the cloud transcription path.
  *
  * The quote lane sends the transcript — the pastor's own words, mid-sentence,
  * including anything not in the published recording — to a model that will
- * reason over it. That is a different promise, and it gets its own gate.
+ * reason over it. That is a different kind of disclosure, so it gets its own
+ * explicit consent gate.
  *
  * SO: OFF BY DEFAULT, AND STAYING THAT WAY.
  *
@@ -127,13 +127,16 @@ export function egressFor(providerId) {
 export function assertMaySend(state = {}) {
   const { providerId = NO_PROVIDER, consented = false, providerReady = false } = state;
 
-  if (providerId === NO_PROVIDER) {
+  const known = QUOTE_PROVIDERS.some(
+    (candidate) => candidate.id !== NO_PROVIDER && candidate.id === providerId
+  );
+  if (!known) {
     return { ok: false, reason: 'The quote lane has no provider configured.' };
   }
-  if (!consented) {
+  if (consented !== true) {
     return { ok: false, reason: 'You have not turned the quote lane on for this service.' };
   }
-  if (!providerReady) {
+  if (providerReady !== true) {
     return { ok: false, reason: `The selected provider is not ready. ${consentTextFor(providerId)}` };
   }
   return { ok: true, reason: '' };
