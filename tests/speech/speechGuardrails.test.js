@@ -29,6 +29,12 @@ import {
 
 const MACHINE = { totalMemMb: 16 * 1024, cpuCount: 8 };
 
+/** A clock the tests advance by hand, so cooldown is testable. */
+const clock = () => {
+  let t = 1_000_000;
+  return { now: () => t, advance: (ms) => (t += ms) };
+};
+
 describe('limits fit the machine they will run on', () => {
   it('scales memory to the machine — an 8 GB laptop is not a 64 GB tower', () => {
     const small = resolveLimits({}, { totalMemMb: 8 * 1024, cpuCount: 4 });
@@ -51,6 +57,12 @@ describe('limits fit the machine they will run on', () => {
     expect(raised.memoryMb).toBe(byFraction);
   });
 
+  it('returns memoryFraction so the safety panel never shows NaN%', () => {
+    const limits = resolveLimits({ memoryFraction: 0.45 }, MACHINE);
+    expect(limits.memoryFraction).toBe(0.45);
+    expect(resolveLimits({}, MACHINE).memoryFraction).toBe(DEFAULT_LIMITS.memoryFraction);
+  });
+
   it('a hostile or absent override falls back to the default, never to infinity', () => {
     for (const bad of [null, undefined, -1, 0, NaN, Infinity, 'lots', {}]) {
       const limits = resolveLimits({ memoryFraction: bad, cpuFraction: bad }, MACHINE);
@@ -65,10 +77,28 @@ describe('limits fit the machine they will run on', () => {
     expect(limits.memoryMb).toBeGreaterThan(0);
   });
 
+  it('applies memoryFloorMb so a 1 GB machine does not resolve to 614 MB', () => {
+    const tiny = resolveLimits({}, { totalMemMb: 1024, cpuCount: 2 });
+    expect(tiny.memoryMbByFraction).toBe(Math.round(1024 * DEFAULT_LIMITS.memoryFraction));
+    expect(tiny.memoryMb).toBe(DEFAULT_LIMITS.memoryFloorMb);
+    expect(tiny.memoryMbFloor).toBe(1024);
+    const raised = resolveLimits({ memoryFloorMb: 2048 }, { totalMemMb: 1024, cpuCount: 2 });
+    expect(raised.memoryMb).toBe(2048);
+  });
+
   it('describes the real machine without throwing', () => {
     const spec = describeMachine();
     expect(spec.totalMemMb).toBeGreaterThan(0);
     expect(spec.cpuCount).toBeGreaterThan(0);
+  });
+
+  it('ships a reachable default CPU ceiling — a pinned engine can trip it', () => {
+    const limits = resolveLimits({}, MACHINE);
+    // 1.6 * 8 cores = 1280% is impossible when all 8 cores together max out at
+    // 800%; the shipped default must be at or below total machine capacity.
+    expect(DEFAULT_LIMITS.cpuFraction).toBeLessThanOrEqual(1);
+    expect(limits.cpuFraction).toBeLessThanOrEqual(1);
+    expect(limits.cpuFraction * limits.cpuCount * 100).toBeLessThanOrEqual(limits.cpuCount * 100);
   });
 });
 
@@ -84,20 +114,49 @@ describe('one sample', () => {
 
   it('flags memory and CPU separately', () => {
     expect(evaluateSample({ rssMb: 2000, cpuPercent: 10 }, limits).memory).toBe(true);
-    expect(evaluateSample({ rssMb: 10, cpuPercent: 300 }, limits).cpu).toBe(true);
+    // cpuFraction is a fraction of TOTAL system CPU (1.0 == all 8 cores), so
+    // 1500% of one core exceeds 1.5 * 8 * 100 = 1200%.
+    expect(evaluateSample({ rssMb: 10, cpuPercent: 1500 }, limits).cpu).toBe(true);
+  });
+
+  it('scales the CPU ceiling by the core count, so 2-3 cores on an 8-core laptop is safe', () => {
+    const eightCore = { memoryMb: 4000, cpuFraction: DEFAULT_LIMITS.cpuFraction, cpuCount: 8 };
+    expect(evaluateSample({ rssMb: 500, cpuPercent: 300 }, eightCore).cpu).toBe(false);
+    expect(evaluateSample({ rssMb: 500, cpuPercent: 800 }, eightCore).cpu).toBe(true);
+    const fourCore = { memoryMb: 4000, cpuFraction: DEFAULT_LIMITS.cpuFraction, cpuCount: 4 };
+    expect(evaluateSample({ rssMb: 500, cpuPercent: 400 }, fourCore).cpu).toBe(true);
   });
 
   it('treats EXACTLY the limit as passing — the boundary is not a violation', () => {
-    expect(evaluateSample({ rssMb: 1000, cpuPercent: 150 }, limits).over).toBe(false);
+    expect(evaluateSample({ rssMb: 1000, cpuPercent: 1200 }, limits).over).toBe(false);
   });
 
-  // A watchdog that reports "fine" for a machine that stopped answering is a
-  // decoration, not a guard.
-  it('an unmeasurable sample is NOT a passing sample', () => {
+  // Windows and macOS real drivers omit memoryMb and sampleEngineCpuPercent()
+  // returns null. Missing telemetry must never be read as "over".
+  it('an unmeasurable sample is neutral: not a violation and not a passing sample', () => {
     const verdict = evaluateSample({}, limits);
-    expect(verdict.over).toBe(true);
+    expect(verdict.over).toBe(false);
     expect(verdict.unknown).toBe(true);
-    expect(describeViolation(verdict, limits)).toMatch(/stopped reporting/i);
+    const g = createGuardrail({ limits: resolveLimits({}, MACHINE), now: clock().now });
+    expect(g.observe({}).action).toBe('none');
+    expect(g.state.status).toBe('ok');
+    expect(g.state.strikes).toBe(0);
+  });
+
+  it('a real Windows/macOS health shape with no memoryMb and null cpuPercent never suspends', () => {
+    // What a driver actually reports: apiVersion/model/backend/rtf/pid/uptime,
+    // no memoryMb; CPU cannot be sampled outside Linux => null.
+    const health = { status: 'ok', apiVersion: { api: 1, minor: 0 }, model: 'tiny.en', backend: 'whispercpp', rtf: 0.4, pid: 4242, uptime: 1.5 };
+    const sample = { rssMb: typeof health.memoryMb === 'number' ? health.memoryMb : null, cpuPercent: null };
+    const g = createGuardrail({ limits: resolveLimits({}, MACHINE), now: clock().now });
+    for (let i = 0; i < STRIKE_LIMIT + 20; i += 1) {
+      const verdict = g.observe(sample);
+      expect(verdict.action).toBe('none');
+      expect(verdict.verdict.unknown).toBe(true);
+    }
+    expect(g.state.status).toBe('ok');
+    expect(g.state.strikes).toBe(0);
+    expect(g.state.trips).toBe(0);
   });
 
   it('names the limit and the number that crossed it', () => {
@@ -109,12 +168,6 @@ describe('one sample', () => {
 });
 
 describe('the guardrail state machine', () => {
-  /** A clock the tests advance by hand, so cooldown is testable. */
-  const clock = () => {
-    let t = 1_000_000;
-    return { now: () => t, advance: (ms) => (t += ms) };
-  };
-
   const healthy = { rssMb: 200, cpuPercent: 20 };
   const hogging = { rssMb: 9000, cpuPercent: 900 };
 
@@ -227,6 +280,21 @@ describe('the guardrail state machine', () => {
     expect(g.state.status).toBe('ok');
   });
 
+  // After a guardrail teardown there is no engine left to sample, so recovery
+  // must be timer/clock-driven rather than waiting for recovery samples.
+  it('timer-based checkRecovery resumes once the cooldown expires with no samples', () => {
+    const c = clock();
+    const g = createGuardrail({ limits: resolveLimits({}, MACHINE), now: c.now });
+    for (let i = 0; i < STRIKE_LIMIT; i += 1) g.observe(hogging);
+    expect(g.state.status).toBe('suspended');
+
+    expect(g.checkRecovery().action).toBe('none');
+    c.advance(COOLDOWN_MS);
+    expect(g.checkRecovery()).toMatchObject({ action: 'resume', status: 'ok' });
+    expect(g.state.status).toBe('ok');
+    expect(g.state.suspendedAt).toBeNull();
+  });
+
   it('records how many times it has intervened — a repeating problem is visible', () => {
     const c = clock();
     const g = createGuardrail({ limits: resolveLimits({}, MACHINE), now: c.now });
@@ -270,9 +338,16 @@ describe('redaction', () => {
   });
 
   it('removes a phone number', () => {
-    for (const raw of ['555-123-4567', '(555) 123-4567', '555.123.4567', '+1 555-123-4567']) {
+    for (const raw of ['555-123-4567', '(555) 123-4567', '(555)123-4567', '555.123.4567', '+1 555-123-4567']) {
       const out = redactText(`Call ${raw} tonight`);
+      expect(out, raw).toContain('[phone removed]');
       expect(out, raw).not.toMatch(/\d{3}[-.)]\s?\d{3}[-.]\d{4}/);
+    }
+  });
+
+  it('does not over-redact bare digit runs', () => {
+    for (const line of ['The count is 5551234567 today.', 'See 15551234567 for details.']) {
+      expect(redactText(line), line).toBe(line);
     }
   });
 

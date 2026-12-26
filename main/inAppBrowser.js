@@ -1,23 +1,58 @@
 import { BrowserWindow, BrowserView, ipcMain, shell, nativeTheme } from 'electron';
 import { isDev, resolveProductionPath } from './paths.js';
 import createMainLogger from './logger.js';
+import { isAllowedHttpUrl, isTrustedIpcSender } from './ipcSecurity.js';
 
 const log = createMainLogger('InAppBrowser');
+
+const DEFAULT_URL = 'https://www.google.com';
+const TOOLBAR_URL_PREFIX = 'data:text/html;charset=utf-8,';
+const REMOTE_SESSION_PARTITION = 'persist:selah-browser';
 
 let inAppBrowserWindow = null;
 let inAppBrowserView = null;
 
+/**
+ * Only the browser toolbar (or a trusted app window) may drive browser IPC.
+ * The remote view's webContents is explicitly rejected even when it shares
+ * an owning window with the toolbar.
+ */
+function isTrustedBrowserSender(event) {
+  if (!event || typeof event !== 'object') return false;
+  if (inAppBrowserView && event.sender === inAppBrowserView.webContents) return false;
+
+  const win = inAppBrowserWindow;
+  if (win && !win.isDestroyed() && event.sender === win.webContents) {
+    const frameUrl = typeof event.senderFrame?.url === 'string'
+      ? event.senderFrame.url
+      : win.webContents.getURL?.();
+    if (typeof frameUrl === 'string' && frameUrl.startsWith(TOOLBAR_URL_PREFIX)) return true;
+  }
+  return isTrustedIpcSender(event);
+}
+
 export function openInAppBrowser(initialUrl) {
   try {
+    const targetUrl = isAllowedHttpUrl(initialUrl) ? initialUrl.trim() : DEFAULT_URL;
     if (inAppBrowserWindow && !inAppBrowserWindow.isDestroyed()) {
-      inAppBrowserWindow.focus();
       if (inAppBrowserView && !inAppBrowserView.webContents.isDestroyed()) {
-        inAppBrowserView.webContents.loadURL(initialUrl || 'https://www.google.com');
+        inAppBrowserWindow.focus();
+        inAppBrowserView.webContents.loadURL(targetUrl);
         return;
       }
+      // The view's webContents died while its window shell was still alive.
+      // Destroy that shell first: recreating a view without closing the old
+      // window leaks a BrowserWindow on every retry.
+      const staleWindow = inAppBrowserWindow;
+      inAppBrowserWindow = null;
+      inAppBrowserView = null;
+      try { staleWindow.destroy(); } catch { /* already gone */ }
+    } else if (inAppBrowserWindow) {
+      inAppBrowserWindow = null;
+      inAppBrowserView = null;
     }
 
-    inAppBrowserWindow = new BrowserWindow({
+    const win = new BrowserWindow({
       width: 1100,
       height: 800,
       show: true,
@@ -25,24 +60,45 @@ export function openInAppBrowser(initialUrl) {
       webPreferences: { nodeIntegration: false, contextIsolation: true, preload: resolveProductionPath('preload.js') },
     });
 
-    inAppBrowserView = new BrowserView({ webPreferences: { nodeIntegration: false, contextIsolation: true } });
-    inAppBrowserWindow.setBrowserView(inAppBrowserView);
+    const view = new BrowserView({
+      webPreferences: {
+        nodeIntegration: false,
+        contextIsolation: true,
+        partition: REMOTE_SESSION_PARTITION,
+      },
+    });
+    inAppBrowserWindow = win;
+    inAppBrowserView = view;
+    win.setBrowserView(view);
     const TOOLBAR_HEIGHT = 48;
-    const [winW, winH] = inAppBrowserWindow.getSize();
-    inAppBrowserView.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width: winW, height: winH - TOOLBAR_HEIGHT });
-    inAppBrowserView.setAutoResize({ width: true, height: true });
-    inAppBrowserView.webContents.setWindowOpenHandler(({ url }) => {
-      try { inAppBrowserView.webContents.loadURL(url); } catch (e) { log.error(e); }
+    const [winW, winH] = win.getSize();
+    view.setBounds({ x: 0, y: TOOLBAR_HEIGHT, width: winW, height: winH - TOOLBAR_HEIGHT });
+    view.setAutoResize({ width: true, height: true });
+    view.webContents.setWindowOpenHandler(({ url }) => {
+      try {
+        if (isAllowedHttpUrl(url) && !view.webContents.isDestroyed()) view.webContents.loadURL(url);
+      } catch (e) { log.error(e); }
       return { action: 'deny' };
     });
-    inAppBrowserView.webContents.loadURL(initialUrl || 'https://www.google.com');
+    // Remote content must never move the main frame to file://, data:, or
+    // other non-http(s) schemes (e.g. via redirects or forced navigation).
+    const denyNonHttpMainFrameNavigation = (event, url) => {
+      if (isAllowedHttpUrl(url)) return;
+      const frame = event?.frame;
+      if (frame?.isMainFrame === false || (typeof frame?.parent === 'function' && frame.parent() !== null)) return;
+      event?.preventDefault?.();
+      log.warn('Blocked non-http(s) navigation in in-app browser');
+    };
+    view.webContents.on('will-navigate', denyNonHttpMainFrameNavigation);
+    view.webContents.on('will-redirect', denyNonHttpMainFrameNavigation);
+    view.webContents.loadURL(targetUrl);
 
-    inAppBrowserWindow.webContents.on('before-input-event', (event, input) => {
+    win.webContents.on('before-input-event', (event, input) => {
       try {
         if (input.control && input.shift && (input.key?.toLowerCase?.() === 'i')) {
-          inAppBrowserWindow.webContents.openDevTools({ mode: 'detach' });
-          if (inAppBrowserView && !inAppBrowserView.webContents.isDestroyed()) {
-            inAppBrowserView.webContents.openDevTools({ mode: 'detach' });
+          win.webContents.openDevTools({ mode: 'detach' });
+          if (!view.webContents.isDestroyed()) {
+            view.webContents.openDevTools({ mode: 'detach' });
           }
           event.preventDefault();
         }
@@ -50,12 +106,12 @@ export function openInAppBrowser(initialUrl) {
     });
 
     const sendLocation = () => {
-      if (!inAppBrowserWindow || inAppBrowserWindow.isDestroyed()) return;
-      const current = inAppBrowserView?.webContents?.getURL() || '';
-      inAppBrowserWindow.webContents.send('browser-location', current);
+      if (win.isDestroyed()) return;
+      const current = view.webContents.isDestroyed() ? '' : (view.webContents.getURL() || '');
+      win.webContents.send('browser-location', current);
     };
     ['did-navigate', 'did-navigate-in-page', 'did-finish-load'].forEach((ev) => {
-      inAppBrowserView.webContents.on(ev, sendLocation);
+      view.webContents.on(ev, sendLocation);
     });
 
     const { darkMode } = nativeTheme;
@@ -200,16 +256,25 @@ export function openInAppBrowser(initialUrl) {
 </body>
 </html>`;
 
-    inAppBrowserWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
+    win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
 
-    inAppBrowserWindow.on('closed', () => { inAppBrowserWindow = null; inAppBrowserView = null; });
+    // A 'closed' event from an older window must never null out the refs of a
+    // newer browser instance: identity-check both before clearing.
+    win.on('closed', () => {
+      if (inAppBrowserWindow === win) inAppBrowserWindow = null;
+      if (inAppBrowserView === view) inAppBrowserView = null;
+    });
   } catch (e) {
     log.error('Failed to open in-app browser:', e);
   }
 }
 
 export function registerInAppBrowserIpc() {
-  ipcMain.on('browser-nav', (_event, action, value) => {
+  ipcMain.on('browser-nav', (event, action, value) => {
+    if (!isTrustedBrowserSender(event)) {
+      log.warn('Blocked untrusted browser-nav sender');
+      return;
+    }
     if (!inAppBrowserView || !inAppBrowserView.webContents) return;
     try {
       switch (action) {
@@ -223,7 +288,7 @@ export function registerInAppBrowserIpc() {
           inAppBrowserView.webContents.reload();
           break;
         case 'navigate':
-          if (value) inAppBrowserView.webContents.loadURL(value);
+          if (isAllowedHttpUrl(value)) inAppBrowserView.webContents.loadURL(value.trim());
           break;
         default:
           break;
@@ -233,11 +298,15 @@ export function registerInAppBrowserIpc() {
     }
   });
 
-  ipcMain.on('browser-open-external', () => {
+  ipcMain.on('browser-open-external', (event) => {
+    if (!isTrustedBrowserSender(event)) {
+      log.warn('Blocked untrusted browser-open-external sender');
+      return;
+    }
     if (!inAppBrowserView || !inAppBrowserView.webContents) return;
     try {
       const url = inAppBrowserView.webContents.getURL();
-      if (url) shell.openExternal(url);
+      if (isAllowedHttpUrl(url)) shell.openExternal(url);
     } catch (e) {
       log.error('browser-open-external error:', e);
     }

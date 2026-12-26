@@ -359,7 +359,11 @@ export function renderTextExport(records, exportedAt = new Date().toISOString())
     lines.push(`Duration: ${summary.durationMs != null ? formatClock(summary.durationMs) : 'unknown'}`);
     lines.push(`Model: ${summary.modelId ?? 'unknown'}`);
     lines.push(`Provider: ${summary.providerId ?? 'unknown'} (where: ${summary.where ?? 'unknown'})`);
-    lines.push('WER: not benchmarked');
+    lines.push(
+      Number.isFinite(record.werEstimate)
+        ? `WER: ${record.werEstimate}`
+        : 'WER: not benchmarked'
+    );
     lines.push(`Segments: ${summary.segmentCount}`);
     lines.push(`Events: ${summary.eventCount}`);
     lines.push('');
@@ -417,12 +421,39 @@ export function createSpeechHistoryStore({
   let inventory = null;
   let dirReady = false;
   let status = { recording: true, code: null };
+  /** Serializes read-modify-write mutations so concurrent appends never lose text. */
+  let mutationQueue = Promise.resolve();
+  /**
+   * Engine WebSocket session id -> supervisor-created history record id.
+   * The renderer's tuning events carry the engine's id; history files are keyed
+   * by the record id. Bounded and cleared on erase so stale aliases never point
+   * at a deleted session.
+   */
+  const sessionAliases = new Map();
+  const SESSION_ALIAS_CAP = 64;
 
   const exportsDir = path.join(historyDir, HISTORY_EXPORT_DIR);
 
+  const serialize = (operation) => {
+    const run = mutationQueue.then(operation, operation);
+    mutationQueue = run.then(() => undefined, () => undefined);
+    return run;
+  };
+
+  /** POSIX: transcript files and directories are private to the app user. */
+  const tightenMode = async (target, mode) => {
+    if (process.platform === 'win32') return;
+    try {
+      await fsp.chmod(target, mode);
+    } catch {
+      // Best-effort on filesystems that do not support chmod.
+    }
+  };
+
   async function ensureDir(dir) {
     if (dir === historyDir && dirReady) return;
-    await fsp.mkdir(dir, { recursive: true });
+    await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+    await tightenMode(dir, 0o700);
     if (dir === historyDir) dirReady = true;
   }
 
@@ -442,6 +473,7 @@ export function createSpeechHistoryStore({
       let content = null;
       try {
         content = await fsp.readFile(path.join(historyDir, name), 'utf8');
+        await tightenMode(path.join(historyDir, name), 0o600);
       } catch {
         continue;
       }
@@ -471,8 +503,10 @@ export function createSpeechHistoryStore({
     for (const name of exportNames) {
       const id = `${HISTORY_EXPORT_DIR}/${name}`;
       try {
-        const stat = await fsp.stat(path.join(historyDir, id));
+        const target = path.join(historyDir, id);
+        const stat = await fsp.stat(target);
         if (!stat.isFile()) continue;
+        await tightenMode(target, 0o600);
         next.set(id, { id, kind: 'export', bytes: stat.size, ageMs: stat.mtimeMs, summary: null });
       } catch {
         // Removed between readdir and stat — ignore.
@@ -484,9 +518,34 @@ export function createSpeechHistoryStore({
 
   const storedBytes = () => [...inventory.values()].reduce((sum, entry) => sum + entry.bytes, 0);
 
+  /**
+   * Alias an engine WebSocket session id to an existing history record id.
+   * Only plain identifiers are accepted (no path traversal through aliases).
+   */
+  function registerSessionAlias(engineSessionId, historySessionId) {
+    if (typeof engineSessionId !== 'string' || typeof historySessionId !== 'string') return false;
+    if (engineSessionId === historySessionId) return false;
+    try {
+      safeSessionFileName(engineSessionId);
+      safeSessionFileName(historySessionId);
+    } catch {
+      return false;
+    }
+    if (sessionAliases.size >= SESSION_ALIAS_CAP && !sessionAliases.has(engineSessionId)) {
+      const oldest = sessionAliases.keys().next().value;
+      sessionAliases.delete(oldest);
+    }
+    sessionAliases.set(engineSessionId, historySessionId);
+    return true;
+  }
+
+  function resolveSessionId(sessionId) {
+    return typeof sessionId === 'string' ? (sessionAliases.get(sessionId) ?? sessionId) : sessionId;
+  }
+
   async function readRecord(sessionId) {
     await scan();
-    const fileName = safeSessionFileName(sessionId);
+    const fileName = safeSessionFileName(resolveSessionId(sessionId));
     if (!inventory.has(fileName)) return null;
     try {
       const content = await fsp.readFile(path.join(historyDir, fileName), 'utf8');
@@ -546,7 +605,9 @@ export function createSpeechHistoryStore({
     }
 
     await ensureDir(historyDir);
-    await saveTextFileAtomically(path.join(historyDir, fileName), content);
+    const target = path.join(historyDir, fileName);
+    await saveTextFileAtomically(target, content);
+    await tightenMode(target, 0o600);
 
     let evictedCount = 0;
     for (const entry of plan.evict) {
@@ -578,7 +639,11 @@ export function createSpeechHistoryStore({
    * before the first word, so a crash keeps the boundary metadata).
    * Payload: { sessionId?, startedAt?, modelId?, providerId?, where? }.
    */
-  async function beginSession(meta = {}) {
+  function beginSession(meta = {}) {
+    return serialize(() => beginSessionImpl(meta));
+  }
+
+  async function beginSessionImpl(meta = {}) {
     await scan();
     const sessionId =
       typeof meta.sessionId === 'string' && meta.sessionId.trim()
@@ -620,7 +685,11 @@ export function createSpeechHistoryStore({
    * misleading). Per-segment `providerId` is preserved verbatim: that is
    * the attribution that shows where a cloud trial began and ended.
    */
-  async function appendSegment(sessionId, rawSegment) {
+  function appendSegment(sessionId, rawSegment) {
+    return serialize(() => appendSegmentImpl(sessionId, rawSegment));
+  }
+
+  async function appendSegmentImpl(sessionId, rawSegment) {
     if (typeof sessionId !== 'string' || !sessionId.trim()) {
       return { ok: false, code: 'invalid-argument', field: 'sessionId' };
     }
@@ -654,7 +723,11 @@ export function createSpeechHistoryStore({
    * session; once the cap is reached the oldest event rotates out. This is a
    * metadata path only — no transcript or audio is accepted here.
    */
-  async function appendEvent(sessionId, rawEvent) {
+  function appendEvent(sessionId, rawEvent) {
+    return serialize(() => appendEventImpl(sessionId, rawEvent));
+  }
+
+  async function appendEventImpl(sessionId, rawEvent) {
     if (typeof sessionId !== 'string' || !sessionId.trim()) {
       return { ok: false, code: 'invalid-argument', field: 'sessionId' };
     }
@@ -677,7 +750,11 @@ export function createSpeechHistoryStore({
    * Close a session: endedAt, durationMs, and (Phase 3) the WER estimate
    * when a reference exists. `werEstimate` stays null unless supplied.
    */
-  async function endSession(sessionId, patch = {}) {
+  function endSession(sessionId, patch = {}) {
+    return serialize(() => endSessionImpl(sessionId, patch));
+  }
+
+  async function endSessionImpl(sessionId, patch = {}) {
     if (typeof sessionId !== 'string' || !sessionId.trim()) {
       return { ok: false, code: 'invalid-argument', field: 'sessionId' };
     }
@@ -689,7 +766,12 @@ export function createSpeechHistoryStore({
       ? patch.durationMs
       : Math.max(0, endedAt - (Number.isFinite(record.startedAt) ? record.startedAt : endedAt));
     if ('werEstimate' in patch) {
-      const wer = typeof patch.werEstimate === 'number' ? patch.werEstimate : Number(patch.werEstimate);
+      // null / undefined / empty means "no estimate", NOT 0 — Number(null) is
+      // 0, which would falsely report a perfect transcription.
+      const raw = patch.werEstimate;
+      const wer = typeof raw === 'number'
+        ? raw
+        : (typeof raw === 'string' && raw.trim() ? Number(raw) : null);
       record.werEstimate = Number.isFinite(wer) ? wer : null;
     }
     const write = await writeSessionRecord(record);
@@ -716,7 +798,7 @@ export function createSpeechHistoryStore({
     const record = await readRecord(sessionId).catch(() => null);
     if (!record) return { ok: false, code: 'session-not-found', sessionId };
     await scan();
-    const bytes = inventory.get(safeSessionFileName(sessionId))?.bytes ?? null;
+    const bytes = inventory.get(safeSessionFileName(resolveSessionId(sessionId)))?.bytes ?? null;
     return { ok: true, session: { ...record, bytes } };
   }
 
@@ -740,7 +822,11 @@ export function createSpeechHistoryStore({
    * Exports land in `<historyDir>/exports/` (inside the cap, erased with
    * everything else — an export IS transcript content).
    */
-  async function exportHistory({ format = 'json', sessionId = null } = {}) {
+  function exportHistory(options = {}) {
+    return serialize(() => exportHistoryImpl(options));
+  }
+
+  async function exportHistoryImpl({ format = 'json', sessionId = null } = {}) {
     if (format !== 'json' && format !== 'text') {
       return { ok: false, code: 'invalid-argument', field: 'format' };
     }
@@ -782,6 +868,7 @@ export function createSpeechHistoryStore({
     await ensureDir(exportsDir);
     const filePath = path.join(historyDir, id);
     await saveTextFileAtomically(filePath, content);
+    await tightenMode(filePath, 0o600);
     for (const entry of plan.evict) await removeEntry(entry);
     inventory.set(id, { id, kind: 'export', bytes, ageMs: now(), summary: null });
 
@@ -794,34 +881,89 @@ export function createSpeechHistoryStore({
 
   // --- erase (Phase 0 invariant 6's transcript slice) -----------------------
 
-  /**
-   * Erase EVERY stored transcript: sessions and exports alike, reporting the
-   * bytes reclaimed. This is the whole-history erase the plan's uninstall
-   * invariant names; Phase 6 wraps it into the one-click uninstall.
-   */
-  async function eraseAll() {
-    await scan();
-    let bytesReclaimed = 0;
-    let sessionsRemoved = 0;
-    let exportsRemoved = 0;
-    for (const entry of inventory.values()) {
-      bytesReclaimed += entry.bytes;
-      if (entry.kind === 'session') sessionsRemoved += 1;
-      else exportsRemoved += 1;
-    }
-    try {
-      await fsp.rm(historyDir, { recursive: true, force: true });
-    } catch {
-      // Best-effort; the inventory below is cleared either way.
-    }
-    inventory = new Map();
+  /** Drop the cached inventory immediately (external erase/delete happened). */
+  function invalidate() {
+    inventory = null;
     dirReady = false;
     status = { recording: true, code: null };
+    sessionAliases.clear();
+  }
+
+  /** Force a fresh disk scan (after an external erase or file drop-in). */
+  async function rescan() {
+    invalidate();
+    return scan();
+  }
+
+  /**
+   * Erase EVERY stored transcript: sessions and exports alike, reporting the
+   * bytes actually reclaimed. Re-stats survivors after `rm` so a failed delete
+   * can never be reported as a clean shared-laptop erase.
+   */
+  function eraseAll() {
+    return serialize(eraseAllImpl);
+  }
+
+  async function eraseAllImpl() {
+    await scan();
+    const expected = [...inventory.values()];
+    const expectedBytes = expected.reduce((sum, entry) => sum + entry.bytes, 0);
+    let rmError = null;
+    try {
+      await fsp.rm(historyDir, { recursive: true, force: true });
+    } catch (error) {
+      rmError = error;
+    }
+
+    const survivors = new Set();
+    let remainingBytes = 0;
+    for (const entry of expected) {
+      try {
+        const stat = await fsp.stat(path.join(historyDir, entry.id));
+        if (stat.isFile()) {
+          survivors.add(entry.id);
+          remainingBytes += stat.size;
+        }
+      } catch {
+        // Actually gone.
+      }
+    }
+    let extraFiles = 0;
+    try {
+      for (const name of await fsp.readdir(historyDir)) {
+        if (name === HISTORY_EXPORT_DIR || survivors.has(name)) continue;
+        const stat = await fsp.stat(path.join(historyDir, name));
+        if (stat.isFile()) {
+          extraFiles += 1;
+          remainingBytes += stat.size;
+        }
+      }
+    } catch {
+      // Directory itself is gone.
+    }
+    let dirStillExists = false;
+    try {
+      dirStillExists = (await fsp.stat(historyDir)).isDirectory();
+    } catch {
+      // Gone — the normal case.
+    }
+
+    const bytesReclaimed = Math.max(0, expectedBytes - remainingBytes);
+    const sessionsRemoved = expected.filter((e) => e.kind === 'session' && !survivors.has(e.id)).length;
+    const exportsRemoved = expected.filter((e) => e.kind === 'export' && !survivors.has(e.id)).length;
+    const ok = !rmError && survivors.size === 0 && extraFiles === 0 && !dirStillExists;
+    invalidate();
     // Counts and bytes only (hygiene rule).
     log.info(
-      `Transcript history erased (${sessionsRemoved} sessions, ${exportsRemoved} exports, ${bytesReclaimed} bytes reclaimed)`
+      `Transcript history erased (${sessionsRemoved} sessions, ${exportsRemoved} exports, ${bytesReclaimed} bytes reclaimed, ok ${ok})`
     );
-    return { ok: true, bytesReclaimed, sessionsRemoved, exportsRemoved };
+    return {
+      ok,
+      bytesReclaimed,
+      sessionsRemoved,
+      exportsRemoved,
+      ...(ok ? {} : { code: rmError?.code ?? 'erase-incomplete', remainingFiles: survivors.size + extraFiles }),
+    };
   }
 
   /** Recording status + cap/usage snapshot (what the UI shows as a notice). */
@@ -851,6 +993,10 @@ export function createSpeechHistoryStore({
     searchHistory,
     exportHistory,
     eraseAll,
+    invalidate,
+    rescan,
     getStatus,
+    registerSessionAlias,
+    resolveSessionId,
   };
 }

@@ -31,14 +31,15 @@
  * configured or opened unless shouldStartEngine() passed first, so the
  * speech.enabled === false default opens no session and writes no file.
  */
-import { fork } from 'node:child_process';
+import { fork, spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import createMainLogger from './logger.js';
 import { diagMain } from './diagnosticsLog.js';
 import { createSpeechHistoryStore } from './speechHistory.js';
-import { createGuardrail, resolveLimits } from './speechGuardrails.js';
+import { createGuardrail, resolveLimits, COOLDOWN_MS } from './speechGuardrails.js';
+import { redactText } from '../shared/speech/redaction.js';
 import {
   TOKEN_HEADER,
   ENGINE_ROUTES,
@@ -88,6 +89,31 @@ export function engineEndpointForRequest() {
  * the plan wants reported as such rather than as a mystery failure.
  */
 let launchToken = null;
+
+/** The launch token of the CURRENT engine, or null when nothing is running. */
+export function getEngineLaunchToken() {
+  return launchToken;
+}
+
+/**
+ * Validate and preserve a BCP-47 speech language tag for the engine.
+ *
+ * Regional cultures such as `fr-CA` and `de-DE` MUST reach the engine intact
+ * so the OS on-device driver can select the matching Windows recognition
+ * culture (whisper/OpenAI drivers reduce to the primary subtag themselves).
+ * `auto`, empty, and junk values are omitted so the engine keeps its own
+ * detection. Validation mirrors speech-engine/wsTransport.js
+ * `isValidSessionLanguage`: ASCII BCP-47 shape, at most 35 chars.
+ *
+ * @param {unknown} value
+ * @returns {string|null} the validated full tag, or null when absent
+ */
+export function resolveSpeechLanguage(value) {
+  if (typeof value !== 'string') return null;
+  const raw = value.trim();
+  if (!raw || /^auto$/i.test(raw)) return null;
+  return raw.length <= 35 && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(raw) ? raw : null;
+}
 
 /**
  * Run one model against the reference clip on the engine.
@@ -184,6 +210,22 @@ export const CRASH_LOOP_WINDOW_MS = 60000;
 export const DEFAULT_ENGINE_HOST = '127.0.0.1';
 /** Default loopback port for a forked engine (override with LD_SPEECH_PORT). */
 export const DEFAULT_ENGINE_PORT = 4731;
+
+/**
+ * Resolve the engine's loopback port from a validated `LD_SPEECH_PORT`
+ * (integer 1..65535). Junk or out-of-range values fall back to the default
+ * rather than forking an engine that cannot bind.
+ *
+ * @param {unknown} [value=process.env.LD_SPEECH_PORT]
+ * @returns {number}
+ */
+export function resolveEnginePort(value = process.env.LD_SPEECH_PORT) {
+  if (value === undefined || value === null || value === '') return DEFAULT_ENGINE_PORT;
+  const text = String(value).trim();
+  if (!/^\d+$/.test(text)) return DEFAULT_ENGINE_PORT;
+  const port = Number(text);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : DEFAULT_ENGINE_PORT;
+}
 
 /** Health poll cadence once the engine is healthy (mirrors backend.js). */
 export const HEALTH_POLL_INTERVAL_MS = 1000;
@@ -387,19 +429,25 @@ export function isProcessAlive(procRef) {
  * @param {number} timeoutMs
  * @returns {Promise<void>}
  */
+/**
+ * Wait up to `timeoutMs` for `child` to emit 'exit'.
+ * @returns {Promise<{exited: boolean}>}
+ */
 function waitForEngineExit(child, timeoutMs = 3000) {
-  if (!isProcessAlive(child)) return Promise.resolve();
+  if (!isProcessAlive(child)) return Promise.resolve({ exited: true });
   return new Promise((resolve) => {
     let settled = false;
-    const done = () => {
+    const done = (exited) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve();
+      child.off?.('exit', onExit);
+      resolve({ exited });
     };
-    const timer = setTimeout(done, timeoutMs);
+    const onExit = () => done(true);
+    const timer = setTimeout(() => done(false), timeoutMs);
     timer.unref?.();
-    child.once('exit', done);
+    child.once('exit', onExit);
   });
 }
 
@@ -483,6 +531,9 @@ export function buildHealthPayload(raw, { pid = null, startedAt = null, now = Da
     memoryMb: numberOrNull(source.memoryMb),
     pid: numberOrNull(source.pid) ?? numberOrNull(pid),
     uptime: Math.max(0, Math.round(uptimeSec * 1000) / 1000),
+    computeBackend: typeof source.computeBackend === 'string' ? source.computeBackend : null,
+    wordTimestamps: typeof source.wordTimestamps === 'boolean' ? source.wordTimestamps : null,
+    biasSupport: typeof source.biasSupport === 'boolean' ? source.biasSupport : null,
   };
 }
 
@@ -543,6 +594,8 @@ export function buildHealthPayload(raw, { pid = null, startedAt = null, now = Da
  * @param {{debug,info,warn,error}} [options.log] injected logger (tests capture it)
  * @param {() => number} [options.now] injected clock (tests control time)
  * @param {(error: object) => void} [options.onError] one-shot failure report
+ * @param {boolean} [options.redactionEnabled=true] redact PII patterns before
+ *   writing final segment text to disk; only an explicit `false` disables it
  * @returns {{ open: Function, recordSegment: Function, close: Function,
  *             setContext: Function, settled: Function,
  *             readonly isOpen: boolean, readonly sessionId: string|null,
@@ -553,7 +606,9 @@ export function createHistorySessionRecorder({
   log: historyLog = null,
   now = Date.now,
   onError = null,
+  redactionEnabled = true,
 } = {}) {
+  const shouldRedact = redactionEnabled !== false;
   if (
     !store ||
     typeof store.beginSession !== 'function' ||
@@ -632,8 +687,15 @@ export function createHistorySessionRecorder({
   async function appendImpl(active, message, providerId) {
     if (session !== active) return { ok: false, stored: false, reason: 'session-ended' };
     try {
+      // Privacy toggle is enforced on the ONE history write path. The renderer
+      // still receives the live, unredacted relay; only the persisted record is
+      // cleaned, and only when redaction is enabled (the default).
+      const text = typeof message.text === 'string'
+        ? (shouldRedact ? redactText(message.text) : message.text)
+        : message.text;
       const result = await store.appendSegment(active.sessionId, {
         ...message,
+        text,
         kind: 'final',
         providerId,
       });
@@ -731,6 +793,22 @@ export function createHistorySessionRecorder({
       return { ...context };
     },
 
+    /**
+     * Map an engine WebSocket session id onto the open history record id, so
+     * live tuning events sent with the engine's id reach the stored session.
+     * Fail-soft: a store without alias support (or a test double) is a no-op.
+     */
+    registerSessionAlias(engineSessionId) {
+      if (!session || typeof engineSessionId !== 'string' || !engineSessionId) return false;
+      if (engineSessionId === session.sessionId) return false;
+      if (typeof store.registerSessionAlias !== 'function') return false;
+      try {
+        return store.registerSessionAlias(engineSessionId, session.sessionId) === true;
+      } catch {
+        return false;
+      }
+    },
+
     /** Resolves once every operation queued so far has settled. */
     settled: () => queue,
 
@@ -756,6 +834,7 @@ export function createHistorySessionRecorder({
 let engineProcess = null;
 let healthTimer = null;
 let respawnTimer = null;
+let recoveryTimer = null;
 let cancelEscalation = null;
 let phase = 'idle'; // 'idle' | 'starting' | 'running' | 'stopping'
 let stopRequested = false;
@@ -768,12 +847,53 @@ let crashGuard = createCrashGuard();
 let historyRecorder = null;
 
 /**
- * Phase 6 resource guardrail, created once per process. One instance, not one
- * per engine start: the strike count must survive a crash-and-respawn, or a
- * machine that trips the limit twice in a row would treat the second trip as
- * the first.
+ * One start at a time, plus a generation token invalidated by every stop and
+ * teardown. Without them, concurrent starts overwrote `engineProcess` and
+ * orphaned a child whose health loop kept running against a dead supervisor.
  */
-let guardrail = createGuardrail({ limits: resolveLimits() });
+let startInFlight = false;
+let generation = 0;
+/** Resolves once the latest teardown has awaited child exit + history flush. */
+let teardownPromise = Promise.resolve();
+const pendingTeardowns = new Set();
+
+/**
+ * Phase 6 resource guardrail, created lazily on first use (importing this
+ * module must have no side effects) and kept for the life of the process. One
+ * instance, not one per engine start: the strike count must survive a
+ * crash-and-respawn, or a machine that trips the limit twice in a row would
+ * treat the second trip as the first.
+ */
+let guardrail = null;
+function getGuardrail() {
+  if (!guardrail) guardrail = createGuardrail({ limits: resolveLimits(), now: () => Date.now() });
+  return guardrail;
+}
+
+/**
+ * Whether resource telemetry was actually available during this engine run.
+ * 'unknown' before the first sample, 'available' once measured, and
+ * 'unavailable' when only unmeasurable samples have arrived — so the safety
+ * panel can say when the guardrail is inert instead of implying protection.
+ */
+let telemetryState = 'unknown';
+let unknownPolls = 0;
+
+/** Reset every "live" field together so no caller can read a dead endpoint. */
+function resetRuntimeState() {
+  phase = 'idle';
+  launchToken = null;
+  runtime.endpoint = null;
+  runtime.host = null;
+  runtime.port = null;
+  runtime.startedAt = null;
+  notifyHealth(null);
+}
+
+/** Await the child exit and history flush started by the latest teardown. */
+export function settleTeardown() {
+  return teardownPromise;
+}
 
 /**
  * CPU accounting per engine pid, for the rate the guardrail needs.
@@ -799,6 +919,7 @@ const runtime = {
   host: null,
   port: null,
   startedAt: null,
+  benchmarkOnly: false,
 };
 
 const state = {
@@ -818,10 +939,10 @@ const notifyStatus = (status, reason) => {
   }
 };
 
-const notifyError = (error) => {
+const notifyError = (error, sink = activeCallbacks.onError) => {
   state.lastError = error;
   try {
-    activeCallbacks.onError?.(error);
+    sink?.(error);
   } catch {
     // Same rule.
   }
@@ -857,9 +978,27 @@ const notifyHealth = (health) => {
  * @param {string|null} [options.modelId] session boundary: selected model id
  * @param {string|null} [options.providerId] session boundary: current provider
  * @param {string|null} [options.where] session boundary: 'local' | 'cloud'
+ * @param {boolean} [options.historyEnabled] explicit false refuses all writes
+ * @param {boolean} [options.redactionEnabled] explicit false disables redaction
  */
 function configureHistory(options = {}) {
-  const { historyStore = null, historyDir = null, modelId, providerId, where } = options;
+  const {
+    historyStore = null,
+    historyDir = null,
+    historyEnabled = true,
+    redactionEnabled = true,
+    modelId,
+    providerId,
+    where,
+  } = options;
+
+  if (historyEnabled === false) {
+    // Privacy switch off: close any open session, then drop the write path
+    // completely so no segment or file can touch disk for this start.
+    if (historyRecorder?.isOpen) void closeHistorySession('history-disabled');
+    historyRecorder = null;
+    return;
+  }
 
   if (historyRecorder?.isOpen) {
     // A start that arrives MID-SESSION re-keys nothing — attribution only.
@@ -878,6 +1017,7 @@ function configureHistory(options = {}) {
     const store = historyStore ?? createSpeechHistoryStore({ historyDir });
     historyRecorder = createHistorySessionRecorder({
       store,
+      redactionEnabled,
       onError: (error) => notifyError(error),
     });
   } catch (error) {
@@ -916,7 +1056,7 @@ function closeHistorySession(reason) {
  * @returns {Promise<unknown>}
  */
 export function settleHistoryRecording() {
-  return historyRecorder ? historyRecorder.settled() : Promise.resolve(null);
+  return teardownPromise.then(() => (historyRecorder ? historyRecorder.settled() : null));
 }
 
 function stopHealthLoop() {
@@ -930,18 +1070,21 @@ function stopHealthLoop() {
 function startHealthLoop({ fetchHealth, token, startedAt }) {
   stopHealthLoop();
   healthFailures = 0;
+  const loopGeneration = generation;
 
   healthTimer = setInterval(async () => {
-    if (stopRequested || healthPollInFlight) return;
+    if (stopRequested || healthPollInFlight || generation !== loopGeneration || phase !== 'running') return;
     healthPollInFlight = true;
     try {
       const raw = await fetchHealth(token);
+      // Every await is a chance for stop/teardown/startup abort to have won.
+      if (stopRequested || generation !== loopGeneration || phase !== 'running') return;
       const verdict = evaluateEngineApiVersion(raw?.apiVersion);
       if (!verdict.ok) {
         // The engine changed majors under us mid-run — stop talking to it.
         log.error(`Speech engine API changed incompatibly: ${verdict.reason}`);
         notifyError({ code: 'engine-api-incompatible', message: verdict.reason, fatal: true });
-        teardown('internal');
+        void teardown('internal');
         notifyStatus('error', 'incompatible-api');
         return;
       }
@@ -961,15 +1104,16 @@ function startHealthLoop({ fetchHealth, token, startedAt }) {
       // overhead and could disagree with this one about whether it was safe.
       observeGuardrail(health);
     } catch (error) {
+      if (generation !== loopGeneration || stopRequested) return;
       healthFailures += 1;
       if (healthFailures >= HEALTH_FAILURE_LIMIT) {
         log.error(`Speech engine failed ${healthFailures} health checks in a row; stopping it`);
         notifyError({
           code: 'engine-health-lost',
-          message: `speech engine stopped answering health checks (${error.message})`,
+          message: 'speech engine stopped answering health checks',
           fatal: true,
         });
-        teardown('internal');
+        void teardown('internal');
         notifyStatus('error', 'health-lost');
       }
     } finally {
@@ -981,37 +1125,71 @@ function startHealthLoop({ fetchHealth, token, startedAt }) {
 /**
  * Phase 6 — the shared-laptop guardrail, driven from the health poll.
  *
- * Memory comes from the engine's own health response. CPU comes from the OS for
- * the engine's pid, because the engine cannot report its own CPU use without
- * measuring it.
+ * On Linux the supervisor's child is a Node wrapper that forks the real
+ * whisper-cli / whisper-server process holding the model. Telemetry is
+ * therefore aggregated over the wrapper AND every descendant; a wrapper-only
+ * sample would report almost zero usage for a machine pinned by the model.
+ * If the process tree cannot be read cleanly, the sample is unknown rather
+ * than a misleading partial sum.
  *
  * Failures are swallowed on purpose: a guardrail bug must not be able to take
  * down transcription on a machine that is comfortably under its limits.
  */
 function observeGuardrail(health) {
-  if (!guardrail) return;
-
-  const sample = {
-    rssMb: typeof health?.memoryMb === 'number' ? health.memoryMb : null,
-    cpuPercent: sampleEngineCpuPercent(engineProcess?.pid ?? null),
-  };
+  const activeGuardrail = getGuardrail();
+  const pid = engineProcess?.pid ?? null;
+  const sample = buildGuardrailSample(health, pid);
 
   let outcome;
   try {
-    outcome = guardrail.observe(sample);
+    outcome = activeGuardrail.observe(sample);
   } catch (error) {
     log.warn(`Guardrail failed to evaluate: ${error?.code ?? error?.name ?? 'Error'}`);
     return;
   }
 
+  // No telemetry (Windows/macOS, or a driver that omits memoryMb) is neutral:
+  // never a strike, never a suspend. Say so ONCE rather than implying the
+  // guardrail is protecting a machine whose resource use cannot be measured.
+  if (outcome.verdict?.unknown) {
+    unknownPolls += 1;
+    if (telemetryState !== 'available') telemetryState = 'unavailable';
+    if (unknownPolls === 3) {
+      log.warn('Speech engine resource telemetry unavailable; guardrail is inactive');
+      notifyError({
+        code: 'engine-resource-telemetry-unavailable',
+        message:
+          process.platform === 'linux'
+            ? 'This computer cannot report the engine’s resource use, so the shared-laptop ' +
+              'safety guardrail is inactive for this session.'
+            : 'Live CPU and memory sampling of the speech engine is Linux-only (/proc), ' +
+              'so the shared-laptop safety guardrail is inactive on this computer; ' +
+              'only the engine’s own memory report is available.',
+        fatal: false,
+      });
+    }
+    return;
+  }
+  telemetryState = 'available';
+
   if (outcome.action === 'suspend') {
     log.warn(`Engine suspended by guardrail: ${outcome.message}`);
-    guardrail.markSuspended();
+    activeGuardrail.markSuspended();
+    // The engine is torn down, so no recovery samples will ever arrive. A
+    // timer clears the suspension when the cooldown expires, allowing a manual
+    // start without requiring a live engine to report health.
+    if (recoveryTimer) clearTimeout(recoveryTimer);
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = null;
+      activeGuardrail.checkRecovery();
+      notifyStatus('idle', 'guardrail-cooldown-elapsed');
+    }, COOLDOWN_MS);
+    recoveryTimer.unref?.();
     notifyError({ code: 'engine-resource-limit', message: outcome.message, fatal: false });
     // SUSPEND, not stop: stop() reports 'idle' and reads as "the user turned
     // it off". This reports a constraint the machine imposed, which is a
     // different thing to fix and a different thing to explain.
-    teardown('guardrail');
+    void teardown('guardrail');
     notifyStatus('error', 'resource-limit');
     return;
   }
@@ -1024,43 +1202,403 @@ function observeGuardrail(health) {
 }
 
 /**
- * CPU used by one process, as a percentage of TOTAL system CPU.
+ * Resident memory of one child process in MB, from Linux `/proc/<pid>/status`.
  *
- * 100 means every core is saturated; a 4-core machine at 400 is pinned.
+ * Real whisper.cpp builds on Linux often omit `memoryMb` from their health
+ * response; without this fallback the memory guardrail would be permanently
+ * inert on the platform that can actually be measured. `statusPath` is
+ * injectable for tests.
  *
  * @param {number|null} pid
- * @returns {number|null} null when the OS will not say — which the guardrail
- *   treats as unmeasurable rather than as zero, since "no data" and "idle" are
- *   not the same and only one of them is safe to assume.
+ * @param {string|null} [statusPath]
+ * @returns {number|null}
  */
-function sampleEngineCpuPercent(pid) {
+export function sampleEngineRssMb(pid, statusPath = null) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
-  // Only Linux's /proc is read here. Everywhere else this returns null, so on
-  // macOS and Windows the CPU half of the guardrail is INACTIVE and the memory
-  // half carries the load. Reporting this platform's own CPU as if it were the
-  // engine's would be a real number about the wrong process.
-  if (process.platform !== 'linux') return null;
-
+  if (process.platform !== 'linux' && !statusPath) return null;
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-    // Fields 14 (utime) and 15 (stime), in clock ticks. The comm field (2) can
-    // contain spaces and parentheses, so parse AFTER the last ')'.
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
-    const ticks = Number(fields[11]) + Number(fields[12]);
-    if (!Number.isFinite(ticks) || ticks < 0) return null;
-
-    const previous = cpuSamples.get(pid);
-    const at = Date.now();
-    cpuSamples.set(pid, { cpuSeconds: ticks / 100, at }); // USER_HZ is fixed at 100
-    if (!previous) return null; // the first read is a baseline, not a rate
-
-    const deltaCpu = ticks / 100 - previous.cpuSeconds;
-    const deltaWall = (at - previous.at) / 1000;
-    if (deltaWall <= 0) return null;
-    return (deltaCpu / deltaWall) * 100;
+    const status = readFileSync(statusPath ?? `/proc/${pid}/status`, 'utf8');
+    const match = /^VmRSS:\s+(\d+)\s+kB\s*$/m.exec(status);
+    if (!match) return null;
+    const mb = Number(match[1]) / 1024;
+    return Number.isFinite(mb) && mb >= 0 ? mb : null;
   } catch {
     return null;
   }
+}
+
+/** Parse utime + stime (ticks) from a `/proc/<pid>/stat` line. */
+function parseProcCpuTicks(stat) {
+  if (typeof stat !== 'string') return null;
+  // Fields 14 (utime) and 15 (stime), in clock ticks. The comm field (2) can
+  // contain spaces and parentheses, so parse AFTER the last ')'.
+  const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+  const ticks = Number(fields[11]) + Number(fields[12]);
+  return Number.isFinite(ticks) && ticks >= 0 ? ticks : null;
+}
+
+/**
+ * Enumerate a Linux process tree (root + all descendants) from `/proc`.
+ *
+ * Children come from BOTH `/proc/<pid>/task/<tid>/children` and the
+ * `/proc/<pid>/stat` PPID map, so neither a missing task-children file nor a process born between
+ * two reads hides a descendant. Returns `null` when `/proc` cannot be read
+ * cleanly; callers must treat that as unmeasurable, not as zero usage.
+ *
+ * @param {number|null} rootPid
+ * @param {string} [procRoot] injectable `/proc` root for tests
+ * @returns {{pids: number[], source: string}|null}
+ */
+export function listProcessTree(rootPid, procRoot = '/proc') {
+  if (process.platform !== 'linux' || !Number.isInteger(rootPid) || rootPid <= 0) return null;
+  let names;
+  try {
+    names = readdirSync(procRoot);
+  } catch {
+    return null;
+  }
+  const ppidByPid = new Map();
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue;
+    try {
+      const stat = readFileSync(`${procRoot}/${name}/stat`, 'utf8');
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/);
+      const ppid = Number(fields[1]);
+      if (Number.isInteger(ppid) && ppid >= 0) ppidByPid.set(Number(name), ppid);
+    } catch {
+      // A process can exit between readdir and reading its stat.
+    }
+  }
+  if (!ppidByPid.has(rootPid)) return null;
+
+  let sawTaskChildren = false;
+  const childrenOf = (pid) => {
+    const children = new Set();
+    for (const [child, parent] of ppidByPid) {
+      if (parent === pid) children.add(child);
+    }
+    try {
+      for (const task of readdirSync(`${procRoot}/${pid}/task`)) {
+        if (!/^\d+$/.test(task)) continue;
+        try {
+          const raw = readFileSync(`${procRoot}/${pid}/task/${task}/children`, 'utf8');
+          sawTaskChildren = true;
+          for (const token of raw.trim().split(/\s+/)) {
+            const child = Number(token);
+            if (Number.isInteger(child) && child > 0) children.add(child);
+          }
+        } catch {
+          // Task-children is optional on older kernels; PPID map still applies.
+        }
+      }
+    } catch {
+      // /proc/<pid>/task unreadable; PPID map still applies.
+    }
+    return [...children];
+  };
+
+  const pids = new Set([rootPid]);
+  const queue = [rootPid];
+  while (queue.length > 0) {
+    if (pids.size > 4096) return null;
+    const pid = queue.shift();
+    for (const child of childrenOf(pid)) {
+      if (pids.has(child)) continue;
+      pids.add(child);
+      queue.push(child);
+    }
+  }
+  if (pids.size === 1 && ppidByPid.size <= 1 && !sawTaskChildren) return null;
+  return { pids: [...pids], source: sawTaskChildren ? 'task-children' : 'ppid' };
+}
+
+/**
+ * Sum VmRSS and cumulative CPU ticks over a Linux process tree.
+ *
+ * Returns `null` if any pid in the tree cannot be read cleanly: a partial sum
+ * would under-report the model-holding descendant and falsely look safe.
+ *
+ * @param {number|null} pid root wrapper pid
+ * @param {string} [procRoot] injectable `/proc` root for tests
+ * @param {() => number} [now]
+ * @returns {{pids: number[], source: string, rssMb: number, cpuSeconds: number, at: number}|null}
+ */
+export function sampleProcessTree(pid, procRoot = '/proc', now = Date.now) {
+  const tree = listProcessTree(pid, procRoot);
+  if (!tree) return null;
+  let rssKb = 0;
+  let cpuTicks = 0;
+  for (const childPid of tree.pids) {
+    let status;
+    let stat;
+    try {
+      status = readFileSync(`${procRoot}/${childPid}/status`, 'utf8');
+      stat = readFileSync(`${procRoot}/${childPid}/stat`, 'utf8');
+    } catch {
+      return null;
+    }
+    const rss = /^VmRSS:\s+(\d+)\s+kB\s*$/m.exec(status);
+    const ticks = parseProcCpuTicks(stat);
+    if (!rss || ticks === null) return null;
+    rssKb += Number(rss[1]);
+    cpuTicks += ticks;
+  }
+  return {
+    pids: tree.pids,
+    source: tree.source,
+    rssMb: rssKb / 1024,
+    cpuSeconds: cpuTicks / 100, // USER_HZ is fixed at 100
+    at: now(),
+  };
+}
+
+/**
+ * Build one guardrail sample for the current engine.
+ *
+ * CPU is reported in percent of ONE core's capacity (100 == one saturated
+ * core); `cpuLimitPercent` multiplies the machine's core count by 100 to match.
+ * The first read is a baseline and reports `cpuPercent: null`.
+ *
+ * @param {object|null} health engine health payload
+ * @param {number|null} pid wrapper pid
+ * @param {object} [options] injectable proc root, clock, cpu-sample map, and platform
+ * @returns {{rssMb: number|null, cpuPercent: number|null, treeUnreadable?: boolean, telemetryScope?: string}}
+ */
+export function buildGuardrailSample(
+  health,
+  pid,
+  { procRoot = '/proc', cpuSamplesMap = cpuSamples, now = Date.now, platform = process.platform } = {}
+) {
+  if (platform !== 'linux' || !Number.isInteger(pid) || pid <= 0) {
+    // Live CPU/memory process-tree sampling is Linux-only (/proc). On
+    // macOS/Windows (and explicit endpoint mode, where there is no local
+    // wrapper to walk) the only figure available is the engine's own
+    // memoryMb report; CPU stays unknown. No polling shells are spawned.
+    return {
+      rssMb: typeof health?.memoryMb === 'number' ? health.memoryMb : null,
+      cpuPercent: null,
+      telemetryScope: 'linux-only',
+      reason: 'live-process-sampling-linux-only',
+    };
+  }
+  const tree = sampleProcessTree(pid, procRoot, now);
+  if (!tree) return { rssMb: null, cpuPercent: null, treeUnreadable: true };
+
+  const previous = cpuSamplesMap.get(pid);
+  cpuSamplesMap.set(pid, { cpuSeconds: tree.cpuSeconds, at: tree.at });
+  let cpuPercent = null;
+  if (previous) {
+    const deltaCpu = tree.cpuSeconds - previous.cpuSeconds;
+    const deltaWall = (tree.at - previous.at) / 1000;
+    if (deltaWall > 0 && deltaCpu >= 0) cpuPercent = (deltaCpu / deltaWall) * 100;
+  }
+  return { rssMb: tree.rssMb, cpuPercent };
+}
+
+/** Bounded wait for `taskkill /T /F` before signalling the Windows wrapper. */
+export const WINDOWS_TREE_KILL_TIMEOUT_MS = 1000;
+
+/**
+ * Terminate the engine process AND, on Windows, its whole child tree.
+ *
+ * SIGKILLing a Windows Node wrapper alone leaves the whisper-server.exe it
+ * spawned orphaned on the loopback port, so the next start gets EADDRINUSE.
+ * `taskkill /T /F` follows the tree; the wrapper is killed only after taskkill
+ * settles (or a bounded timeout / ENOENT), so it cannot orphan the child.
+ * On POSIX, kill the child's process group when the child is its own group
+ * leader (never the Electron app's own group).
+ * Returns a cancel function for the pending escalation / tree-kill watcher.
+ */
+export function terminateEngineTree(
+  child,
+  platform = process.platform,
+  spawnImpl = spawn,
+  { procRoot = '/proc', killImpl = null, getPgid = null } = {}
+) {
+  const pid = Number.isInteger(child?.pid) ? child.pid : null;
+  const killDirect = (signal = 'SIGKILL') => {
+    try {
+      if (isProcessAlive(child)) child.kill(signal);
+    } catch (error) {
+      log.warn('Error signalling speech engine:', error?.code ?? error?.name ?? 'Error');
+      try {
+        if (isProcessAlive(child)) child.kill('SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }
+  };
+
+  if (platform === 'win32' && pid) {
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      child?.off?.('exit', finish);
+      killDirect('SIGKILL');
+    };
+    try {
+      const taskkill = spawnImpl('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      // ENOENT on taskkill must not become an unhandled 'error' event in main.
+      taskkill?.on?.('error', (error) => {
+        log.warn(`taskkill failed (${error?.code ?? error?.name ?? 'Error'}); killing wrapper only`);
+        finish();
+      });
+      taskkill?.on?.('close', finish);
+    } catch (error) {
+      log.warn(`taskkill could not start (${error?.code ?? error?.name ?? 'Error'}); killing wrapper only`);
+    }
+    child?.once?.('exit', finish);
+    timer = setTimeout(finish, WINDOWS_TREE_KILL_TIMEOUT_MS);
+    timer.unref?.();
+    return () => {
+      settled = true;
+      if (timer) clearTimeout(timer);
+      child?.off?.('exit', finish);
+    };
+  }
+
+  // Snapshot the POSIX descendant tree BEFORE the first signal: once the
+  // wrapper is SIGKILLed while awaiting a slow stream.close(), its children
+  // get reparented to init and the parent link is lost forever.
+  const listDarwinDescendants = (rootPid) => {
+    try {
+      const out = execFileSync('ps', ['-eo', 'pid=,ppid='], {
+        encoding: 'utf8',
+        timeout: 1000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const childrenByParent = new Map();
+      for (const line of out.split('\n')) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 2) continue;
+        const p = Number(parts[0]);
+        const pp = Number(parts[1]);
+        if (!Number.isInteger(p) || p <= 0 || !Number.isInteger(pp) || pp < 0) continue;
+        if (!childrenByParent.has(pp)) childrenByParent.set(pp, []);
+        childrenByParent.get(pp).push(p);
+      }
+      const seen = new Set([rootPid]);
+      const queue = [rootPid];
+      while (queue.length > 0 && seen.size <= 4096) {
+        const current = queue.shift();
+        for (const childPid of childrenByParent.get(current) ?? []) {
+          if (seen.has(childPid)) continue;
+          seen.add(childPid);
+          queue.push(childPid);
+        }
+      }
+      seen.delete(rootPid);
+      return [...seen].filter((candidate) => candidate !== process.pid);
+    } catch {
+      return [];
+    }
+  };
+  const readPosixPgid = (targetPid) => {
+    if (getPgid) return getPgid(targetPid);
+    if (platform === 'linux') {
+      try {
+        const raw = readFileSync(`${procRoot}/${targetPid}/stat`, 'utf8');
+        const close = raw.lastIndexOf(') ');
+        if (close === -1) return null;
+        // Fields after ") ": state (0), ppid (1), pgrp (2).
+        const pgid = Number(raw.slice(close + 2).trim().split(/\s+/)[2]);
+        return Number.isInteger(pgid) && pgid > 0 ? pgid : null;
+      } catch {
+        return null;
+      }
+    }
+    if (platform === 'darwin') {
+      try {
+        const out = execFileSync('ps', ['-o', 'pgid=', '-p', String(targetPid)], {
+          encoding: 'utf8',
+          timeout: 1000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        const pgid = Number(out.trim());
+        return Number.isInteger(pgid) && pgid > 0 ? pgid : null;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+  const descendantPids = !pid
+    ? []
+    : platform === 'linux'
+      ? (listProcessTree(pid, procRoot)?.pids ?? []).filter(
+          (candidate) => candidate !== pid && candidate !== process.pid
+        )
+      : platform === 'darwin'
+        ? listDarwinDescendants(pid)
+        : [];
+  const signalPid = (target, signal) => {
+    try {
+      (killImpl ?? process.kill)(target, signal);
+    } catch {
+      // Process already gone — best effort.
+    }
+  };
+  const killGroup = (signal) => {
+    let groupLeader = false;
+    try {
+      // process.getpgid does not exist in Node/Electron; read the real pgid
+      // from /proc/<pid>/stat (Linux) or `ps` (macOS), never killing our own group.
+      const pgid = pid ? readPosixPgid(pid) : null;
+      groupLeader = Boolean(pid) && pid !== process.pid && pgid === pid;
+    } catch {
+      groupLeader = false;
+    }
+    if (groupLeader) {
+      try {
+        (killImpl ?? process.kill)(-pid, signal);
+        // Also signal snapshotted descendants that may have left the group
+        // via setsid(), so the group kill is not the only line of defence.
+        for (const descendant of descendantPids) signalPid(descendant, signal);
+        return;
+      } catch {
+        // Group already gone — direct signals below.
+      }
+    }
+    // No dedicated group (or group kill failed): signal every snapshotted
+    // descendant BEFORE the wrapper, then the wrapper itself.
+    for (const descendant of descendantPids) signalPid(descendant, signal);
+    killDirect(signal);
+  };
+  killGroup('SIGTERM');
+  return scheduleKillEscalation({
+    get exitCode() { return child?.exitCode ?? null; },
+    get signalCode() { return child?.signalCode ?? null; },
+    kill: killGroup,
+  });
+}
+
+/**
+ * Bound and sanitize child stderr for an actionable startup refusal.
+ *
+ * Child stderr can contain absolute paths, tokens, or transcript words from a
+ * driver. Keep only short, safe ASCII reason text, and never log it raw.
+ */
+export function sanitizeChildStderr(raw, maxLength = 240) {
+  if (typeof raw !== 'string' || !raw) return null;
+  const cleaned = raw
+    .replace(/[\x00-\x1f\x7f]/g, ' ')
+    .replace(/https?:\/\/\S+/gi, '[url]')
+    .replace(/\\\\[^\s"':]+(?:[\\/][^\s"':]+)*(?:\s+[^\s"':\\/]*[\\/][^\s"':]+)*/g, '[path]')
+    .replace(/[A-Za-z]:[\\/][^\s"':]+(?:\s+[^\s"':\\/]*[\\/][^\s"':]+)*/g, '[path]')
+    .replace(/(?:\/[^\s"':]+)(?:\s+[^\s"':/]*\/[^\s"':]+)*/g, '[path]')
+    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[email removed]')
+    .replace(/\b\d{3}[-.)]\s?\d{3}[-.]\d{4}\b/g, '[phone removed]')
+    .replace(/[^\x20-\x7e]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLength);
+  return cleaned || null;
 }
 
 /**
@@ -1068,49 +1606,86 @@ function sampleEngineCpuPercent(pid) {
  *   'user'     — renderer asked (speech:stop / quit): status goes idle.
  *   'internal' — supervisor gave up (incompatible, unhealthy, timeout):
  *                the error status already reported stays put.
+ *
+ * Returns whether a child was signalled; the returned promise (also exposed
+ * via settleTeardown / settleHistoryRecording) resolves only after the child
+ * has exited and the history session has settled.
  */
 function teardown(intent) {
+  generation += 1;
   stopRequested = true;
   stopIntent = intent;
+  // No live engine owns this token any more; never hand a stopped engine's
+  // token to a caller (notably a disabled start, which must get no token).
+  launchToken = null;
   stopHealthLoop();
   // The history session ends with the engine, whoever ended it: clean stop,
   // SIGTERM escalation path, crash-loop disable, health loss, and API
   // mismatch all funnel through here (engine exit closes again below —
   // closes are serialized and idempotent). No session open -> no-op.
-  void closeHistorySession(`teardown:${intent}`);
+  const closing = closeHistorySession(`teardown:${intent}`);
 
   if (respawnTimer) {
     clearTimeout(respawnTimer);
     respawnTimer = null;
   }
-  if (cancelEscalation) {
-    cancelEscalation();
-    cancelEscalation = null;
+  if (recoveryTimer && intent !== 'guardrail') {
+    clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+    // A user stop or quit clears the cooldown timer; if the cooldown already
+    // expired, release the suspension now instead of stranding the next start
+    // behind a dead timer and a stale 'suspended' status.
+    getGuardrail().checkRecovery();
   }
 
   const child = engineProcess;
   engineProcess = null;
+  // Every "running" field is cleared centrally so engineEndpointForRequest()
+  // can never hand a dead port to a benchmark or a start.
+  resetRuntimeState();
   // Drop the CPU baseline with the process. A pid can be recycled, and a stale
   // baseline would make the next engine's first real reading look like a 9000%
   // spike — suspending it instantly for something it never did.
   if (child?.pid) cpuSamples.delete(child.pid);
-  if (!child) return false;
 
-  try {
-    if (process.platform === 'win32') {
-      child.kill('SIGKILL');
-    } else {
-      child.kill('SIGTERM');
-      cancelEscalation = scheduleKillEscalation(child);
-    }
-  } catch (error) {
-    log.warn('Error signalling speech engine:', error?.message || error);
-    try {
-      if (child.exitCode === null) child.kill('SIGKILL');
-    } catch {
-      // Already gone.
-    }
+  // Track only *currently active* teardowns so a settled historical timeout
+  // never poisons later unrelated no-child erases. Each child owns and cancels
+  // its own escalation handle so overlapping teardowns never cancel another
+  // child's 2 s SIGKILL timer.
+  const activePending = [...pendingTeardowns];
+  if (!child) {
+    teardownPromise = Promise.allSettled([closing, ...activePending.map((t) => t.promise)]).then(() => {
+      const stillAlive = activePending.some((t) => isProcessAlive(t.child));
+      return { exited: !stillAlive };
+    });
+    return false;
   }
+
+  const localCancelEscalation = terminateEngineTree(child);
+  cancelEscalation = localCancelEscalation;
+  const entry = { child, promise: null };
+  const currentTeardown = (async () => {
+    try {
+      const exitResult = await waitForEngineExit(child, 3000);
+      if (localCancelEscalation) {
+        localCancelEscalation();
+        if (cancelEscalation === localCancelEscalation) cancelEscalation = null;
+      }
+      await closing;
+      return { exited: exitResult?.exited !== false || !isProcessAlive(child) };
+    } finally {
+      pendingTeardowns.delete(entry);
+    }
+  })();
+  entry.promise = currentTeardown;
+  pendingTeardowns.add(entry);
+  teardownPromise = Promise.allSettled([currentTeardown, ...activePending.map((t) => t.promise)]).then(
+    ([curr]) => {
+      const currExited = curr.status !== 'fulfilled' || curr.value?.exited !== false || !isProcessAlive(child);
+      const prevAlive = activePending.some((t) => isProcessAlive(t.child));
+      return { exited: currExited && !prevAlive };
+    }
+  );
   return true;
 }
 
@@ -1143,10 +1718,19 @@ export function relayEngineMessage(message) {
     return { ok: false, reason: 'invalid-message' };
   }
 
+  // Live tuning events (src/speech/tuningData.js) carry the engine WebSocket
+  // session id, while history records use the supervisor-generated id. Map the
+  // two as soon as the engine announces its session so those events persist.
+  if (typeof message.sessionId === 'string' && message.sessionId) {
+    historyRecorder?.registerSessionAlias?.(message.sessionId);
+  }
+
   if (message.t === 'final') {
+    // Canned TEST/Practice text is never a sermon transcript: keep it out of
+    // the real archive even if a recorder was configured by an earlier start.
     // Fire into the serialized history queue; never awaited, never throws,
     // and the renderer relay below does not wait on disk I/O.
-    void historyRecorder?.recordSegment(message);
+    if (runtime.engineKind !== 'fake') void historyRecorder?.recordSegment(message);
     diagMain('info', 'engine', 'final relayed', {
       sessionId: message.sessionId ?? null,
       tStartMs: message.tStartMs ?? null,
@@ -1192,6 +1776,9 @@ export function relayEngineMessage(message) {
  * @param {string|null} [options.where] history boundary: 'local' | 'cloud'
  * @param {boolean} [options.historyless] true for a benchmark-only restart: no
  *   history session is configured, opened, or closed for this start
+ * @param {boolean} [options.historyEnabled] explicit false blocks all history
+ *   writes (no store, no session, no file)
+ * @param {boolean} [options.redactionEnabled] explicit false disables redaction
  * @param {(status: string, reason?: string) => void} [options.onStatus]
  * @param {(health: object) => void} [options.onHealth]
  * @param {(error: object) => void} [options.onError]
@@ -1199,21 +1786,37 @@ export function relayEngineMessage(message) {
  * @returns {Promise<object>} start result
  */
 export async function startSpeechEngine(options = {}) {
+  if (startInFlight) {
+    return { ok: false, reason: 'start-in-progress', mode: runtime.mode };
+  }
+  startInFlight = true;
+  try {
+    return await startSpeechEngineImpl(options);
+  } finally {
+    startInFlight = false;
+  }
+}
+
+async function startSpeechEngineImpl(options = {}) {
   const {
     enabled = false,
     endpoint: configuredEndpoint = null,
     host = DEFAULT_ENGINE_HOST,
-    port = DEFAULT_ENGINE_PORT,
+    port = resolveEnginePort(),
     engineRoots = [],
     engineToken = null,
     engineKind: requestedEngineKind = null,
     historyDir = null,
     historyStore = null,
     historyless = false,
+    historyEnabled = true,
+    redactionEnabled = true,
     modelId,
     providerId,
     where,
     computeBackend = null,
+    language = null,
+    benchmarkOnly = false,
     binDir = null,
     modelsDir = null,
     // Cloud fork config. Present ONLY for a cloud start; the key is passed
@@ -1223,19 +1826,25 @@ export async function startSpeechEngine(options = {}) {
     onHealth = null,
     onError = null,
     onEngineMessage = null,
+    isErasing = null,
   } = options;
 
   const resolvedBinDir = binDir || process.env.LD_SPEECH_BIN_DIR || null;
   const resolvedModelsDir = modelsDir || process.env.LD_SPEECH_MODELS_DIR || null;
 
+  // B13: never invent the canned 'fake' engine. Production code must opt in
+  // explicitly (TEST mode), or provide a real whisper binary.
   const engineKind =
     requestedEngineKind ??
     (resolvedBinDir && hasWhisperBinary(resolvedBinDir) ? 'whisper' : null) ??
-    (process.env.LD_SPEECH_ENGINE ? process.env.LD_SPEECH_ENGINE : 'fake');
-
-  activeCallbacks = { onStatus, onHealth, onError, onEngineMessage };
+    (process.env.LD_SPEECH_ENGINE || null);
 
   if (engineProcess) {
+    // Invariant 4: a disabled start may NEVER touch the live engine, trigger a
+    // kind-change restart, or receive the active launch token.
+    if (enabled !== true) {
+      return { ok: false, reason: 'disabled', mode: runtime.mode };
+    }
     // A start that asks for a DIFFERENT engine is a mode change, not a no-op.
     // Returning 'already-running' here is how the fake engine kept serving
     // canned text after the operator switched the rail from TEST to PROD.
@@ -1243,22 +1852,42 @@ export async function startSpeechEngine(options = {}) {
       log.info(`Speech engine kind changed (${runtime.engineKind} -> ${requestedEngineKind}); restarting`);
       const previous = engineProcess;
       stopSpeechEngine({ reason: 'engine-kind-changed' });
+      const expectedGeneration = generation;
       // The old process must release the loopback port before the new fork
       // binds it, or the restart fails with EADDRINUSE. Bounded: a process
       // that will not die must not hang the operator's click.
-      await waitForEngineExit(previous, 3000);
-    } else {
-      if (enabled === true) {
-        // Mid-session re-start (invariant 4 still gates the disabled case):
-        // attribution context moves, an open session is never re-keyed.
-        configureHistory(historyless ? {} : { historyDir, historyStore, modelId, providerId, where });
+      const exitOutcome = await waitForEngineExit(previous, 3000);
+      if (exitOutcome?.exited === false) {
+        return { ok: false, reason: 'startup-aborted', mode: runtime.mode };
       }
+      // An external stop or quit during that wait bumps generation again; the
+      // deliberate teardown above set stopRequested, so generation is the only
+      // honest signal that the restart was cancelled.
+      if (generation !== expectedGeneration || isErasing?.()) {
+        return { ok: false, reason: isErasing?.() ? 'setup-busy' : 'startup-aborted', mode: runtime.mode };
+      }
+      stopRequested = false;
+      stopIntent = null;
+    } else {
+      // Callbacks belong to the active caller, but only a start that passed
+      // the enabled gate may replace them.
+      activeCallbacks = { onStatus, onHealth, onError, onEngineMessage };
+      // Mid-session re-start (invariant 4 still gates the disabled case):
+      // attribution context moves, an open session is never re-keyed.
+      configureHistory(
+        historyless || historyEnabled === false
+          ? { historyEnabled: false }
+          : { historyDir, historyStore, historyEnabled, redactionEnabled, modelId, providerId, where }
+      );
       return {
         ok: true,
         reason: 'already-running',
         mode: runtime.mode,
         health: state.health,
         engineKind: runtime.engineKind,
+        // The ACTIVE launch token, never a freshly minted one the live engine
+        // would reject with 403.
+        engineToken: launchToken,
       };
     }
   }
@@ -1281,7 +1910,7 @@ export async function startSpeechEngine(options = {}) {
     bindHost = resolveBindHost(host);
   } catch (error) {
     log.error(error.message);
-    notifyError({ code: 'engine-non-loopback-host', message: error.message, fatal: true });
+    notifyError({ code: 'engine-non-loopback-host', message: error.message, fatal: true }, onError);
     return { ok: false, reason: 'non-loopback-host', mode: discovery.mode };
   }
 
@@ -1291,18 +1920,43 @@ export async function startSpeechEngine(options = {}) {
       ? engineToken
       : generateEngineToken();
   } catch (error) {
-    notifyError({ code: 'engine-token-failed', message: error.message, fatal: true });
+    notifyError({ code: 'engine-token-failed', message: error.message, fatal: true }, onError);
     return { ok: false, reason: 'token-generation-failed', mode: discovery.mode };
   }
+
+  // Enforce the guardrail cooldown on manual starts too. Check recovery BEFORE
+  // the suspended gate: a Stop clears the recovery timer, so without this the
+  // status stayed 'suspended' forever and Stop→Start could never recover once
+  // the cooldown had expired.
+  const activeGuardrail = getGuardrail();
+  activeGuardrail.checkRecovery();
+  if (activeGuardrail.state.status === 'suspended') {
+    const message =
+      activeGuardrail.state.lastMessage ||
+      'The speech guardrail has suspended the engine on this computer. Wait a moment and try again.';
+    notifyError({ code: 'engine-resource-limit', message, fatal: false }, onError);
+    return {
+      ok: false,
+      reason: 'guardrail-suspended',
+      error: { code: 'engine-resource-limit', message, fatal: false },
+      mode: discovery.mode,
+    };
+  }
+
   // Publish it for the benchmark harness, which must reach an engine the caller
   // never started. Never logged — the token lives only here and in the fork env.
   launchToken = token;
+  // No start callback is replaced until every gate above has passed.
+  activeCallbacks = { onStatus, onHealth, onError, onEngineMessage };
+  const myGeneration = ++generation;
 
   crashGuard.reset();
   stopRequested = false;
   stopIntent = null;
   startupAborted = null;
   healthFailures = 0;
+  telemetryState = 'unknown';
+  unknownPolls = 0;
   state.lastError = null;
   // Transcript history (Decision D9): configure the write path ONLY after
   // the invariant-4 gate above passed — the disabled default configures
@@ -1310,15 +1964,21 @@ export async function startSpeechEngine(options = {}) {
   // return below, so a start that never becomes healthy writes no file.
   // A benchmark restart is not a sermon session: historyless drops the write
   // path so a matrix run cannot leave empty sessions in transcript history.
-  configureHistory(historyless ? {} : { historyDir, historyStore, modelId, providerId, where });
+  configureHistory(
+    historyless || historyEnabled === false
+      ? { historyEnabled: false }
+      : { historyDir, historyStore, historyEnabled, redactionEnabled, modelId, providerId, where }
+  );
   phase = 'starting';
 
   const startedAt = Date.now();
+  const speechLang = resolveSpeechLanguage(language);
   runtime.mode = discovery.mode;
   runtime.engineKind = engineKind;
   runtime.host = bindHost;
   runtime.port = port;
   runtime.startedAt = startedAt;
+  runtime.benchmarkOnly = benchmarkOnly === true;
   runtime.endpoint =
     discovery.mode === 'endpoint'
       ? (/^[a-z][a-z0-9+.-]*:\/\//i.test(discovery.endpoint) ? discovery.endpoint : `http://${discovery.endpoint}`)
@@ -1342,6 +2002,7 @@ export async function startSpeechEngine(options = {}) {
   // --- (b) package mode: fork the co-located engine ------------------------
   if (discovery.mode === 'package') {
     const spawnEngine = () => {
+      let stderrTail = '';
       const child = fork(discovery.entry, [], {
         cwd: path.dirname(discovery.entry),
         env: {
@@ -1349,11 +2010,12 @@ export async function startSpeechEngine(options = {}) {
           LD_SPEECH_TOKEN: token,
           LD_SPEECH_HOST: bindHost,
           LD_SPEECH_PORT: String(port),
-          LD_SPEECH_ENGINE: engineKind,
+          ...(engineKind ? { LD_SPEECH_ENGINE: engineKind } : {}),
           ...(resolvedBinDir ? { LD_SPEECH_BIN_DIR: resolvedBinDir } : {}),
           ...(resolvedModelsDir ? { LD_SPEECH_MODELS_DIR: resolvedModelsDir } : {}),
           ...(modelId ? { LD_SPEECH_MODEL: modelId } : {}),
           ...(computeBackend ? { LD_SPEECH_COMPUTE_BACKEND: computeBackend } : {}),
+          ...(speechLang ? { LD_SPEECH_LANG: speechLang } : {}),
           ...(process.env.LD_SPEECH_DRIVER ? { LD_SPEECH_DRIVER: process.env.LD_SPEECH_DRIVER } : {}),
           ...(cloud
             ? {
@@ -1363,20 +2025,31 @@ export async function startSpeechEngine(options = {}) {
               }
             : {}),
         },
-        stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+        // Piped and drained instead of raw inherit: child diagnostics are
+        // bounded and filtered before they can reach an error message or log.
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        // POSIX: a dedicated process group lets the 2 s SIGKILL escalation
+        // kill whisper-server / whisper-cli descendants together with the
+        // wrapper, instead of orphaning them when the wrapper is killed
+        // mid-`stream.close()`. Windows keeps the taskkill /T /F path.
+        ...(process.platform !== 'win32' ? { detached: true } : {}),
       });
       engineProcess = child;
+      child.stdout?.on?.('data', () => {});
+      child.stderr?.on?.('data', (chunk) => {
+        stderrTail = (stderrTail + String(chunk)).slice(-2048);
+      });
 
       child.on('message', (message) => {
-        if (!message || typeof message !== 'object') return;
+        if (engineProcess !== child || !message || typeof message !== 'object') return;
         if (message.status === 'ready' && Number.isFinite(message.port)) {
           runtime.endpoint = `http://${bindHost}:${message.port}`;
           return;
         }
         if (message.status === 'error') {
           if (message.error === 'EADDRINUSE') {
-            log.error(`Speech engine port ${message.port} is already in use`);
-            startupAborted = 'port-in-use';
+            log.error('Speech engine port is already in use');
+            startupAborted = { code: 'port-in-use', message: null };
           }
           return;
         }
@@ -1387,11 +2060,19 @@ export async function startSpeechEngine(options = {}) {
       });
 
       child.on('error', (error) => {
-        log.error('Speech engine process error:', error?.message || error);
+        if (engineProcess !== child) return;
+        log.error('Speech engine process error:', error?.code ?? error?.name ?? 'Error');
         if (phase === 'starting') {
-          startupAborted = 'spawn-error';
+          // ENOENT / EACCES often emits 'error' without ever emitting 'exit',
+          // so clear the supervisor state here — otherwise engineProcess stays
+          // set to a dead child and every later start reports 'already-running'.
+          startupAborted = { code: 'spawn-error', message: null };
+          engineProcess = null;
+          stopHealthLoop();
+          resetRuntimeState();
+          void closeHistorySession('spawn-error');
         } else {
-          notifyError({ code: 'engine-process-error', message: error?.message || 'process error', fatal: false });
+          notifyError({ code: 'engine-process-error', message: 'The speech engine reported a process error.', fatal: false });
         }
       });
 
@@ -1400,8 +2081,16 @@ export async function startSpeechEngine(options = {}) {
         // change (or torn down). Its exit must not stop the NEW health loop,
         // record a crash against the new engine, or trigger a respawn.
         if (engineProcess !== child) return;
+        if (cancelEscalation) {
+          cancelEscalation();
+          cancelEscalation = null;
+        }
+        const wasStarting = phase === 'starting';
+        const endpointBeforeExit = runtime.endpoint;
         engineProcess = null;
         stopHealthLoop();
+        // Every "running" field resets centrally on exit.
+        resetRuntimeState();
         // Engine exit ends the history session — crash-loop disable and a
         // plain crash both land here; a respawn reopens on its first healthy
         // poll (see startHealthLoop). No session open -> no-op.
@@ -1411,11 +2100,24 @@ export async function startSpeechEngine(options = {}) {
 
         const crash = crashGuard.recordCrash();
 
-        if (phase === 'starting') {
+        if (wasStarting) {
           // A specific abort reason (e.g. port-in-use from the fork IPC
-          // handshake) outranks the generic exit code.
+          // handshake, or exit 2 from a failed loader) outranks the exit code.
           if (!startupAborted) {
-            startupAborted = code === 0 ? 'engine-exited' : `engine-exited-code-${code}`;
+            const detail = sanitizeChildStderr(stderrTail);
+            const loader =
+              code === 2 ||
+              /\b(dll was not found|error while loading shared libraries|library not loaded|cannot open shared object)\b/i.test(
+                detail ?? ''
+              );
+            startupAborted = loader
+              ? {
+                  code: 'engine-loader-failed',
+                  message: detail
+                    ? `The speech engine could not load: ${detail}`
+                    : 'The speech engine could not load its runtime libraries on this computer.',
+                }
+              : { code: code === 0 ? 'engine-exited' : `engine-exited-code-${code}`, message: null };
           }
           return;
         }
@@ -1423,7 +2125,7 @@ export async function startSpeechEngine(options = {}) {
         if (crash.tripped) {
           // ONE clear error instead of respawning forever (plan wording).
           const message =
-            `speech engine crashed ${crash.crashes} times within ${CRASH_LOOP_WINDOW_MS}ms — ` +
+            `speech engine crashed ${crash.crashes} times in a short window — ` +
             'automatic restarts are disabled until speech is started again';
           log.error(message);
           notifyError({ code: 'engine-crash-loop', message, fatal: true, crashes: crash.crashes });
@@ -1435,17 +2137,15 @@ export async function startSpeechEngine(options = {}) {
         notifyStatus('starting', 'respawning');
         respawnTimer = setTimeout(() => {
           respawnTimer = null;
-          if (stopRequested || phase === 'stopping') return;
+          if (stopRequested || phase === 'stopping' || generation !== myGeneration) return;
           // fork() can throw synchronously (EAGAIN, ENOMEM, a missing entry
           // point). Unguarded, that throw escapes a timer callback and becomes
           // an uncaught exception in the Electron MAIN process — which does not
-          // merely fail the respawn, it takes the whole app down. The very
-          // first spawn below is inside the caller's own try/catch; this one
-          // is not, so it needs its own.
+          // merely fail the respawn, it takes the whole app down.
           try {
             spawnEngine();
           } catch (error) {
-            log.error(`Speech engine respawn failed: ${error?.message ?? 'unknown error'}`);
+            log.error(`Speech engine respawn failed: ${error?.code ?? error?.name ?? 'Error'}`);
             notifyError({
               code: 'engine-respawn-failed',
               message: 'The speech engine could not be restarted.',
@@ -1454,6 +2154,12 @@ export async function startSpeechEngine(options = {}) {
             notifyStatus('error', 'respawn-failed');
             return;
           }
+          // Restore the loopback endpoint AND the active launch token for the
+          // respawned child; exit cleared both so no dead port/token could be
+          // handed out while stopped.
+          runtime.endpoint = endpointBeforeExit;
+          launchToken = token;
+          phase = 'running';
           startHealthLoop({ fetchHealth, token, startedAt });
         }, RESPAWN_DELAY_MS);
       });
@@ -1461,7 +2167,21 @@ export async function startSpeechEngine(options = {}) {
       return child;
     };
 
-    spawnEngine();
+    try {
+      spawnEngine();
+    } catch (error) {
+      log.error(`Speech engine spawn failed: ${error?.code ?? error?.name ?? 'Error'}`);
+      engineProcess = null;
+      const startError = {
+        code: 'engine-startup-failed',
+        message: 'The speech engine could not be started on this computer.',
+        fatal: true,
+      };
+      notifyError(startError);
+      notifyStatus('error', 'startup-failed');
+      resetRuntimeState();
+      return { ok: false, reason: 'spawn-failed', error: startError, mode: runtime.mode };
+    }
   }
 
   // --- startup wait: poll until healthy (or abort/timeout) ------------------
@@ -1469,25 +2189,57 @@ export async function startSpeechEngine(options = {}) {
   let lastFailure = 'no attempt yet';
 
   while (Date.now() < deadline) {
-    if (stopRequested) return { ok: false, reason: 'stopped', mode: runtime.mode };
+    if (isErasing?.()) {
+      teardown('erase');
+      return {
+        ok: false,
+        reason: 'setup-busy',
+        error: { code: 'setup-busy', message: 'Sermon Assist erase is running. Wait for it to finish before starting.' },
+        mode: runtime.mode,
+      };
+    }
     if (startupAborted) {
-      notifyError({
+      const error = {
         code: 'engine-startup-failed',
-        message: `speech engine exited during startup (${startupAborted})`,
+        message: startupAborted.message || 'The speech engine exited while starting.',
         fatal: true,
-      });
+      };
+      // An 'error' event with no 'exit' leaves engineProcess set unless the
+      // handler cleared it; clear it here too so no dead child is ever live.
+      engineProcess = null;
+      notifyError(error);
       notifyStatus('error', 'startup-failed');
-      return { ok: false, reason: startupAborted, mode: runtime.mode };
+      resetRuntimeState();
+      return { ok: false, reason: startupAborted.code, error, mode: runtime.mode };
+    }
+    if (stopRequested || generation !== myGeneration) {
+      resetRuntimeState();
+      return { ok: false, reason: 'startup-aborted', mode: runtime.mode };
     }
 
     try {
       const raw = await fetchHealth(token);
+      // Recheck after every await — stop/teardown/erase may have won while polling.
+      if (isErasing?.()) {
+        teardown('erase');
+        return {
+          ok: false,
+          reason: 'setup-busy',
+          error: { code: 'setup-busy', message: 'Sermon Assist erase is running. Wait for it to finish before starting.' },
+          mode: runtime.mode,
+        };
+      }
+      if (startupAborted) continue;
+      if (stopRequested || generation !== myGeneration) {
+        resetRuntimeState();
+        return { ok: false, reason: 'startup-aborted', mode: runtime.mode };
+      }
       const verdict = evaluateEngineApiVersion(raw?.apiVersion);
 
       if (!verdict.ok) {
         // Plan 7.5: refuse a mismatched MAJOR outright.
         log.error(`Speech engine API incompatible: ${verdict.reason}`);
-        teardown('internal');
+        void teardown('internal');
         notifyError({ code: 'engine-api-incompatible', message: verdict.reason, fatal: true });
         notifyStatus('error', 'incompatible-api');
         return { ok: false, reason: 'incompatible-api', mode: runtime.mode };
@@ -1501,6 +2253,20 @@ export async function startSpeechEngine(options = {}) {
       // Boundary metadata only (date/model/provider/where + wer: null);
       // fails soft inside the recorder, never blocks the start result.
       await openHistorySession(health);
+      if (isErasing?.()) {
+        teardown('erase');
+        return {
+          ok: false,
+          reason: 'setup-busy',
+          error: { code: 'setup-busy', message: 'Sermon Assist erase is running. Wait for it to finish before starting.' },
+          mode: runtime.mode,
+        };
+      }
+      if (startupAborted) continue;
+      if (stopRequested || generation !== myGeneration) {
+        resetRuntimeState();
+        return { ok: false, reason: 'startup-aborted', mode: runtime.mode };
+      }
       startHealthLoop({ fetchHealth, token, startedAt });
       log.info(`Speech engine ready (${runtime.mode}) — api ${verdict.level}`);
       return {
@@ -1510,17 +2276,17 @@ export async function startSpeechEngine(options = {}) {
         health,
       };
     } catch (error) {
-      lastFailure = error.message;
+      lastFailure = error?.code ?? error?.name ?? 'Error';
     }
 
     await sleep(400);
   }
 
-  log.error(`Speech engine failed to become healthy within ${HEALTH_STARTUP_TIMEOUT_MS}ms (${lastFailure})`);
-  teardown('internal');
+  log.error(`Speech engine failed to become healthy (${lastFailure})`);
+  void teardown('internal');
   notifyError({
     code: 'engine-startup-timeout',
-    message: `speech engine did not become healthy within ${HEALTH_STARTUP_TIMEOUT_MS}ms (${lastFailure})`,
+    message: 'The speech engine did not become ready in time. Check the engine health and try again.',
     fatal: true,
   });
   notifyStatus('error', 'startup-timeout');
@@ -1541,11 +2307,11 @@ export function stopSpeechEngine({ reason = 'stopped' } = {}) {
   const hadProcess = teardown('user');
   if (!hadProcess) {
     if (state.status !== 'idle') notifyStatus('idle', reason);
-    return { stopped: false };
+    return { stopped: false, settled: teardownPromise };
   }
   notifyStatus('idle', reason);
   log.info('Speech engine stopped');
-  return { stopped: true };
+  return { stopped: true, settled: teardownPromise };
 }
 
 /**
@@ -1568,13 +2334,24 @@ export function stopSpeechEngine({ reason = 'stopped' } = {}) {
  *            lastMessage: string}}
  */
 export function guardrailReport() {
-  const state = guardrail?.state ?? { status: 'ok', strikes: 0, trips: 0, lastMessage: '' };
+  const active = getGuardrail();
+  // A Stop clears the recovery timer; checking here keeps get-state and the
+  // IPC start gate consistent with an expired cooldown even when the timer was
+  // cancelled.
+  active.checkRecovery();
+  const state = active.state;
   return {
-    limits: guardrail?.limits ?? resolveLimits(),
+    limits: active.limits,
     status: state.status,
     strikes: state.strikes,
     trips: state.trips,
     lastMessage: state.lastMessage,
+    telemetry: telemetryState,
+    telemetryScope: process.platform === 'linux' ? 'linux-proc-tree' : 'linux-only',
+    telemetryNote:
+      process.platform === 'linux'
+        ? 'Live CPU/memory sampling uses Linux /proc process-tree readings.'
+        : 'Live CPU/memory sampling is Linux-only (/proc); no live resource guardrail on this platform.',
   };
 }
 
@@ -1588,5 +2365,6 @@ export function getSpeechEngineSnapshot() {
     endpoint: runtime.endpoint,
     pid: engineProcess?.pid ?? null,
     running: Boolean(engineProcess),
+    benchmarkOnly: runtime.benchmarkOnly,
   };
 }

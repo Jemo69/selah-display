@@ -112,7 +112,7 @@ describe('speech:start — real OpenAI cloud routing', () => {
     const reply = await startCloud();
     expect(reply.ok).toBe(false);
     expect(reply.reason).toBe('cloud-key-missing');
-    expect(reply.error.message).toMatch(/Settings/);
+    expect(reply.error.message).toMatch(/User Preferences/);
     expect(startSpy).not.toHaveBeenCalled();
   });
 

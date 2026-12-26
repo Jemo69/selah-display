@@ -32,9 +32,10 @@
  *      drop-in discovery).
  *
  * A null digest NEVER means "skip verification" and NEVER means "invent a
- * digest": the first verified fetch becomes the pin. Nothing here ever
- * writes to the catalog itself (`digestsPinned` stays false until a later
- * phase backfills rows deliberately).
+ * digest": the first fetch computes a digest to remember, and reports
+ * `digestVerified: false` / `digestSource: 'pin-on-first-fetch'` so no caller
+ * claims it was checked against a trusted hash. Nothing here ever writes to
+ * the catalog itself.
  *
  * ---------------------------------------------------------------------------
  * .part LIFECYCLE (the failure taxonomy — who keeps bytes, who reclaims them)
@@ -50,8 +51,8 @@
  *                is reported but NOT auto-deleted (it may be a drop-in the
  *                user placed; deleting user files is theirs to do).
  *   http-error / the server or network refused the transfer -> terminal
- *   network-     failure: `.part` DELETED, bytesReclaimed reported, and the
- *   unreachable  error message names the offline drop-in directory.
+ *   network-     failure: `.part` DELETED and bytesReclaimed reported.
+ *   unreachable  Volunteer-facing messages name no paths, hashes or file jargon.
  *
  * Atomicity: bytes stream into `<file>.part` and are renamed onto the final
  * name only after digest verification, so a crash can never leave a
@@ -84,6 +85,17 @@ export const PROGRESS_MIN_INTERVAL_MS = 150;
 
 /** `speech:progress` task id prefix — `download:<modelId>`. */
 export const TASK_ID_PREFIX = 'download:';
+
+/** Maximum HTTP redirects followed for one model download. */
+export const MAX_DOWNLOAD_REDIRECTS = 5;
+
+/** Hosts (and subdomains) a catalog download may redirect to. HTTPS only. */
+export const ALLOWED_DOWNLOAD_HOST_SUFFIXES = Object.freeze([
+  'huggingface.co',
+  'hf.co',
+  'github.com',
+  'githubusercontent.com',
+]);
 
 // ---------------------------------------------------------------------------
 // Paths
@@ -244,24 +256,59 @@ export function buildProgressPayload({ taskId, modelId = null, receivedBytes = 0
 
 /** Strip anything URL-shaped out of an error string (signed CDN URLs, etc.). */
 export function sanitizeNetworkMessage(message) {
-  return String(message ?? '').replace(/https?:\/\/\S+/g, 'the model host').slice(0, 300);
+  return stripRawModelFileName(String(message ?? '').replace(/https?:\/\/\S+/g, 'the model host')).slice(0, 300);
 }
 
-function offlineHint(model, modelsDir) {
-  return `Offline install: place ${model.fileName} into ${modelsDir} — the app detects it on the next launch.`;
-}
+/** Raw GGML weight filenames never belong in volunteer-facing messages. */
+const MODEL_FILE_NAME_RE = /\bggml-[\w.-]+\.bin\b/gi;
+const stripRawModelFileName = (message) =>
+  String(message ?? '').replace(MODEL_FILE_NAME_RE, 'the selected model');
 
-function downloadDigestFailureMessage(model, modelsDir) {
-  return (
-    `The downloaded ${model.fileName} failed integrity verification and was removed. ` +
-    `Try again, or ${offlineHint(model, modelsDir)}`
+/** Sanitize the volunteer-facing message on a downloader result. */
+const cleanMessage = (result) =>
+  typeof result?.message === 'string'
+    ? { ...result, message: stripRawModelFileName(result.message) }
+    : result;
+
+/**
+ * Is a redirect target allowed for a catalog download?
+ *
+ * Only HTTPS on the known model hosts (or the exact origin of the original
+ * catalog URL, so loopback test servers work) — an arbitrary host or an HTTP
+ * downgrade is refused before any request is issued to it.
+ */
+export function isAllowedRedirectUrl(location, initialUrl) {
+  let base;
+  let target;
+  try {
+    base = new URL(initialUrl);
+    target = new URL(location, base);
+  } catch {
+    return false;
+  }
+  if (target.username || target.password) return false;
+  const sameOrigin = target.origin === base.origin;
+  if (target.protocol !== 'https:' && !sameOrigin) return false;
+  if (sameOrigin) return true;
+  const host = target.hostname.toLowerCase();
+  return ALLOWED_DOWNLOAD_HOST_SUFFIXES.some(
+    (suffix) => host === suffix || host.endsWith(`.${suffix}`)
   );
 }
 
-function installedDigestFailureMessage(model, modelsDir) {
-  return (
-    `The installed ${model.fileName} does not match its recorded digest. ` +
-    `Delete it from ${modelsDir} and install it again.`
+function tryAgainHint() {
+  return 'Check your connection and try Set up Sermon Assist again.';
+}
+
+function downloadDigestFailureMessage() {
+  return stripRawModelFileName(
+    'The downloaded file failed integrity verification and was removed. ' + tryAgainHint()
+  );
+}
+
+function installedDigestFailureMessage() {
+  return stripRawModelFileName(
+    'The installed file does not match its recorded verification value. ' + tryAgainHint()
   );
 }
 
@@ -284,19 +331,39 @@ export function readManifestSync(manifestPath) {
   }
 }
 
-/** Atomically persist the manifest (temp file + rename — see atomicFileSave). */
-export async function writeManifest(manifestPath, manifest) {
-  const payload = { schema: MANIFEST_SCHEMA, models: manifest?.models ?? {} };
-  await saveTextFileAtomically(manifestPath, `${JSON.stringify(payload, null, 2)}\n`, {
-    mode: 'replace',
-  });
+// One owner for manifest writes: concurrent downloads must serialize their
+// read-merge-write cycles so a parallel install cannot lose another model's pin.
+let manifestWriteQueue = Promise.resolve();
+
+function enqueueManifestWrite(task) {
+  const result = manifestWriteQueue.then(task, task);
+  manifestWriteQueue = result.catch(() => {});
+  return result;
 }
 
-/** Pure: a new manifest with `entry` recorded for `modelId`. */
-export function recordDigest(manifest, modelId, entry) {
-  const models = { ...(manifest?.models ?? {}) };
-  models[modelId] = { ...(models[modelId] ?? {}), ...entry };
-  return { schema: MANIFEST_SCHEMA, models };
+/**
+ * Atomically persist one or more `{ [modelId]: entry }` updates, merging each
+ * key with the latest on-disk entries INSIDE the serialized queue.
+ *
+ * Callers must pass only the keys they just verified — passing a full manifest
+ * snapshot captured at download start would overwrite pins recorded by other
+ * concurrent downloads.
+ */
+export async function writeManifest(manifestPath, models) {
+  return enqueueManifestWrite(async () => {
+    const current = readManifestSync(manifestPath);
+    const payload = {
+      schema: MANIFEST_SCHEMA,
+      models: { ...current.models },
+    };
+    for (const [modelId, entry] of Object.entries(models ?? {})) {
+      payload.models[modelId] = { ...(payload.models[modelId] ?? {}), ...entry };
+    }
+    await saveTextFileAtomically(manifestPath, `${JSON.stringify(payload, null, 2)}\n`, {
+      mode: 'replace',
+    });
+    return payload;
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -356,15 +423,20 @@ async function cleanupPart(partPath) {
 export async function verifyFileAt({
   model,
   filePath,
+  fileName = null,
   manifest,
   manifestPath,
   sourceLabel = 'download',
   scope = 'download',
+  persistManifest = true,
   now = Date.now,
 }) {
   const recorded = manifest?.models?.[model.id] ?? null;
   const policy = resolveDigestPolicy(model, recorded);
   const digest = await hashFile(filePath, [policy.algorithm, 'sha256']);
+  // `pin-on-first-fetch` computes a digest to REMEMBER, not to compare against
+  // a trusted hash. Callers must never describe it as digest-verified.
+  const digestVerified = Boolean(policy.expected);
 
   const matches = policy.expected ? digest[policy.algorithm] === policy.expected : true;
   if (!matches) {
@@ -375,23 +447,27 @@ export async function verifyFileAt({
       modelId: model.id,
       algorithm: policy.algorithm,
       digestSource: policy.source,
+      digestVerified,
       message:
-        scope === 'installed'
-          ? installedDigestFailureMessage(model, path.dirname(filePath))
-          : downloadDigestFailureMessage(model, path.dirname(filePath)),
+        scope === 'installed' ? installedDigestFailureMessage() : downloadDigestFailureMessage(),
     };
   }
 
+  // A download is verified at `<final>.part` before promotion; record the FINAL
+  // basename so no manifest or result ever claims the temporary name.
   const entry = {
-    fileName: path.basename(filePath),
+    fileName: fileName ?? path.basename(filePath),
     bytes: digest.bytes,
     sha1: digest.sha1,
     sha256: digest.sha256,
     digestSource: policy.source,
+    digestVerified,
     source: sourceLabel,
     installedAt: now(),
   };
-  await writeManifest(manifestPath, recordDigest(manifest, model.id, entry));
+  if (persistManifest) {
+    await writeManifest(manifestPath, { [model.id]: entry });
+  }
 
   return {
     ok: true,
@@ -401,7 +477,9 @@ export async function verifyFileAt({
     sha1: digest.sha1,
     sha256: digest.sha256,
     digestSource: policy.source,
-    verified: true,
+    digestVerified,
+    verified: Boolean(policy.expected),
+    entry,
   };
 }
 
@@ -414,44 +492,53 @@ export async function verifyFileAt({
  */
 export async function verifyInstalledModel({ model, modelsDir, now = Date.now }) {
   if (!model || typeof model.fileName !== 'string') {
-    return { ok: false, code: 'invalid-model', message: 'That model is not in the catalog.' };
+    return cleanMessage({ ok: false, code: 'invalid-model', message: 'That model is not in the catalog.' });
   }
   let paths;
   try {
     paths = modelPaths(modelsDir, model.fileName);
   } catch (error) {
-    return { ok: false, code: 'invalid-models-dir', message: error.message };
+    return cleanMessage({ ok: false, code: 'invalid-models-dir', message: error.message });
   }
 
   const stats = await statOrNull(paths.finalPath);
   if (!stats?.isFile()) {
-    return {
+    return cleanMessage({
       ok: false,
       code: 'model-not-installed',
       modelId: model.id,
-      message:
-        `${model.fileName} is not installed. Install it here, or drop it into ${modelsDir} ` +
-        '— the app detects it on the next launch.',
-    };
+      message: 'The selected model is not installed on this computer. Use Set up Sermon Assist to install it.',
+    });
   }
 
   const manifestPath = path.join(modelsDir, MANIFEST_FILE_NAME);
   const manifest = readManifestSync(manifestPath);
   const recorded = manifest.models?.[model.id] ?? null;
 
-  const verdict = await verifyFileAt({
-    model,
-    filePath: paths.finalPath,
-    manifest,
-    manifestPath,
-    sourceLabel: recorded?.source ?? 'drop-in',
-    scope: 'installed',
-    now,
-  });
-  if (!verdict.ok) {
-    return { ...verdict, message: installedDigestFailureMessage(model, modelsDir) };
+  let verdict;
+  try {
+    verdict = await verifyFileAt({
+      model,
+      filePath: paths.finalPath,
+      fileName: paths.fileName,
+      manifest,
+      manifestPath,
+      sourceLabel: recorded?.source ?? 'drop-in',
+      scope: 'installed',
+      now,
+    });
+  } catch (error) {
+    return cleanMessage({
+      ok: false,
+      code: 'storage-error',
+      message: 'The installed model could not be checked on this computer. Check disk access and try again.',
+      storageCode: error?.code ?? 'read failed',
+    });
   }
-  return verdict;
+  if (!verdict.ok) {
+    return cleanMessage({ ...verdict, message: installedDigestFailureMessage() });
+  }
+  return cleanMessage(verdict);
 }
 
 // ---------------------------------------------------------------------------
@@ -525,7 +612,9 @@ export function listPartialDownloads({ modelsDir, catalog = SPEECH_MODELS } = {}
     } catch {
       continue;
     }
-    if (!present.has(paths.fileName)) continue;
+    // A normal interrupted download has ONLY the `.part` file — the final file
+    // is created by the atomic rename after verification, so requiring it here
+    // made resume UI unreachable.
     const partName = `${paths.fileName}${PART_SUFFIX}`;
     if (!present.has(partName)) continue;
     let stats;
@@ -598,30 +687,82 @@ export async function downloadModel(options = {}) {
   const manifestPath = path.join(modelsDir, MANIFEST_FILE_NAME);
   const manifest = readManifestSync(manifestPath);
 
-  await fsp.mkdir(modelsDir, { recursive: true });
+  try {
+    await fsp.mkdir(modelsDir, { recursive: true });
+  } catch (error) {
+    return cleanMessage({
+      ok: false,
+      code: 'storage-error',
+      message: 'The app could not create the model folder on this computer. Check permissions and available space.',
+      storageCode: error?.code ?? 'mkdir failed',
+      taskId,
+    });
+  }
 
   // --- already on disk: verify before claiming success ----------------------
   const existing = await statOrNull(paths.finalPath);
   if (existing?.isFile()) {
     const recorded = manifest.models?.[model.id] ?? null;
-    const verdict = await verifyFileAt({
-      model,
-      filePath: paths.finalPath,
-      manifest,
-      manifestPath,
-      sourceLabel: recorded?.source ?? 'drop-in',
-      scope: 'installed',
-      now,
-    });
-    if (!verdict.ok) {
-      return { ...verdict, message: installedDigestFailureMessage(model, modelsDir) };
+    let verdict;
+    try {
+      verdict = await verifyFileAt({
+        model,
+        filePath: paths.finalPath,
+        fileName: paths.fileName,
+        manifest,
+        manifestPath,
+        sourceLabel: recorded?.source ?? 'drop-in',
+        scope: 'installed',
+        now,
+      });
+    } catch (error) {
+      return cleanMessage({
+        ok: false,
+        code: 'storage-error',
+        message: 'The installed model could not be read on this computer. Check disk access and try again.',
+        storageCode: error?.code ?? 'read failed',
+        taskId,
+      });
     }
-    return { ...verdict, alreadyPresent: true, taskId };
+    if (!verdict.ok) {
+      return cleanMessage({ ...verdict, message: installedDigestFailureMessage() });
+    }
+    return cleanMessage({ ...verdict, alreadyPresent: true, taskId });
   }
 
   const failTerminal = async (code, message, extra = {}) => {
     const bytesReclaimed = await cleanupPart(paths.partPath);
-    return { ok: false, code, message, bytesReclaimed, ...extra };
+    return cleanMessage({ ok: false, code, message, bytesReclaimed, ...extra });
+  };
+
+  /**
+   * Fetch with manually validated redirects. `redirect: 'follow'` would let a
+   * compromised model host bounce the download to any arbitrary HTTP host.
+   */
+  const fetchWithSafeRedirects = async (url, init) => {
+    let currentUrl = url;
+    for (let redirects = 0; redirects <= MAX_DOWNLOAD_REDIRECTS; redirects += 1) {
+      const res = await doFetch(currentUrl, { ...init, redirect: 'manual' });
+      const status = Number(res?.status);
+      const location = typeof res?.headers?.get === 'function' ? res.headers.get('location') : null;
+      if ([301, 302, 303, 307, 308].includes(status) && location) {
+        try {
+          await res.body?.cancel?.();
+        } catch { /* body is already gone */ }
+        if (!isAllowedRedirectUrl(location, model.url)) {
+          throw Object.assign(new Error('redirect-to-disallowed-host'), {
+            code: 'redirect-not-allowed',
+          });
+        }
+        currentUrl = new URL(location, currentUrl).toString();
+        continue;
+      }
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        throw Object.assign(new Error('redirect-without-location'), { code: 'redirect-not-allowed' });
+      }
+      return res;
+    }
+    throw Object.assign(new Error('too-many-redirects'), { code: 'redirect-not-allowed' });
   };
 
   // --- request loop: Range continuation + one clean reissue on stale 416 ----
@@ -633,11 +774,10 @@ export async function downloadModel(options = {}) {
   for (let attempt = 0; attempt < 3 && !response; attempt += 1) {
     let res;
     try {
-      res = await doFetch(model.url, {
+      res = await fetchWithSafeRedirects(model.url, {
         method: 'GET',
         headers: rangeRequestHeaders(offset),
         signal,
-        redirect: 'follow',
       });
     } catch (error) {
       if (signal?.aborted) {
@@ -650,17 +790,34 @@ export async function downloadModel(options = {}) {
           taskId,
         };
       }
+      if (error?.code === 'redirect-not-allowed') {
+        return failTerminal(
+          'redirect-not-allowed',
+          `The model host sent the download to an untrusted location. ${tryAgainHint()}`,
+          { taskId }
+        );
+      }
       const cause =
         sanitizeNetworkMessage(error?.cause?.code ?? error?.code ?? error?.message ?? 'network error');
       return failTerminal(
         'network-unreachable',
-        `Could not reach the model host (${cause}). ${offlineHint(model, modelsDir)}`,
+        `Could not reach the model host (${cause}). ${tryAgainHint()}`,
         { taskId }
       );
     }
 
-    const contentRange = typeof res.headers?.get === 'function' ? res.headers.get('content-range') : null;
-    const interpreted = interpretResponse({ offset, status: res.status, contentRange });
+    // 416 is handled by interpretResponse (resume-complete or stale reissue).
+    if (res?.ok === false && Number(res.status) !== 416) {
+      try { await res.body?.cancel?.(); } catch { /* ignore */ }
+      return failTerminal(
+        'http-error',
+        `The model host returned HTTP ${res.status}. ${tryAgainHint()}`,
+        { taskId, status: Number(res.status) }
+      );
+    }
+
+    const contentRange = typeof res?.headers?.get === 'function' ? res.headers.get('content-range') : null;
+    const interpreted = interpretResponse({ offset, status: Number(res?.status ?? 200), contentRange });
 
     if (interpreted.mode === 'fail') {
       try {
@@ -671,14 +828,13 @@ export async function downloadModel(options = {}) {
         const status = String(reason).slice('http-status-'.length);
         return failTerminal(
           'http-error',
-          `The model host returned HTTP ${status}. ${offlineHint(model, modelsDir)}`,
+          `The model host returned HTTP ${status}. ${tryAgainHint()}`,
           { taskId, status: Number(status) }
         );
       }
       return failTerminal(
         'range-mismatch',
-        `The model host sent a response this download cannot resume safely. ` +
-          `Try again, or ${offlineHint(model, modelsDir)}`,
+        `The model host sent a response this download cannot resume safely. ${tryAgainHint()}`,
         { taskId }
       );
     }
@@ -714,67 +870,130 @@ export async function downloadModel(options = {}) {
 
   // --- .part was already complete (416 == our size): straight to verify -----
   if (!response && decision?.mode === 'complete') {
-    const verdict = await verifyFileAt({
-      model,
-      filePath: paths.partPath,
-      manifest,
-      manifestPath,
-      sourceLabel: 'download',
-      scope: 'download',
-      now,
-    });
+    let verdict;
+    try {
+      verdict = await verifyFileAt({
+        model,
+        filePath: paths.partPath,
+        fileName: paths.fileName,
+        manifest,
+        manifestPath,
+        sourceLabel: 'download',
+        scope: 'download',
+        persistManifest: false,
+        now,
+      });
+    } catch (error) {
+      return cleanMessage({
+        ok: false,
+        code: 'storage-error',
+        message: 'The downloaded model could not be checked on this computer. Check disk access and try again.',
+        storageCode: error?.code ?? 'read failed',
+        taskId,
+      });
+    }
     if (!verdict.ok) {
       const bytesReclaimed = await cleanupPart(paths.partPath);
-      return { ...verdict, message: downloadDigestFailureMessage(model, modelsDir), bytesReclaimed, taskId };
+      return cleanMessage({ ...verdict, message: downloadDigestFailureMessage(), bytesReclaimed, taskId });
     }
-    await fsp.rename(paths.partPath, paths.finalPath);
-    return { ...verdict, alreadyPresent: false, resumed: true, taskId };
+    // A cancel that landed during hashing still wins: never promote the file.
+    if (signal?.aborted) {
+      const bytesReclaimed = await cleanupPart(paths.partPath);
+      return cleanMessage({ ok: false, code: 'cancelled', message: 'Download cancelled.', bytesReclaimed, taskId });
+    }
+    try {
+      await fsp.rename(paths.partPath, paths.finalPath);
+    } catch (error) {
+      return failTerminal(
+        'storage-error',
+        `Could not finish writing the model (${error?.code ?? 'write failed'}).`,
+        { taskId }
+      );
+    }
+    try {
+      await writeManifest(manifestPath, { [model.id]: verdict.entry });
+    } catch (error) {
+      return failTerminal(
+        'storage-error',
+        `Could not record the installed model (${error?.code ?? 'write failed'}).`,
+        { taskId }
+      );
+    }
+    return cleanMessage({ ...verdict, alreadyPresent: false, resumed: true, taskId });
   }
 
   if (!response) {
     return failTerminal(
       'range-mismatch',
-      `The model host would not serve ${model.fileName} in a resumable way. ` +
-        `Try again, or ${offlineHint(model, modelsDir)}`,
+      `The model host would not serve the file in a resumable way. ${tryAgainHint()}`,
       { taskId }
     );
   }
 
   // --- totals ---------------------------------------------------------------
+  if (!response.body) {
+    return failTerminal(
+      'empty-response',
+      `The model host sent no file data. ${tryAgainHint()}`,
+      { taskId }
+    );
+  }
+
   const contentLengthHeader =
     typeof response.headers?.get === 'function' ? response.headers.get('content-length') : null;
   const contentLength =
     typeof contentLengthHeader === 'string' && /^\d+$/.test(contentLengthHeader)
       ? Number(contentLengthHeader)
       : null;
+  const append = decision.mode === 'append';
+  // For a 206 partial response, Content-Length is the length of the RANGE,
+  // not the whole file — add the resume offset when Content-Range has no total.
+  const bodyTotal =
+    append && decision.totalBytes === null && contentLength !== null
+      ? decision.startOffset + contentLength
+      : contentLength;
   const declaredTotalBytes =
     decision.totalBytes ??
-    contentLength ??
+    bodyTotal ??
     (Number(model.downloadBytes) > 0 ? Number(model.downloadBytes) : null);
 
-  const append = decision.mode === 'append';
   let received = append ? decision.startOffset : 0;
+  if (declaredTotalBytes !== null && received > declaredTotalBytes) {
+    return failTerminal(
+      'size-mismatch',
+      `The existing partial is larger than the file the model host declared. ${tryAgainHint()}`,
+      { taskId }
+    );
+  }
 
   // --- open the partial (append only when it really ends where we asked) ----
   let handle;
+  let handedOff = false;
+  let openFailure = null;
   try {
     handle = await fsp.open(paths.partPath, append ? 'a' : 'w');
     const opened = await handle.stat();
     if (append && opened.size !== decision.startOffset) {
-      await handle.close();
-      return failTerminal(
+      openFailure = [
         'range-mismatch',
-        `The partial download for ${model.fileName} changed while resuming. Try again.`,
-        { taskId }
-      );
+        'The saved download changed while resuming. Try again.',
+        { taskId },
+      ];
+    } else {
+      handedOff = true;
     }
   } catch (error) {
-    return failTerminal(
+    openFailure = [
       'storage-error',
-      `Could not write into ${modelsDir} (${error?.code ?? 'write failed'}).`,
-      { taskId }
-    );
+      'The app could not save the model on this computer. Check available space and try again.',
+      { taskId, storageCode: error?.code ?? 'write failed' },
+    ];
+  } finally {
+    // Always close the handle BEFORE failTerminal() calls unlink(): on Windows
+    // an open FileHandle blocks unlink with EPERM/EBUSY and poisons resume.
+    if (!handedOff) await handle?.close().catch(() => {});
   }
+  if (openFailure) return failTerminal(...openFailure);
 
   // --- progress -------------------------------------------------------------
   let lastEmitAt = 0;
@@ -849,16 +1068,18 @@ export async function downloadModel(options = {}) {
   }
 
   if (overranDeclaredLength) {
-    // The body declared N bytes and offered more. Treat it as a transport
-    // interruption rather than a clean finish: the .part is kept so the next
-    // attempt resumes, and the file will never be promoted or verified.
+    // The body declared N bytes and offered more. Reclaim the partial once —
+    // calling failTerminal here would clean it up twice and report 0 reclaimed.
     const bytesReclaimed = await cleanupPart(paths.partPath);
-    return failTerminal(
-      'size-mismatch',
-      `The server sent more than the ${declaredTotalBytes} bytes it declared. ` +
+    return {
+      ok: false,
+      code: 'size-mismatch',
+      message:
+        `The server sent more than the ${declaredTotalBytes} bytes it declared. ` +
         `${bytesReclaimed} bytes reclaimed.`,
-      { taskId }
-    );
+      bytesReclaimed,
+      taskId,
+    };
   }
 
   if (signal?.aborted) {
@@ -869,8 +1090,8 @@ export async function downloadModel(options = {}) {
   if (writeFailed) {
     return failTerminal(
       'storage-error',
-      `Could not write into ${modelsDir} (${writeFailed?.code ?? 'write failed'}).`,
-      { taskId }
+      'The app could not save the model on this computer. Check available space and try again.',
+      { taskId, storageCode: writeFailed?.code ?? 'write failed' }
     );
   }
 
@@ -915,24 +1136,48 @@ export async function downloadModel(options = {}) {
   }
 
   // --- verify, then promote the .part atomically ----------------------------
-  const verdict = await verifyFileAt({
-    model,
-    filePath: paths.partPath,
-    manifest,
-    manifestPath,
-    sourceLabel: 'download',
-    scope: 'download',
-    now,
-  });
+  // The manifest pin is written ONLY after the rename succeeds: recording a
+  // digest for a model that never landed on disk would make a retry fail.
+  let verdict;
+  try {
+    verdict = await verifyFileAt({
+      model,
+      filePath: paths.partPath,
+      fileName: paths.fileName,
+      manifest,
+      manifestPath,
+      sourceLabel: 'download',
+      scope: 'download',
+      persistManifest: false,
+      now,
+    });
+  } catch (error) {
+    const bytesReclaimed = await cleanupPart(paths.partPath);
+    return cleanMessage({
+      ok: false,
+      code: 'storage-error',
+      message: 'The downloaded model could not be checked on this computer. Check disk access and try again.',
+      storageCode: error?.code ?? 'read failed',
+      bytesReclaimed,
+      taskId,
+    });
+  }
 
   if (!verdict.ok) {
     const bytesReclaimed = await cleanupPart(paths.partPath);
-    return {
+    return cleanMessage({
       ...verdict,
-      message: downloadDigestFailureMessage(model, modelsDir),
+      message: downloadDigestFailureMessage(),
       bytesReclaimed,
       taskId,
-    };
+    });
+  }
+
+  // Hash I/O can take long enough for a cancel to land; re-check immediately
+  // before promoting the .part onto the final name.
+  if (signal?.aborted) {
+    const bytesReclaimed = await cleanupPart(paths.partPath);
+    return cleanMessage({ ok: false, code: 'cancelled', message: 'Download cancelled.', bytesReclaimed, taskId });
   }
 
   try {
@@ -940,17 +1185,26 @@ export async function downloadModel(options = {}) {
   } catch (error) {
     return failTerminal(
       'storage-error',
-      `Could not finish writing ${model.fileName} (${error?.code ?? 'write failed'}).`,
+      `Could not finish writing the model (${error?.code ?? 'write failed'}).`,
+      { taskId }
+    );
+  }
+  try {
+    await writeManifest(manifestPath, { [model.id]: verdict.entry });
+  } catch (error) {
+    return failTerminal(
+      'storage-error',
+      `Could not record the installed model (${error?.code ?? 'write failed'}).`,
       { taskId }
     );
   }
 
-  return {
+  return cleanMessage({
     ...verdict,
     alreadyPresent: false,
     resumed,
     taskId,
-  };
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1035,11 +1289,12 @@ export function createModelInstallManager({
           signal: controller.signal,
         });
       } catch (error) {
-        // downloadModel is not supposed to throw — belt and braces.
+        // downloadModel is not supposed to throw — belt and braces. Report
+        // error code only so raw filesystem paths never reach the volunteer UI.
         result = {
           ok: false,
           code: 'internal-error',
-          message: `The download failed unexpectedly (${error?.message ?? 'unknown error'}). Try again.`,
+          message: `The download failed unexpectedly (${error?.code ?? error?.name ?? 'Error'}). Try again.`,
         };
       }
       tasks.delete(taskId);
@@ -1074,13 +1329,16 @@ export function createModelInstallManager({
     }
     task.controller.abort();
     const settlement = await task.promise;
+    // The download may have already completed (or failed) before the abort
+    // reached it; never claim a cancellation that did not happen.
+    const cancelled = settlement?.code === 'cancelled';
     return {
-      ok: true,
-      cancelled: true,
+      ok: cancelled,
+      cancelled,
       modelId: task.modelId,
       taskId: task.taskId,
       bytesReclaimed: settlement?.bytesReclaimed ?? 0,
-      code: settlement?.code ?? 'cancelled',
+      code: settlement?.code ?? (cancelled ? 'cancelled' : 'settled'),
     };
   }
 

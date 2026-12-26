@@ -88,6 +88,7 @@ describe.runIf(process.platform !== 'win32')('a binary that cannot run', () => {
     const result = await ipcHandles['speech:engine-selftest']();
     expect(result.ok).toBe(false);
     expect(result.code).toBe('missing-vc-runtime');
-    expect(result.message).toMatch(/vc_redist/);
+    // N14: the volunteer-facing message names the component, not a raw dll/exe filename.
+    expect(result.message).toMatch(/Visual C\+\+ Redistributable/);
   });
 });

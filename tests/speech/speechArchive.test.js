@@ -15,12 +15,20 @@
  */
 
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import zlib from 'node:zlib';
 import {
+  MAX_DECOMPRESSED_BYTES,
   readZipEntries,
+  readZipEntriesFromFile,
+  readTarEntries,
   readTarGzEntries,
   readArchiveEntries,
+  streamZipEntriesFromFile,
   flattenPayload,
+  payloadFlatName,
   isSafeEntryName,
   archiveError,
 } from '../../main/speechArchive.js';
@@ -309,5 +317,179 @@ describe('speechArchive — path safety', () => {
 describe('speechArchive — error helper', () => {
   it('tags errors with a code', () => {
     expect(archiveError('corrupt-archive', 'boom').code).toBe('corrupt-archive');
+  });
+});
+
+describe('speechArchive — hardening', () => {
+  it('reads a zip from a file path one entry at a time', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'speech-archive-'));
+    try {
+      const file = path.join(dir, 'engine.zip');
+      fs.writeFileSync(file, buildZip([{ name: 'Release/whisper-cli', data: 'binary' }]));
+      expect(readZipEntriesFromFile(file).files.get('Release/whisper-cli').toString('utf8')).toBe('binary');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a zip entry whose declared decompressed size exceeds the cap', () => {
+    const zip = buildZip([{ name: 'bomb.bin', data: 'tiny', store: true }]);
+    const central = zip.length - 22 - (46 + 'bomb.bin'.length);
+    zip.writeUInt32LE(MAX_DECOMPRESSED_BYTES + 1, central + 24);
+    expect(() => readZipEntries(zip)).toThrow(/allowed size limit/i);
+    try {
+      readZipEntries(zip);
+    } catch (error) {
+      expect(error.code).toBe('archive-too-large');
+    }
+  });
+
+  it('rejects a tar size field beyond the cap without decompressing it', () => {
+    const tar = buildTar([{ name: 'bomb.bin', data: 'x' }]);
+    // 3 GiB + 1 in octal is 12 digits; GNU/ustar size field holds 11 digits + NUL.
+    tar.write('77777777777\0', 124, 'ascii');
+    expect(() => readTarEntries(tar)).toThrow(/allowed size limit|malformed octal/i);
+  });
+
+  it('rejects duplicate/colliding entry names instead of overwriting', () => {
+    const zip = buildZip([
+      { name: 'Release/a.bin', data: 'one', store: true },
+      { name: 'Release/a.bin', data: 'two', store: true },
+    ]);
+    expect(() => readZipEntries(zip)).toThrow(/duplicate/i);
+
+    const tar = buildTar([
+      { name: 'pkg/a.bin', data: 'one' },
+      { name: 'pkg/a.bin', data: 'two' },
+    ]);
+    expect(() => readTarEntries(tar)).toThrow(/duplicate/i);
+
+    expect(() =>
+      flattenPayload(
+        {
+          files: new Map([
+            ['Release/a.bin', Buffer.from('one')],
+            ['Release/sub/a.bin', Buffer.from('two')],
+          ]),
+          links: new Map(),
+        },
+        'Release'
+      )
+    ).toThrow(/colliding/i);
+  });
+
+  it('rejects Windows reserved device names and alternate data streams', () => {
+    for (const bad of [
+      'CON', 'con.txt', 'PRN', 'AUX.log', 'NUL', 'COM1', 'com9.bin', 'LPT1', 'lpt9.dll',
+      'Release/CON', 'file.txt:stream', 'C:secret', 'CONIN$',
+    ]) {
+      expect(isSafeEntryName(bad), bad).toBe(false);
+    }
+    expect(isSafeEntryName('CONSOLE.txt')).toBe(true);
+    expect(isSafeEntryName('COM10.bin')).toBe(true);
+  });
+
+  it('rejects Windows reserved names padded with trailing spaces or dots', () => {
+    for (const bad of [
+      'CON .txt', 'COM1 .exe', 'CON ', 'NUL...', 'LPT1 .dll',
+      'Release/CON .txt', 'Release/COM1 .exe', 'CON . txt',
+    ]) {
+      expect(isSafeEntryName(bad), bad).toBe(false);
+    }
+  });
+
+  it('fails closed on malformed tar octal size fields', () => {
+    const tar = buildTar([{ name: 'Release/file.bin', data: 'data' }]);
+    tar.write('99999999999 ', 124, 'ascii'); // '9' is not octal
+    expect(() => readTarEntries(tar)).toThrow(/octal/i);
+    const blank = buildTar([{ name: 'Release/file.bin', data: 'data' }]);
+    blank.fill(0, 124, 136);
+    expect(() => readTarEntries(blank)).toThrow(/empty size/i);
+  });
+
+  it('applies PAX extended headers and refuses global PAX headers', () => {
+    const payload = 'the real file';
+    const record = 'path=Release/real.bin';
+    const paxBody = Buffer.from(`${record.length + 4} ${record}\n`);
+    const paxHeader = Buffer.alloc(512);
+    paxHeader.write(paxBody.length.toString(8).padStart(11, '0') + ' ', 124);
+    paxHeader.write('x', 156);
+    paxBody.copy(paxHeader, 512);
+    const file = buildTar([{ name: 'Release/placeholder', data: payload }]);
+    const combined = Buffer.concat([
+      paxHeader,
+      paxBody,
+      Buffer.alloc(512 - (paxBody.length % 512 || 0)),
+      file,
+    ]);
+    expect([...readTarEntries(combined).files.keys()]).toEqual(['Release/real.bin']);
+
+    const globalPax = Buffer.alloc(512);
+    globalPax.write('00000000000 ', 124);
+    globalPax.write('g', 156);
+    expect(() => readTarEntries(Buffer.concat([globalPax, Buffer.alloc(512), file]))).toThrow(/global PAX/i);
+  });
+
+  it('streams zip entries one at a time from disk with expected sizes and flat names', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'speech-zip-stream-'));
+    try {
+      const file = path.join(dir, 'engine.zip');
+      const first = 'binary payload that is long enough to inflate';
+      const second = 'shared library bytes';
+      fs.writeFileSync(
+        file,
+        buildZip([
+          { name: 'Release/whisper-cli', data: first },
+          { name: 'Release/libwhisper.so.1', data: second, store: true },
+        ])
+      );
+
+      const names = [];
+      const contents = new Map();
+      for await (const { name, expectedBytes, chunks } of streamZipEntriesFromFile(file)) {
+        names.push(name);
+        const pieces = [];
+        for await (const chunk of chunks) pieces.push(chunk);
+        const data = Buffer.concat(pieces);
+        expect(data.length).toBe(expectedBytes);
+        contents.set(name, data.toString('utf8'));
+        expect(payloadFlatName(name, 'Release')).toBe(name.slice('Release/'.length));
+      }
+      expect(names).toEqual(['Release/whisper-cli', 'Release/libwhisper.so.1']);
+      expect(contents.get('Release/whisper-cli')).toBe(first);
+      expect(contents.get('Release/libwhisper.so.1')).toBe(second);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces the decompressed cap and duplicate guard while streaming a zip', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'speech-zip-stream-'));
+    try {
+      const bomb = path.join(dir, 'bomb.zip');
+      const zip = buildZip([{ name: 'Release/bomb.bin', data: 'tiny' }]);
+      const central = zip.length - 22 - (46 + 'Release/bomb.bin'.length);
+      zip.writeUInt32LE(MAX_DECOMPRESSED_BYTES + 1, central + 24);
+      fs.writeFileSync(bomb, zip);
+
+      const drain = async (file) => {
+        for await (const { chunks } of streamZipEntriesFromFile(file)) {
+          for await (const _piece of chunks) { /* drain */ }
+        }
+      };
+      await expect(drain(bomb)).rejects.toMatchObject({ code: 'archive-too-large' });
+
+      const dupes = path.join(dir, 'dupes.zip');
+      fs.writeFileSync(
+        dupes,
+        buildZip([
+          { name: 'Release/a.bin', data: 'one' },
+          { name: 'Release/a.bin', data: 'two' },
+        ])
+      );
+      await expect(drain(dupes)).rejects.toMatchObject({ code: 'duplicate-entry' });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

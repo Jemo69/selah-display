@@ -30,6 +30,8 @@ import {
   ALLOWED_ORIGINS,
 } from '../../shared/speech/protocol.js';
 import { createSpeechEngineServer, assertLoopbackBindHost } from '../../speech-engine/server.js';
+import { createFakeEngine } from '../../speech-engine/fakeEngine.js';
+import { createMessageBus } from '../../speech-engine/bus.js';
 import { buildHealthPayload, evaluateEngineApiVersion } from '../../main/speechEngine.js';
 
 const TOKEN = generateEngineToken();
@@ -37,8 +39,14 @@ const TOKEN = generateEngineToken();
 /** Open handles tracked so afterEach can always close them. */
 const openServers = [];
 
+function createTestServer(options = {}) {
+  const bus = options.bus ?? createMessageBus();
+  const engine = options.engine ?? createFakeEngine({ bus });
+  return createSpeechEngineServer({ token: TOKEN, bus, engine, ...options });
+}
+
 async function startServer(options = {}) {
-  const handle = createSpeechEngineServer({ token: TOKEN, ...options });
+  const handle = createTestServer(options);
   const address = await handle.listen(0);
   openServers.push(handle);
   return { handle, port: address.port, origin: `http://127.0.0.1:${address.port}` };
@@ -172,12 +180,12 @@ describe('engine contract: loopback-only binds (invariant 5)', () => {
   });
 
   it('construction refuses a non-loopback host outright', () => {
-    expect(() => createSpeechEngineServer({ token: TOKEN, host: '0.0.0.0' })).toThrow(/loopback/);
-    expect(() => createSpeechEngineServer({ token: TOKEN, host: '10.0.0.1' })).toThrow(/loopback/);
+    expect(() => createTestServer({ host: '0.0.0.0' })).toThrow(/loopback/);
+    expect(() => createTestServer({ host: '10.0.0.1' })).toThrow(/loopback/);
   });
 
   it('listen() re-validates the host, so an override cannot widen the bind', async () => {
-    const handle = createSpeechEngineServer({ token: TOKEN });
+    const handle = createTestServer();
     openServers.push(handle);
     await expect(handle.listen(0, '10.0.0.1')).rejects.toThrow(/loopback/);
     await expect(handle.listen(0, '0.0.0.0')).rejects.toThrow(/loopback/);

@@ -112,15 +112,6 @@ function connectEngine(engine) {
 const relayedOn = (channel) =>
   relayed.filter((entry) => entry.channel === channel).map((entry) => entry.payload);
 
-/** The one stored history session file, parsed. */
-function readHistorySession() {
-  const files = fs
-    .readdirSync(HISTORY_DIR)
-    .filter((name) => name.endsWith('.json') && name !== 'exports');
-  expect(files).toHaveLength(1);
-  return JSON.parse(fs.readFileSync(path.join(HISTORY_DIR, files[0]), 'utf8'));
-}
-
 describe('speechIpc — the speech:start chain, end to end', () => {
   beforeAll(() => {
     globalThis.__SPEECH_IPC_USER_DATA__ = USER_DATA;
@@ -142,14 +133,12 @@ describe('speechIpc — the speech:start chain, end to end', () => {
     fs.rmSync(USER_DATA, { recursive: true, force: true });
   });
 
-  it('forwards the history store and model context, and opens a session in the given directory', async () => {
+  it('starts the canned engine with a real dial-in and no sermon history session', async () => {
     const reply = await ipcHandles['speech:start'](null, {
       enabled: true,
-      // Explicit TEST mode: this suite exercises the canned engine's contract
-      // and WebSocket transport, not whisper.cpp. Production mode now REFUSES
-      // to start when no real engine is installed (it used to fall back to
-      // this fake engine silently, which is what put canned text under a PROD
-      // badge), so the canned engine must be asked for by name here.
+      // Explicit TEST/Practice mode: this suite exercises the canned engine's
+      // contract and WebSocket transport, not whisper.cpp. Canned text must
+      // never enter the real transcript archive, so the start is historyless.
       engineMode: 'test',
       modelId: 'large-v3',
       providerId: 'whispercpp',
@@ -166,21 +155,16 @@ describe('speechIpc — the speech:start chain, end to end', () => {
     expect(reply.engine.path).toBe(WS_PATH);
     expect(reply.engine.token).toHaveLength(64);
 
-    // GAP CLOSED: the history session opened in the GIVEN
-    // directory, carrying the boundary metadata the start
-    // payload carried (this used to be inert in production).
+    // Test Mode is historyless: no session file is created, even though a
+    // historyDir was configured in registerSpeechIpc.
     await settleHistoryRecording();
-    const session = readHistorySession();
-    expect(session.modelId).toBe('large-v3');
-    expect(session.providerId).toBe('whispercpp');
-    expect(session.where).toBe('local');
-    expect(session.startedAt).toBeTypeOf('number');
+    expect(fs.existsSync(HISTORY_DIR)).toBe(false);
 
     // Keep the dial-in for the chain test below.
     globalThis.__SPEECH_IPC_DIAL__ = reply.engine;
   }, 60000);
 
-  it('the dial-in opens a live stream: PCM frames in, transcript relayed and recorded', async () => {
+  it('the dial-in opens a live stream: PCM frames in, transcript relayed but never archived', async () => {
     const engine = globalThis.__SPEECH_IPC_DIAL__;
     expect(engine).toBeTruthy();
 
@@ -194,10 +178,14 @@ describe('speechIpc — the speech:start chain, end to end', () => {
     // The engine's session opens with the connection (`ready`).
     await waitFor(() => messages.some((message) => message.t === 'ready'));
 
-    // Raw PCM: 100 ms Int16 frames, 16 kHz mono, back to back,
-    // no envelope. Zeros are silence, which trips the engine's
-    // endpointing and produces its canned partial/final/stats.
+    // Raw PCM: 100 ms Int16 frames, 16 kHz mono, back to back.
+    // The first frame carries speech (above the silence RMS floor) so the
+    // transport does not drop a silence-only segment; the trailing zeros
+    // then trip silence endpointing and produce the canned final.
     const frame = new Int16Array(1600);
+    const speechFrame = new Int16Array(1600);
+    speechFrame.fill(1000);
+    socket.send(speechFrame);
     for (let i = 0; i < SILENCE_FRAMES; i += 1) socket.send(frame);
 
     await waitFor(() => messages.some((message) => message.t === 'final'));
@@ -214,26 +202,21 @@ describe('speechIpc — the speech:start chain, end to end', () => {
     const transcripts = relayedOn('speech:transcript');
     expect(transcripts.some((message) => message.t === 'final')).toBe(true);
 
-    // AND the settled words were written to the history
-    // session in the given directory.
+    // Test Mode's canned final was relayed to the renderer, but no words were
+    // written to the real sermon archive.
     await settleHistoryRecording();
-    const session = readHistorySession();
-    expect(session.segments.length).toBeGreaterThan(0);
-    expect(typeof session.segments[0].text).toBe('string');
-    expect(session.segments[0].text.length).toBeGreaterThan(0);
+    expect(fs.existsSync(HISTORY_DIR)).toBe(false);
 
     socket.close();
   }, 60000);
 
-  it('speech:stop closes the history session and the engine', async () => {
+  it('speech:stop stops the engine without leaving a history session', async () => {
     const result = await ipcHandles['speech:stop']();
     expect(result.ok).toBe(true);
     expect(result.stopped).toBe(true);
 
     await settleHistoryRecording();
-    const session = readHistorySession();
-    expect(session.endedAt).toBeTypeOf('number');
-    expect(session.durationMs).toBeTypeOf('number');
+    expect(fs.existsSync(HISTORY_DIR)).toBe(false);
 
     // The supervisor reports the engine as not running.
     const state = await ipcHandles['speech:get-state']();

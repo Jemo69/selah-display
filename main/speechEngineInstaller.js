@@ -45,8 +45,32 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { readArchiveEntries, flattenPayload, isSafeEntryName } from './speechArchive.js';
+import {
+  archiveError,
+  flattenPayload,
+  isSafeEntryName,
+  payloadFlatName,
+  readArchiveEntries,
+  readArchiveEntriesFromFile,
+  streamZipEntriesFromFile,
+} from './speechArchive.js';
 import { compareCudaVersions } from './speechGpuProbe.js';
+import createMainLogger from './logger.js';
+
+const log = createMainLogger('EngineInstaller');
+
+/** Inactivity timeout for one engine download chunk (ms). */
+export const ENGINE_DOWNLOAD_TIMEOUT_MS = 60_000;
+
+/** Maximum redirects followed while fetching a pinned engine asset. */
+export const ENGINE_MAX_REDIRECTS = 5;
+
+/** HTTPS hosts a pinned engine asset may be served or redirected from. */
+const ENGINE_ALLOWED_HOSTS = Object.freeze([
+  'github.com',
+  'githubusercontent.com',
+  'objects.githubusercontent.com',
+]);
 
 /** The pinned upstream release. Bump deliberately, with new hashes. */
 export const ENGINE_RELEASE = Object.freeze({
@@ -221,7 +245,7 @@ export function selectEngineAsset({
     if (keys.length === 0) {
       return fallback(
         'unsupported-backend-asset',
-        `No verified CUDA whisper.cpp archive is published for ${platform}/${arch}.`
+        'No ready-made engine is available for the detected graphics accelerator on this computer.'
       );
     }
     // The real probe nests CUDA evidence under `backends.cuda`; the
@@ -232,7 +256,7 @@ export function selectEngineAsset({
     if (!version) {
       return fallback(
         'cuda-version-unknown',
-        'CUDA was detected, but nvidia-smi did not report a CUDA version, so no bundled runtime can be claimed compatible.'
+        'A graphics accelerator was found, but its driver details are incomplete, so a matching engine cannot be chosen yet.'
       );
     }
     const compatible = keys
@@ -242,7 +266,7 @@ export function selectEngineAsset({
     if (compatible.length === 0) {
       return fallback(
         'cuda-driver-too-old',
-        `The detected CUDA ${version} driver is older than every pinned ${platform}/${arch} CUDA build.`
+        'The graphics driver on this computer is older than every ready-made engine build available for it.'
       );
     }
     const { key, asset } = compatible[compatible.length - 1];
@@ -253,7 +277,7 @@ export function selectEngineAsset({
       status: 'cuda',
       code: null,
       backend: 'cuda',
-      reason: `CUDA ${version} was reported by nvidia-smi; the matching pinned ${asset.minCudaVersion} build was selected.`,
+      reason: 'A matching accelerated engine build was selected for the detected graphics driver.',
       gpuBackend,
     };
   }
@@ -261,13 +285,13 @@ export function selectEngineAsset({
   if (gpuBackend === 'vulkan') {
     return fallback(
       'unsupported-backend-asset',
-      'Vulkan was detected, but whisper.cpp b5454 publishes no verified Vulkan CLI archive.'
+      'A ready-made engine for the detected graphics accelerator is not available yet.'
     );
   }
   if (gpuBackend === 'metal') {
     return fallback(
       'unsupported-backend-asset',
-      'Metal was detected, but whisper.cpp b5454 publishes an xcframework, not a CLI; a local Metal build is required.'
+      'A ready-made engine for the detected graphics accelerator is not available yet.'
     );
   }
   return {
@@ -278,8 +302,8 @@ export function selectEngineAsset({
     code: cpuAsset ? null : 'unsupported-platform',
     backend: 'cpu',
     reason: cpuAsset
-      ? 'No GPU backend was detected; the pinned CPU build was selected.'
-      : `No prebuilt whisper.cpp engine is published for ${platform}/${arch}.`,
+      ? 'The standard engine build was selected for this computer.'
+      : 'No ready-made engine is available for this computer.',
     gpuBackend,
   };
 }
@@ -365,21 +389,38 @@ export async function replaceEngineDirectory({ stagingDir, binDir } = {}) {
   }
   const backupDir = `${binDir}.backup-${randomUUID()}`;
   const hadExisting = fs.existsSync(binDir);
+  let backupCreated = false;
   try {
-    if (hadExisting) await fsp.rename(binDir, backupDir);
+    if (hadExisting) {
+      await fsp.rename(binDir, backupDir);
+      backupCreated = true;
+    }
     await fsp.rename(stagingDir, binDir);
   } catch (error) {
     try {
-      if (fs.existsSync(binDir)) await fsp.rm(binDir, { recursive: true, force: true });
-      if (hadExisting && fs.existsSync(backupDir)) await fsp.rename(backupDir, binDir);
+      // Only delete binDir when the old install was successfully moved aside
+      // (or there was none). If the first rename failed — e.g. a Windows file
+      // lock — binDir STILL holds the working engine and must not be wiped.
+      if (!hadExisting || backupCreated) {
+        if (fs.existsSync(binDir)) await fsp.rm(binDir, { recursive: true, force: true });
+      }
+      if (backupCreated && fs.existsSync(backupDir)) await fsp.rename(backupDir, binDir);
     } catch {
       // The original error is the useful one; recovery failure is logged by
       // the caller's result, never hidden behind a second exception.
     }
-    return failure('install-failed', `The speech engine could not be replaced: ${error?.message ?? 'unknown error'}.`);
+    return failure('install-failed', `The speech engine could not be replaced (${error?.code ?? error?.name ?? 'Error'}).`);
   }
   if (hadExisting) {
-    await fsp.rm(backupDir, { recursive: true, force: true }).catch(() => {});
+    try {
+      await fsp.rm(backupDir, { recursive: true, force: true });
+    } catch (error) {
+      // A leftover backup is disk waste on a shared machine, never a silent
+      // success: log it and tell the caller so support can see the reason.
+      const code = error?.code ?? error?.name ?? 'Error';
+      log.warn(`Could not remove replaced engine backup (${code})`);
+      return { ok: true, backupCleanupFailed: true, backupCleanupCode: code };
+    }
   }
   return { ok: true };
 }
@@ -398,40 +439,236 @@ function failure(code, message) {
   return { ok: false, code, message };
 }
 
-/**
- * Read a fetch Response body into one Buffer, reporting progress.
- *
- * A stub fetch in tests may expose only `arrayBuffer()`; the production path
- * streams so a 10 MB download reports bytes instead of appearing frozen.
- */
-async function readBody(response, { totalBytes, onProgress }) {
-  const startedAt = Date.now();
-  if (response.body && typeof response.body.getReader === 'function') {
-    const reader = response.body.getReader();
-    const chunks = [];
-    let received = 0;
-    let lastReport = 0;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(Buffer.from(value));
-      received += value.byteLength;
-      const now = Date.now();
-      if (onProgress && (now - lastReport >= 250 || received === totalBytes)) {
-        lastReport = now;
-        const seconds = Math.max((now - startedAt) / 1000, 0.001);
-        onProgress({
-          receivedBytes: received,
-          totalBytes,
-          mbps: Number((received / seconds / 1e6).toFixed(1)),
-        });
-      }
-    }
-    return Buffer.concat(chunks);
+/** Is an engine asset redirect target on an allowed HTTPS host? */
+export function isAllowedEngineRedirect(location, initialUrl) {
+  let base;
+  let target;
+  try {
+    base = new URL(initialUrl);
+    target = new URL(location, base);
+  } catch {
+    return false;
   }
-  const buffer = Buffer.from(await response.arrayBuffer());
-  onProgress?.({ receivedBytes: buffer.byteLength, totalBytes, mbps: null });
-  return buffer;
+  if (target.protocol !== 'https:' || target.username || target.password) return false;
+  const host = target.hostname.toLowerCase();
+  return ENGINE_ALLOWED_HOSTS.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
+}
+
+async function fetchEngineAssetResponse(fetchImpl, url, signal) {
+  let currentUrl = url;
+  for (let redirects = 0; redirects <= ENGINE_MAX_REDIRECTS; redirects += 1) {
+    const response = await fetchImpl(currentUrl, { redirect: 'manual', signal });
+    const status = Number(response?.status ?? 200);
+    const location = typeof response?.headers?.get === 'function' ? response.headers.get('location') : null;
+    if ([301, 302, 303, 307, 308].includes(status) && location) {
+      try { await response.body?.cancel?.(); } catch { /* ignore */ }
+      if (!isAllowedEngineRedirect(location, url)) {
+        throw Object.assign(new Error('redirect-to-disallowed-host'), { code: 'redirect-not-allowed' });
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    return response;
+  }
+  throw Object.assign(new Error('too-many-redirects'), { code: 'redirect-not-allowed' });
+}
+
+/**
+ * Stream a pinned engine archive into `.part`, hashing as bytes arrive and
+ * enforcing the pinned byte cap — never buffering 685 MB in memory up front.
+ *
+ * Returned `.part` is verified against the pinned SHA-256 before `ok: true`;
+ * every failure removes the `.part`.
+ */
+export async function downloadEngineArchive({
+  url,
+  asset,
+  archivePath,
+  fetchImpl,
+  onProgress = null,
+  signal = null,
+  timeoutMs = ENGINE_DOWNLOAD_TIMEOUT_MS,
+}) {
+  const controller = new AbortController();
+  let activeReader = null;
+  const cancelBody = () => {
+    try { Promise.resolve(activeReader?.cancel?.()).catch(() => {}); } catch { /* already closed */ }
+  };
+  const onExternalAbort = () => {
+    cancelBody();
+    controller.abort();
+  };
+  if (signal) {
+    if (signal.aborted) {
+      return failure('download-cancelled', 'The engine setup was cancelled.', { bytesReclaimed: 0 });
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  let timer = null;
+  let timedOut = false;
+  const clearTimer = () => { if (timer) clearTimeout(timer); };
+  const resetTimer = () => {
+    clearTimer();
+    timer = setTimeout(() => {
+      timedOut = true;
+      cancelBody();
+      controller.abort();
+    }, timeoutMs);
+    timer.unref?.();
+  };
+  resetTimer();
+
+  const startedAt = Date.now();
+  let lastReport = 0;
+  const report = (received, exact = false) => {
+    if (!onProgress) return;
+    const now = Date.now();
+    if (!exact && now - lastReport < 250) return;
+    lastReport = now;
+    const seconds = Math.max((now - startedAt) / 1000, 0.001);
+    try {
+      onProgress({
+        receivedBytes: received,
+        totalBytes: asset.bytes,
+        mbps: Number((received / seconds / 1e6).toFixed(1)),
+      });
+    } catch {
+      // A progress listener error must never fail a hash-verified download.
+    }
+  };
+
+  const discard = async (bytesReclaimed = 0) => {
+    clearTimer();
+    cancelBody();
+    signal?.removeEventListener?.('abort', onExternalAbort);
+    await fsp.rm(archivePath, { force: true }).catch(() => {});
+    return bytesReclaimed;
+  };
+
+  try {
+    const response = await fetchEngineAssetResponse(fetchImpl, url, controller.signal);
+    if (!response || response.ok === false) {
+      await discard();
+      return failure(
+        'download-failed',
+        `The engine download failed (HTTP ${response?.status ?? 'no response'}). Check the connection and try again.`
+      );
+    }
+
+    const lengthHeader = typeof response.headers?.get === 'function' ? response.headers.get('content-length') : null;
+    if (lengthHeader !== null && /^\d+$/.test(lengthHeader) && Number(lengthHeader) !== asset.bytes) {
+      await discard();
+      return failure('size-mismatch', 'The downloaded engine file was not the expected size, so nothing was installed.');
+    }
+
+    await fsp.mkdir(path.dirname(archivePath), { recursive: true });
+    const handle = await fsp.open(archivePath, 'w');
+    const hash = createHash('sha256');
+    let received = 0;
+    let overrun = false;
+    let transportFailed = false;
+
+    const consume = async (chunk) => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (received + bytes.length > asset.bytes) {
+        overrun = true;
+        return false;
+      }
+      await handle.write(bytes);
+      hash.update(bytes);
+      received += bytes.length;
+      resetTimer();
+      report(received);
+      return true;
+    };
+
+    try {
+      if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        activeReader = reader;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!(await consume(value))) break;
+        }
+        activeReader = null;
+      } else if (response.body && typeof response.body[Symbol.asyncIterator] === 'function') {
+        for await (const value of response.body) {
+          if (controller.signal.aborted || !(await consume(value))) break;
+        }
+      } else if (typeof response.arrayBuffer === 'function') {
+        // Test stubs and non-streaming fetch implementations.
+        const buffer = Buffer.from(await response.arrayBuffer());
+        if (!controller.signal.aborted) await consume(buffer);
+      } else {
+        transportFailed = true;
+      }
+    } catch {
+      // An aborted reader is classified as timeout/cancel below; any other
+      // read error is a transport failure.
+      if (!timedOut && !signal?.aborted) transportFailed = true;
+    } finally {
+      try { await handle.close(); } catch { /* already closed */ }
+    }
+
+    const onDisk = await fsp.stat(archivePath).then((s) => s.size, () => 0);
+    if (overrun) {
+      await discard(onDisk);
+      return failure('size-mismatch', 'The downloaded engine file was larger than expected, so nothing was installed.');
+    }
+    if (timedOut) {
+      await discard(onDisk);
+      return failure('download-timeout', 'The engine download timed out. Check the connection and try again.');
+    }
+    if (signal?.aborted) {
+      await discard(onDisk);
+      return failure('download-cancelled', 'The engine setup was cancelled.');
+    }
+    if (transportFailed) {
+      await discard(onDisk);
+      return failure('download-failed', 'The engine download stopped before it finished. Check the connection and try again.');
+    }
+    if (received !== asset.bytes) {
+      await discard(onDisk);
+      return failure('size-mismatch', 'The downloaded engine file was not the expected size, so nothing was installed.');
+    }
+    const digest = hash.digest('hex');
+    if (digest !== asset.sha256) {
+      await discard(onDisk);
+      return failure('digest-mismatch', 'The downloaded engine file did not match the expected value, so nothing was installed. Try again.');
+    }
+    report(received, true);
+    // onProgress runs synchronously and may abort the controller from the
+    // final 100% report. Recheck before declaring success so an aborted setup
+    // never leaves a verified `.part` behind or claims ok:true.
+    if (signal?.aborted) {
+      await discard(onDisk);
+      return failure('download-cancelled', 'The engine setup was cancelled.');
+    }
+    clearTimer();
+    signal?.removeEventListener?.('abort', onExternalAbort);
+    return { ok: true, bytes: received, sha256: digest };
+  } catch (error) {
+    if (error?.code === 'redirect-not-allowed') {
+      await discard();
+      return failure('download-failed', 'The engine download was redirected somewhere unexpected. Try again.');
+    }
+    if (timedOut) {
+      await discard();
+      return failure('download-timeout', 'The engine download stopped responding. Check your internet connection and try again.');
+    }
+    if (signal?.aborted) {
+      await discard();
+      return failure('download-cancelled', 'The engine setup was cancelled.');
+    }
+    await discard();
+    return failure('download-failed', `The engine download failed (${error?.code ?? error?.name ?? 'Error'}).`);
+  } finally {
+    clearTimer();
+    cancelBody();
+    signal?.removeEventListener?.('abort', onExternalAbort);
+  }
 }
 
 /**
@@ -452,7 +689,9 @@ export function verifyEngineArchive(buffer, asset) {
  * small in-memory archive instead of a 10 MB download.
  *
  * @param {object} options
- * @param {Buffer} options.buffer
+ * @param {Buffer} [options.buffer]
+ * @param {string} [options.archivePath] verified archive on disk (zip streamed
+ *   one entry at a time; tar.gz read from disk)
  * @param {object} options.asset   a pinned asset row
  * @param {string} options.binDir
  * @param {string} [options.platform]
@@ -461,53 +700,89 @@ export function verifyEngineArchive(buffer, asset) {
  */
 export async function unpackEngineArchive({
   buffer,
+  archivePath = null,
   asset,
   binDir,
   platform = process.platform,
 } = {}) {
-  if (!Buffer.isBuffer(buffer) || !asset || typeof binDir !== 'string' || !binDir) {
+  if ((!Buffer.isBuffer(buffer) && typeof archivePath !== 'string') || !asset || typeof binDir !== 'string' || !binDir) {
     return failure('invalid-argument', 'The engine archive could not be unpacked.');
   }
 
-  let files;
-  try {
-    const entries = readArchiveEntries(buffer, asset.kind);
-    files = flattenPayload(entries, asset.payloadDir);
-  } catch (error) {
-    return failure('corrupt-archive', `The engine archive could not be read: ${error?.message ?? 'unknown error'}.`);
-  }
-
   const binaryName = engineBinaryName(platform);
-  if (!files.has(binaryName)) {
-    return failure('corrupt-archive', `The engine archive did not contain ${binaryName}, so nothing was installed.`);
-  }
+  const written = [];
+  const writtenTargets = [];
+
+  const writePayloadEntry = async (flat, chunks) => {
+    if (!isSafeEntryName(flat)) {
+      throw archiveError('corrupt-archive', `The engine archive contained an unsafe path ("${flat}").`);
+    }
+    if (written.includes(flat)) {
+      throw archiveError('duplicate-entry', `The engine archive contained a duplicate path ("${flat}").`);
+    }
+    const target = path.join(binDir, flat);
+    const tmp = `${target}.tmp`;
+    const handle = await fsp.open(tmp, 'w');
+    try {
+      for await (const piece of chunks) await handle.write(piece);
+    } finally {
+      await handle.close().catch(() => {});
+    }
+    // Windows refuses rename() onto an existing file; clear it first so a
+    // retry after a partial install can finish.
+    await fsp.rm(target, { force: true });
+    await fsp.rename(tmp, target);
+    await fsp.rm(tmp, { force: true }).catch(() => {});
+    // Linux/macOS need the executable bit; the shared libraries do not.
+    if (platform !== 'win32' && !/\.(so|dylib)(\.|$)/.test(flat)) {
+      await fsp.chmod(target, 0o755);
+    }
+    written.push(flat);
+    writtenTargets.push(target);
+  };
 
   try {
     await fsp.mkdir(binDir, { recursive: true });
-    for (const [name, bytes] of files) {
-      if (!isSafeEntryName(name)) {
-        return failure('corrupt-archive', `The engine archive contained an unsafe path ("${name}").`);
+    if (typeof archivePath === 'string' && asset.kind === 'zip') {
+      // Stream each entry straight to disk: a 685 MB CUDA zip never holds all
+      // decompressed entries in RAM at once.
+      for await (const { name, chunks } of streamZipEntriesFromFile(archivePath)) {
+        const flat = payloadFlatName(name, asset.payloadDir);
+        if (flat === null) {
+          // Drain skipped entries so the cumulative size cap still applies.
+          for await (const _piece of chunks) { /* discard */ }
+          continue;
+        }
+        await writePayloadEntry(flat, chunks);
       }
-      const target = path.join(binDir, name);
-      await fsp.writeFile(`${target}.tmp`, bytes);
-      // Windows refuses rename() onto an existing file; clear it first so a
-      // retry after a partial install can finish.
-      await fsp.rm(target, { force: true });
-      await fsp.rename(`${target}.tmp`, target);
-      // Linux/macOS need the executable bit; the shared libraries do not.
-      if (platform !== 'win32' && !/\.(so|dylib)(\.|$)/.test(name)) {
-        await fsp.chmod(target, 0o755);
+    } else {
+      const entries =
+        typeof archivePath === 'string'
+          ? readArchiveEntriesFromFile(archivePath, asset.kind)
+          : readArchiveEntries(buffer, asset.kind);
+      const files = flattenPayload(entries, asset.payloadDir);
+      for (const [name, bytes] of files) {
+        await writePayloadEntry(name, (async function* () { yield bytes; })());
       }
     }
   } catch (error) {
-    return failure('install-failed', `The engine files could not be written: ${error?.message ?? 'unknown error'}.`);
+    if (error?.code === 'corrupt-archive' || error?.code === 'duplicate-entry' ||
+        error?.code === 'unsupported-archive' || error?.code === 'archive-too-large') {
+      return failure('corrupt-archive', `The engine archive could not be read (${error.code}).`);
+    }
+    return failure('install-failed', `The engine files could not be written (${error?.code ?? error?.name ?? 'Error'}).`);
+  }
+
+  if (!written.includes(binaryName)) {
+    await Promise.all(writtenTargets.map((target) => fsp.rm(target, { force: true }).catch(() => {})));
+    return failure('corrupt-archive', `The engine archive did not contain ${binaryName}, so nothing was installed.`);
   }
 
   if (!hasEngineBinary(binDir, platform)) {
     return failure('install-failed', `The engine was unpacked but ${binaryName} is not usable.`);
   }
 
-  return { ok: true, files: [...files.keys()].sort(), binaryName };
+  return { ok: true, files: written.sort(), binaryName };
 }
 
 /**
@@ -525,6 +800,8 @@ export async function unpackEngineArchive({
  *                                      omitted means the honest CPU path
  * @param {Function} [options.fetchImpl] injected for tests
  * @param {(progress: object) => void} [options.onProgress]
+ * @param {AbortSignal} [options.signal] abort == cancel setup
+ * @param {number} [options.timeoutMs] inactivity timeout for the download
  * @returns {Promise<{ok: boolean, code?: string, message?: string,
  *                    version?: string, binDir?: string, bytes?: number,
  *                    sha256?: string, files?: string[], backend?: string,
@@ -538,6 +815,8 @@ export async function installEngineBinary({
   gpu = null,
   fetchImpl = globalThis.fetch,
   onProgress = null,
+  signal = null,
+  timeoutMs = ENGINE_DOWNLOAD_TIMEOUT_MS,
 } = {}) {
   if (typeof binDir !== 'string' || !binDir) return failure('invalid-argument', 'No engine directory was given.');
   if (typeof downloadsDir !== 'string' || !downloadsDir) {
@@ -547,59 +826,46 @@ export async function installEngineBinary({
   const selection = selectEngineAsset({ platform, arch, gpu });
   const asset = selection.asset;
   if (!asset) {
-    return failure(
-      selection.code ?? 'unsupported-platform',
-      `${selection.reason} Selah cannot install a ready-made engine on this computer; no manual file copying is required or supported.`
-    );
+    return failure(selection.code ?? 'unsupported-platform', selection.reason);
   }
   if (typeof fetchImpl !== 'function') {
     return failure('network-unavailable', 'This build cannot download the speech engine.');
   }
 
+  const cancelIfAborted = () =>
+    signal?.aborted ? failure('download-cancelled', 'The engine setup was cancelled.') : null;
+  const abortedBeforeDownload = cancelIfAborted();
+  if (abortedBeforeDownload) return abortedBeforeDownload;
+
   const url = engineAssetUrl(asset);
   const archivePath = path.join(downloadsDir, `${asset.file}.part`);
-  let buffer;
-
-  try {
-    await fsp.mkdir(downloadsDir, { recursive: true });
-    const response = await fetchImpl(url, { redirect: 'follow' });
-    if (!response || response.ok === false) {
-      return failure(
-        'download-failed',
-        `The engine download failed (HTTP ${response?.status ?? 'no response'}). Check the connection and try again.`
-      );
-    }
-    buffer = await readBody(response, { totalBytes: asset.bytes, onProgress });
-    await fsp.writeFile(archivePath, buffer);
-  } catch (error) {
+  const downloaded = await downloadEngineArchive({
+    url,
+    asset,
+    archivePath,
+    fetchImpl,
+    onProgress,
+    signal,
+    timeoutMs,
+  });
+  if (!downloaded.ok) return downloaded;
+  const abortedBeforeUnpack = cancelIfAborted();
+  if (abortedBeforeUnpack) {
     await fsp.rm(archivePath, { force: true }).catch(() => {});
-    return failure('download-failed', `The engine download failed: ${error?.message ?? 'unknown error'}.`);
-  }
-
-  if (!verifyEngineArchive(buffer, asset)) {
-    await fsp.rm(archivePath, { force: true }).catch(() => {});
-    return failure(
-      'digest-mismatch',
-      'The downloaded engine archive did not match its published checksum, so nothing was installed. Try again.'
-    );
+    return abortedBeforeUnpack;
   }
 
   const stagingDir = path.join(path.dirname(binDir), `.engine-staging-${randomUUID()}`);
   let unpacked;
   try {
-    unpacked = await unpackEngineArchive({ buffer, asset, binDir: stagingDir, platform });
+    unpacked = await unpackEngineArchive({ archivePath, asset, binDir: stagingDir, platform });
     if (!unpacked.ok) return unpacked;
 
-    const replaced = await replaceEngineDirectory({ stagingDir, binDir });
-    if (!replaced.ok) return replaced;
-
-    // The manifest is what lets a later setup run distinguish a verified CUDA
-    // install from an old CPU binary. A failed manifest write does not undo a
-    // working engine; it only means the next run treats the backend as
-    // unknown and stays on the CPU model.
-    let manifestWritten = false;
+    // Write the manifest into staging BEFORE swapping it in: a failed write
+    // must fail setup rather than silently leaving an unrecorded engine that
+    // would trigger repeated multi-hundred-megabyte downloads.
     try {
-      await writeEngineManifest(binDir, {
+      await writeEngineManifest(stagingDir, {
         backend: selection.backend,
         assetKey: selection.assetKey,
         version: ENGINE_RELEASE.version,
@@ -607,23 +873,43 @@ export async function installEngineBinary({
         gpuBackend: selection.gpuBackend,
         cudaVersion: detectedCudaVersion(gpu),
       });
-      manifestWritten = true;
-    } catch {
-      manifestWritten = false;
+    } catch (error) {
+      return failure(
+        'manifest-write-failed',
+        `The engine files could not be recorded (${error?.code ?? error?.name ?? 'Error'}). Try Set up Sermon Assist again.`
+      );
     }
+
+    const abortedBeforeSwap = cancelIfAborted();
+    if (abortedBeforeSwap) return abortedBeforeSwap;
+
+    const replaced = await replaceEngineDirectory({ stagingDir, binDir });
+    if (!replaced.ok) return replaced;
+
+    // The swap already succeeded on disk, so report ok:true honestly instead
+    // of claiming nothing was installed; preserve backupCleanup* and flag
+    // cancelledAfterSwap so callers (e.g. erase) can act on it.
+    const cancelledAfterSwap = Boolean(cancelIfAborted());
 
     return {
       ok: true,
       version: ENGINE_RELEASE.version,
       binDir,
-      bytes: buffer.byteLength,
-      sha256: asset.sha256,
+      bytes: downloaded.bytes,
+      sha256: downloaded.sha256,
       files: unpacked.files,
       backend: selection.backend,
       assetKey: selection.assetKey,
       assetFile: asset.file,
       cudaVersion: detectedCudaVersion(gpu),
-      manifestWritten,
+      manifestWritten: true,
+      ...(cancelledAfterSwap ? { cancelledAfterSwap: true } : {}),
+      ...(replaced.backupCleanupFailed
+        ? {
+            backupCleanupFailed: true,
+            backupCleanupCode: replaced.backupCleanupCode ?? null,
+          }
+        : {}),
       selection: {
         status: selection.status,
         code: selection.code,

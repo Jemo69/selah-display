@@ -37,11 +37,14 @@ describe('catalog-derived large model set', () => {
     expect(isLargeModel('large-v3')).toBe(true);
   });
 
-  it('treats absent evidence as CPU, never as an accelerator', () => {
+  it('keeps an unreported backend explicitly unknown and never claims CPU', () => {
     expect(normalizeBackend('CUDA')).toBe('cuda');
-    expect(normalizeBackend('unknown')).toBe('cpu');
+    expect(normalizeBackend('CPU')).toBe('cpu');
+    expect(normalizeBackend('unknown')).toBe('unknown');
+    expect(normalizeBackend(null)).toBe('unknown');
     expect(probeBackendOf(null)).toBe('cpu');
     expect(probeBackendOf({ available: false, backend: 'cuda' })).toBe('cpu');
+    expect(probeBackendOf({ available: true, backend: 'mystery' })).toBe('unknown');
   });
 });
 
@@ -51,8 +54,9 @@ describe('modelGuidance', () => {
     expect(guidance).toMatchObject({
       backend: 'cuda', status: 'gpu-candidate-eligible', largeCandidates: true, speedupClaimed: false,
     });
-    expect(guidance.reason).toMatch(/may be benchmarked/);
-    expect(guidance.reason).toMatch(/No speedup is claimed/);
+    expect(guidance.reason).toMatch(/may be tried/);
+    expect(guidance.reason).toMatch(/No speedup is assumed/);
+    expect(guidance.reason).not.toMatch(/\bRTF\b|\bWER\b|\bMiB\b/);
   });
 
   it('states the build gap for Vulkan and Metal instead of pretending an asset exists', () => {
@@ -62,10 +66,17 @@ describe('modelGuidance', () => {
     }
   });
 
-  it('keeps CPU benchmark-gated', () => {
+  it('keeps CPU models off in plain language', () => {
     const guidance = modelGuidance({ gpu: cpuProbe });
     expect(guidance).toMatchObject({ backend: 'cpu', status: 'cpu-benchmark-gated', largeCandidates: false });
-    expect(guidance.reason).toMatch(/benchmark-gated/);
+    expect(guidance.reason).toMatch(/keep up with live speech/);
+    expect(guidance.reason).not.toMatch(/\bRTF\b|\bWER\b/);
+  });
+
+  it('says the backend is unknown instead of claiming the engine reported CPU', () => {
+    const guidance = modelGuidance({ backend: 'mystery' });
+    expect(guidance).toMatchObject({ backend: 'unknown', label: 'Unknown', largeCandidates: false });
+    expect(guidance.reason).not.toMatch(/engine reported CPU/i);
   });
 });
 
