@@ -24,25 +24,33 @@ const commands = (replies) => async (command, args = []) => {
   return replies[key] ?? { ok: false, stdout: '', stderr: '' };
 };
 
-const SMI_QUERY = 'nvidia-smi --query-gpu=name,driver_version';
-const SMI_HEADER = 'nvidia-smi';
-const VULKANINFO = 'vulkaninfo --summary';
+const LINUX_SMI = '/usr/bin/nvidia-smi';
+const LINUX_VULKANINFO = '/usr/bin/vulkaninfo';
+const SMI_QUERY = `${LINUX_SMI} --query-gpu=name,driver_version`;
+const SMI_HEADER = LINUX_SMI;
+const VULKANINFO = `${LINUX_VULKANINFO} --summary`;
 
 describe('probeGpuCapabilities — detection matrix', () => {
-  it('reports CUDA with a driver-reported version when nvidia-smi answers', async () => {
+  it('reports CUDA only when the absolute vendor tool enumerates a GPU', async () => {
+    const calls = [];
     const gpu = await probeGpuCapabilities({
-      platform: 'win32',
+      platform: 'linux',
       arch: 'x64',
-      existsSyncImpl: noFiles,
-      execFileImpl: commands({
-        [SMI_QUERY]: { ok: true, stdout: 'NVIDIA GeForce RTX 4080, 551.23\n' },
-        [SMI_HEADER]: {
-          ok: true,
-          stdout: '| NVIDIA-SMI 551.23    Driver Version: 551.23    CUDA Version: 12.4 |\n',
-        },
-      }),
+      existsSyncImpl: (filePath) => filePath === LINUX_SMI,
+      execFileImpl: async (command, args = []) => {
+        calls.push(command);
+        const key = `${command}${args.length ? ` ${args[0]}` : ''}`;
+        return commands({
+          [SMI_QUERY]: { ok: true, stdout: 'NVIDIA GeForce RTX 4080, 551.23\n' },
+          [SMI_HEADER]: {
+            ok: true,
+            stdout: '| NVIDIA-SMI 551.23    Driver Version: 551.23    CUDA Version: 12.4 |\n',
+          },
+        })(command, args);
+      },
     });
 
+    expect(calls.every((cmd) => cmd.startsWith('/'))).toBe(true);
     expect(gpu.backend).toBe('cuda');
     expect(gpu.available).toBe(true);
     expect(gpu.backends.cuda).toMatchObject({
@@ -55,7 +63,7 @@ describe('probeGpuCapabilities — detection matrix', () => {
     expect(gpu.reason).toMatch(/12\.4/);
   });
 
-  it('distinguishes a driver file from a device report, and withholds a version', async () => {
+  it('does not report CUDA available from a driver file alone', async () => {
     const gpu = await probeGpuCapabilities({
       platform: 'linux',
       arch: 'x64',
@@ -63,17 +71,40 @@ describe('probeGpuCapabilities — detection matrix', () => {
       execFileImpl: noCommands,
     });
 
-    expect(gpu.backend).toBe('cuda');
+    expect(gpu.backend).toBe('cpu');
+    expect(gpu.available).toBe(false);
+    expect(gpu.backends.cuda.available).toBe(false);
     expect(gpu.backends.cuda.cudaVersion).toBeNull();
     expect(gpu.backends.cuda.evidence).toEqual(['driver-file:/dev/nvidia0']);
-    expect(gpu.reason).toMatch(/did not report a GPU or CUDA version/);
+    expect(gpu.backends.cuda.reason).toMatch(/no GPU was enumerated/);
   });
 
-  it('reports Vulkan when vulkaninfo enumerates and CUDA is absent', async () => {
+  it('honors %SystemRoot% for vendor tool and driver paths on Windows', async () => {
+    const rootSmi = 'D:\\Win\\System32\\nvidia-smi.exe';
+    const calls = [];
+    const gpu = await probeGpuCapabilities({
+      platform: 'win32',
+      arch: 'x64',
+      env: { SystemRoot: 'D:\\Win' },
+      existsSyncImpl: (filePath) => filePath === rootSmi,
+      execFileImpl: async (command, args = []) => {
+        calls.push(`${command}${args.length ? ` ${args[0]}` : ''}`);
+        return commands({
+          [`${rootSmi} --query-gpu=name,driver_version`]: { ok: true, stdout: 'RTX 4080, 551.23\n' },
+          [rootSmi]: { ok: true, stdout: 'CUDA Version: 13\n' },
+        })(command, args);
+      },
+    });
+    expect(calls).toContain(`${rootSmi} --query-gpu=name,driver_version`);
+    expect(calls.some((entry) => entry.startsWith('nvidia-smi'))).toBe(false);
+    expect(gpu.backends.cuda).toMatchObject({ available: true, cudaVersion: '13.0' });
+  });
+
+  it('reports Vulkan when the absolute vendor tool enumerates and CUDA is absent', async () => {
     const gpu = await probeGpuCapabilities({
       platform: 'linux',
       arch: 'x64',
-      existsSyncImpl: noFiles,
+      existsSyncImpl: (filePath) => filePath === LINUX_VULKANINFO,
       execFileImpl: commands({
         [VULKANINFO]: { ok: true, stdout: 'Instance Extensions: count = 3\nDevices: 1\n' },
       }),
@@ -94,9 +125,10 @@ describe('probeGpuCapabilities — detection matrix', () => {
       execFileImpl: noCommands,
     });
 
-    expect(gpu.backend).toBe('vulkan');
+    expect(gpu.backend).toBe('cpu');
+    expect(gpu.backends.vulkan.available).toBe(false);
     expect(gpu.backends.vulkan.evidence).toEqual([`vulkan-loader:${loader}`]);
-    expect(gpu.reason).toMatch(/loader alone is not a usable GPU/);
+    expect(gpu.backends.vulkan.reason).toMatch(/loader alone is not a usable GPU/);
   });
 
   it('detects macOS Metal but says a CLI build is still required', async () => {
@@ -150,6 +182,8 @@ describe('version parsing', () => {
     expect(compareCudaVersions('12.4', '11.8')).toBeGreaterThan(0);
     expect(compareCudaVersions('9.9', '11.8')).toBeLessThan(0);
     expect(compareCudaVersions('12.4', '12.4')).toBe(0);
+    expect(compareCudaVersions('13', '13.4')).toBeLessThan(0);
+    expect(compareCudaVersions('13', '13.0')).toBe(0);
     expect(compareCudaVersions('bogus', '12.4')).toBeNull();
   });
 });

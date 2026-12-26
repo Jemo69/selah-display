@@ -121,7 +121,7 @@ describe('selectEngineAsset — probe/selection matrix', () => {
       platform: 'win32', arch: 'x64', gpu: probe('cuda', { cudaVersion: '12.4' }, false),
     });
     expect(failed).toMatchObject({ status: 'cpu', backend: 'cpu', assetKey: 'win32-x64' });
-    expect(failed.reason).toMatch(/No GPU backend was detected/);
+    expect(failed.reason).not.toMatch(/CUDA|Vulkan|nvidia-smi/i);
   });
 
   it('falls back to CPU with a typed reason for Vulkan (no verified CLI archive)', () => {
@@ -130,7 +130,8 @@ describe('selectEngineAsset — probe/selection matrix', () => {
       ok: true, status: 'cpu-fallback', code: 'unsupported-backend-asset',
       backend: 'cpu', assetKey: 'win32-x64',
     });
-    expect(selected.reason).toMatch(/no verified Vulkan CLI archive/);
+    expect(selected.reason).toMatch(/ready-made engine/i);
+    expect(selected.reason).not.toMatch(/Vulkan|CLI|archive/i);
   });
 
   it('falls back to CPU for CUDA on Linux, where b5454 has no CUDA CLI', () => {
@@ -149,7 +150,8 @@ describe('selectEngineAsset — probe/selection matrix', () => {
     expect(selected).toMatchObject({
       ok: false, asset: null, status: 'unsupported', code: 'unsupported-platform',
     });
-    expect(selected.reason).toMatch(/xcframework, not a CLI/);
+    expect(selected.reason).toMatch(/ready-made engine/i);
+    expect(selected.reason).not.toMatch(/xcframework|CLI/i);
   });
 
   it('keeps the CPU path when no accelerator is reported', () => {
@@ -177,7 +179,8 @@ describe('installEngineBinary with a GPU probe', () => {
         },
       });
 
-      expect(result).toMatchObject({ ok: false, code: 'digest-mismatch' });
+      expect(result.ok).toBe(false);
+      expect(['size-mismatch', 'digest-mismatch']).toContain(result.code);
       expect(urls).toEqual([`${BASE}/whisper-bin-win-cuda-12.4.0-x64.zip`]);
       expect(fs.existsSync(path.join(tmp, 'bin'))).toBe(false);
     } finally {

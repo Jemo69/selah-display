@@ -49,6 +49,7 @@ const VC_RUNTIME_PATTERN = /(vcruntime140|msvcp140|msvcr(?:100|120|140)|api-ms-w
  * @returns {string}
  */
 export function vcRuntimeUrl(arch = process.arch) {
+  if (arch === 'arm64') return 'https://aka.ms/vs/17/release/vc_redist.arm64.exe';
   return arch === 'ia32'
     ? 'https://aka.ms/vs/17/release/vc_redist.x86.exe'
     : 'https://aka.ms/vs/17/release/vc_redist.x64.exe';
@@ -67,19 +68,31 @@ export function classifyBinaryFailure({ stderr = '', stdout = '', exitCode = 0, 
   if (DLL_NOT_FOUND_CODES.has(exitCode) || VC_RUNTIME_PATTERN.test(text)) {
     return {
       code: 'missing-vc-runtime',
+      missingRuntime: 'msvc-redistributable',
+      remedyCode: 'install-vc-runtime',
+      runtimeUrl: vcRuntimeUrl(arch),
       message:
-        'The speech engine is missing a Windows system component (the Microsoft Visual C++ Redistributable). ' +
-        `A technician can install it from ${vcRuntimeUrl(arch)}, then press Set up Sermon Assist again. ` +
-        'The Selah engine files are installed correctly; this is not a download problem.',
+        'The speech engine needs the Microsoft Visual C++ Runtime (Visual C++ Redistributable) ' +
+        'on Windows, which is not installed on this computer. Install it, then set up Sermon Assist ' +
+        'again. The engine files are installed correctly; this is not a download problem.',
     };
   }
 
-  // First non-empty line, path-trimmed and length-capped. `--help` cannot
-  // contain transcript text, so this is safe to show.
-  const detail = text
+  // First non-empty line, path- and URL-trimmed and length-capped. `--help`
+  // cannot contain transcript text, so stripping paths keeps this safe to show.
+  const rawLine = text
     .split(/\r?\n/)
     .map((line) => line.trim())
     .find(Boolean);
+  const detail = rawLine
+    ? rawLine
+        .replace(/https?:\/\/\S+/gi, '[url]')
+        .replace(/\\\\[^\s"':]+(?:[\\/][^\s"':]+)*(?:\s+[^\s"':\\/]*[\\/][^\s"':]+)*/g, '[path]')
+        .replace(/[A-Za-z]:[\\/][^\s"':]+(?:\s+[^\s"':\\/]*[\\/][^\s"':]+)*/g, '[path]')
+        .replace(/(?:\/[^\s"':]+)(?:\s+[^\s"':/]*\/[^\s"':]+)*/g, '[path]')
+        .replace(/\s+/g, ' ')
+        .trim()
+    : '';
   const suffix = detail ? ` (${detail.slice(0, 200)})` : '';
 
   return {
@@ -122,7 +135,7 @@ export function probeEngineBinary({
         code: 'binary-missing',
         message:
           'The speech engine is not installed. Open User Preferences → Experimental → ' +
-          'Live Sermon Assist and press Set up Sermon Assist.',
+          'Speech & AI and press Set up Sermon Assist.',
       });
       return;
     }
@@ -150,7 +163,7 @@ export function probeEngineBinary({
         code: 'spawn-failed',
         message:
           'The speech engine could not be started. Reinstall it from User Preferences → ' +
-          'Experimental → Live Sermon Assist.',
+          'Experimental → Speech & AI.',
       });
       return;
     }
@@ -170,8 +183,8 @@ export function probeEngineBinary({
         code: error?.code === 'ENOENT' ? 'binary-missing' : 'spawn-failed',
         message:
           error?.code === 'ENOENT'
-            ? 'The speech engine file is missing. Reinstall it from User Preferences → Experimental → Live Sermon Assist.'
-            : 'The speech engine could not be started. Reinstall it from User Preferences → Experimental → Live Sermon Assist.',
+            ? 'The speech engine file is missing. Reinstall it from User Preferences → Experimental → Speech & AI.'
+            : 'The speech engine could not be started. Reinstall it from User Preferences → Experimental → Speech & AI.',
       });
     });
 
@@ -198,7 +211,7 @@ export function probeEngineBinary({
         code: 'binary-hung',
         message:
           `The speech engine did not answer within ${Math.round(timeoutMs / 1000)} seconds. ` +
-          'Reinstall it from User Preferences → Experimental → Live Sermon Assist.',
+          'Reinstall it from User Preferences → Experimental → Speech & AI.',
       });
     }, timeoutMs);
     timer.unref?.();

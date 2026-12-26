@@ -45,6 +45,15 @@ const { autoUpdater } = updaterPkg;
 
 let cachedJoinCode = null;
 
+const SAFE_BIBLE_ID = /^[A-Za-z0-9._-]+$/;
+
+function resolveBibleFilePath(biblesDir, id) {
+  if (typeof id !== 'string' || !SAFE_BIBLE_ID.test(id) || id === '.' || id === '..') return null;
+  const root = path.resolve(biblesDir);
+  const filePath = path.resolve(root, `${id}.json`);
+  return filePath.startsWith(`${root}${path.sep}`) ? filePath : null;
+}
+
 // --- Separate thread for HTTP â main never blocks while Automation/HTTP is in flight ---
 let httpWorker = null;
 let httpSeq = 1;
@@ -154,7 +163,7 @@ function cacheBibleParsed(filePath, entry) {
     try {
       return {
         success: true,
-        httpUrl: `${backendBaseUrl}/mcp`,
+        httpUrl: `${backendBaseUrl()}/mcp`,
         stdioScriptPath: resolveProductionPath('server', 'mcp.js'),
       };
     } catch (error) {
@@ -316,6 +325,7 @@ function cacheBibleParsed(filePath, entry) {
   });
 
   ipcMain.handle('parse-lyrics-file', async (_event, payload = {}) => {
+    if (!isTrustedIpcSender(_event)) return untrustedIpcResponse('parse-lyrics-file');
     try {
       const { fileType = 'txt', path: filePath, rawText, enableSplitting, splitConfig, enableNormalGrouping } = payload || {};
       let content = typeof rawText === 'string' ? rawText : null;
@@ -704,6 +714,7 @@ function cacheBibleParsed(filePath, entry) {
   });
 
   ipcMain.handle('easyworship:open-folder', async (_event, { path: folderPath }) => {
+    if (!isTrustedIpcSender(_event)) return untrustedIpcResponse('easyworship:open-folder');
     try {
       await easyWorship.openFolder(folderPath);
       return { success: true };
@@ -1329,11 +1340,11 @@ function cacheBibleParsed(filePath, entry) {
 
   ipcMain.handle('bible:save', async (_event, { id, data }) => {
     if (!isTrustedIpcSender(_event)) return untrustedIpcResponse('bible:save');
+    const biblesDir = path.join(app.getPath('userData'), 'bibles');
+    const filePath = resolveBibleFilePath(biblesDir, id);
+    if (!filePath) return { success: false, error: 'Invalid Bible id' };
     try {
-      const biblesDir = path.join(app.getPath('userData'), 'bibles');
       await mkdir(biblesDir, { recursive: true });
-
-      const filePath = path.join(biblesDir, `${id}.json`);
       await writeFile(filePath, JSON.stringify(data, null, 2));
 
       return { success: true, path: filePath };
@@ -1394,9 +1405,10 @@ function cacheBibleParsed(filePath, entry) {
 
   ipcMain.handle('bible:delete', async (_event, { id }) => {
     if (!isTrustedIpcSender(_event)) return untrustedIpcResponse('bible:delete');
+    const biblesDir = path.join(app.getPath('userData'), 'bibles');
+    const filePath = resolveBibleFilePath(biblesDir, id);
+    if (!filePath) return { success: false, error: 'Invalid Bible id' };
     try {
-      const biblesDir = path.join(app.getPath('userData'), 'bibles');
-      const filePath = path.join(biblesDir, `${id}.json`);
       await unlink(filePath);
       return { success: true };
     } catch (error) {

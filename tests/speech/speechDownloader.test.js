@@ -31,13 +31,16 @@ import {
   createModelInstallManager,
   downloadModel,
   interpretResponse,
+  isAllowedRedirectUrl,
   listInstalledModels,
   listPartialDownloads,
   rangeRequestHeaders,
   readManifestSync,
   resolveDigestPolicy,
   resolveModelsDir,
+  verifyFileAt,
   verifyInstalledModel,
+  writeManifest,
 } from '../../main/speechDownloader.js';
 import { registerSpeechIpc, SPEECH_INVOKE_CHANNELS, SPEECH_EVENT_CHANNELS } from '../../main/speechIpc.js';
 
@@ -249,6 +252,17 @@ describe('speechDownloader pure decisions', () => {
     expect(payload).toMatchObject({ taskId: 'download:x', modelId: 'x' });
   });
 
+  it('restricts redirect targets to allowed HTTPS hosts', () => {
+    const initial = 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin';
+    expect(isAllowedRedirectUrl('https://cdn-lfs.hf.co/a.bin', initial)).toBe(true);
+    expect(isAllowedRedirectUrl('https://objects.githubusercontent.com/a.bin', initial)).toBe(true);
+    expect(isAllowedRedirectUrl('https://evil.example.com/a.bin', initial)).toBe(false);
+    expect(isAllowedRedirectUrl('http://huggingface.co/a.bin', initial)).toBe(false);
+    expect(isAllowedRedirectUrl('https://huggingface.co.evil.com/a.bin', initial)).toBe(false);
+    expect(isAllowedRedirectUrl('https://user:pass@hf.co/a.bin', initial)).toBe(false);
+    expect(isAllowedRedirectUrl('http://127.0.0.1:4321/model', 'http://127.0.0.1:4321/model')).toBe(true);
+  });
+
   it('derives the runtime models directory under userData, never the repo checkout', () => {
     const resolved = resolveModelsDir('/home/user/.config/Selah');
     expect(resolved).toBe(path.join('/home/user/.config/Selah', 'speech-engine', 'models'));
@@ -263,6 +277,82 @@ describe('speechDownloader pure decisions', () => {
     expect(source).not.toMatch(/\bcreateServer\b/);
     expect(source).not.toMatch(/\b\.listen\(/);
     expect(source).not.toMatch(/from ['"]electron['"]/);
+  });
+});
+
+describe('verifyFileAt — the verified gate', () => {
+  it('returns verified:false on pin-on-first-fetch so autoModel never trusts an unpinned download', async () => {
+    const modelsDir = makeModelsDir();
+    const model = makeModel('http://127.0.0.1:1/unused.bin');
+    const payload = payloadBytes(1024);
+    const filePath = partPathFor(modelsDir, model.fileName);
+    fs.writeFileSync(filePath, payload);
+
+    const verdict = await verifyFileAt({
+      model,
+      filePath,
+      manifest: { models: {} },
+      manifestPath: path.join(modelsDir, MANIFEST_FILE_NAME),
+      persistManifest: false,
+    });
+
+    expect(verdict).toMatchObject({
+      ok: true,
+      digestSource: 'pin-on-first-fetch',
+      digestVerified: false,
+      verified: false,
+    });
+  });
+
+  it('returns verified:true only when a real digest was compared', async () => {
+    const modelsDir = makeModelsDir();
+    const payload = payloadBytes(1024);
+    const model = makeModel('http://127.0.0.1:1/unused.bin', { sha256: sha256Of(payload) });
+    const filePath = partPathFor(modelsDir, model.fileName);
+    fs.writeFileSync(filePath, payload);
+
+    const verdict = await verifyFileAt({
+      model,
+      filePath,
+      manifest: { models: {} },
+      manifestPath: path.join(modelsDir, MANIFEST_FILE_NAME),
+      persistManifest: false,
+    });
+
+    expect(verdict).toMatchObject({
+      ok: true,
+      digestSource: 'catalog-sha256',
+      digestVerified: true,
+      verified: true,
+    });
+  });
+
+  it('closes the opened handle in finally when stat() throws', async () => {
+    const modelsDir = makeModelsDir();
+    const model = makeModel('http://127.0.0.1:1/unused.bin');
+    const close = vi.fn(async () => {});
+    const openSpy = vi.spyOn(fsp, 'open').mockResolvedValueOnce({
+      stat: async () => {
+        throw Object.assign(new Error('stat failed'), { code: 'EIO' });
+      },
+      close,
+    });
+    try {
+      const result = await downloadModel({
+        model,
+        modelsDir,
+        fetchImpl: async () => ({
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          body: new ReadableStream({ start: (controller) => controller.close() }),
+        }),
+      });
+      expect(result).toMatchObject({ ok: false, code: 'storage-error' });
+      expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+      openSpy.mockRestore();
+    }
   });
 });
 
@@ -353,10 +443,21 @@ describe('resumable download against a real loopback server', () => {
     expect(fs.existsSync(finalPathFor(modelsDir, model.fileName))).toBe(false);
     expect(requests[0].range).toBeNull();
 
+    // A normal interrupted download has ONLY `.part` — resume UI must see it.
+    expect(listPartialDownloads({ modelsDir, catalog: [model] })).toEqual([
+      {
+        id: model.id,
+        fileName: model.fileName,
+        receivedBytes: partialSize,
+        totalBytes: payload.length,
+      },
+    ]);
+
     const second = await downloadModel({ model, modelsDir, fetchImpl: globalThis.fetch });
     expect(second.ok).toBe(true);
     expect(second.resumed).toBe(true);
     expect(second.digestSource).toBe('pin-on-first-fetch');
+    expect(second.digestVerified).toBe(false);
     expect(requests[1].range).toBe(`bytes=${partialSize}-`);
 
     // Byte-identical, promoted out of .part, digest pinned in the manifest.
@@ -416,6 +517,35 @@ describe('resumable download against a real loopback server', () => {
     expect(requests).toEqual([`bytes=7-`, null]);
     expect(fs.readFileSync(finalPathFor(modelsDir, model.fileName))).toEqual(payload);
   });
+
+  it('re-issues the full download from zero when a 416 complete partial vanished from disk', async () => {
+    const payload = payloadBytes(32 * 1024);
+    const modelsDir = makeModelsDir();
+    const requests = [];
+    let partPath = null;
+    const server = await startServer((req, res) => {
+      requests.push(req.headers.range ?? null);
+      if (req.headers.range) {
+        // The server believes we have the whole file (416 == our offset),
+        // but the .part was deleted underneath us — claiming completion here
+        // would fail verification or fabricate a missing download.
+        fs.rmSync(partPath, { force: true });
+        res.writeHead(416, { 'content-range': `bytes */${payload.length}` });
+        res.end();
+        return;
+      }
+      res.writeHead(200, { 'content-length': String(payload.length) });
+      res.end(payload);
+    });
+    const model = makeModel(urlFor(server), { downloadBytes: payload.length });
+    partPath = partPathFor(modelsDir, model.fileName);
+    fs.writeFileSync(partPath, payload);
+
+    const result = await downloadModel({ model, modelsDir, fetchImpl: globalThis.fetch });
+    expect(result.ok).toBe(true);
+    expect(requests).toEqual([`bytes=${payload.length}-`, null]);
+    expect(fs.readFileSync(finalPathFor(modelsDir, model.fileName))).toEqual(payload);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -439,12 +569,13 @@ describe('failure taxonomy', () => {
     expect(result.ok).toBe(false);
     expect(result.code).toBe('digest-mismatch');
     expect(result.digestSource).toBe('catalog-sha1');
+    expect(result.digestVerified).toBe(true);
     expect(result.bytesReclaimed).toBe(payload.length);
     expect(fs.existsSync(partPathFor(modelsDir, model.fileName))).toBe(false);
     expect(fs.existsSync(finalPathFor(modelsDir, model.fileName))).toBe(false);
-    // The recovery path is in the message: the offline drop-in directory.
-    expect(result.message).toContain(modelsDir);
-    expect(result.message).toContain(model.fileName);
+    // Volunteer-facing messages contain no folder paths or drop-in jargon.
+    expect(result.message).not.toContain(modelsDir);
+    expect(result.message).not.toMatch(/drop-in|\.part|sha1|sha256|ggml-/i);
   });
 
   it('reports an HTTP error without leaving a partial behind', async () => {
@@ -459,7 +590,7 @@ describe('failure taxonomy', () => {
     expect(result.ok).toBe(false);
     expect(result.code).toBe('http-error');
     expect(result.status).toBe(503);
-    expect(result.message).toContain(modelsDir);
+    expect(result.message).not.toContain(modelsDir);
     expect(fs.existsSync(partPathFor(modelsDir, model.fileName))).toBe(false);
   });
 });
@@ -488,7 +619,11 @@ describe('verification and progress', () => {
     const overshoot = payloadBytes(8 * 1024 * 1024);
     const server = await startServer(async (req, res) => {
       res.writeHead(200);
-      await streamInChunks(res, overshoot, { chunkSize: 64 * 1024, delayMs: 0 });
+      // Send the declared 64 KB first, then pause so the client has written it
+      // before the overrun chunk arrives — makes bytesReclaimed observable.
+      res.write(overshoot.subarray(0, declared));
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      await streamInChunks(res, overshoot.subarray(declared), { chunkSize: 64 * 1024, delayMs: 0 });
     });
     const model = makeModel(urlFor(server), {
       sha256: sha256Of(overshoot),
@@ -504,6 +639,8 @@ describe('verification and progress', () => {
 
     expect(result.ok).toBe(false);
     expect(result.code).toBe('size-mismatch');
+    // The overrun cleanup must run ONCE and report the real reclaimed size.
+    expect(result.bytesReclaimed).toBe(declared);
 
     // The decisive assertion: the partial is gone, so the runaway stream
     // cannot have filled the disk.
@@ -536,6 +673,7 @@ describe('verification and progress', () => {
 
     expect(result.ok).toBe(true);
     expect(result.digestSource).toBe('catalog-sha256');
+    expect(result.digestVerified).toBe(true);
     expect(result.verified).toBe(true);
     expect(events.length).toBeGreaterThan(0);
     for (const event of events) {
@@ -563,10 +701,12 @@ describe('verification and progress', () => {
     const download = await downloadModel({ model, modelsDir, fetchImpl: globalThis.fetch });
     expect(download.ok).toBe(true);
     expect(download.digestSource).toBe('pin-on-first-fetch');
+    expect(download.digestVerified).toBe(false);
 
     const firstUse = await verifyInstalledModel({ model, modelsDir });
     expect(firstUse.ok).toBe(true);
     expect(firstUse.digestSource).toBe('recorded-sha256');
+    expect(firstUse.digestVerified).toBe(true);
 
     // Tamper with the installed file: reported, but never auto-deleted.
     const finalPath = finalPathFor(modelsDir, model.fileName);
@@ -575,8 +715,184 @@ describe('verification and progress', () => {
     expect(tampered.ok).toBe(false);
     expect(tampered.code).toBe('digest-mismatch');
     expect(tampered.scope).toBe('installed');
-    expect(tampered.message).toContain(modelsDir);
+    expect(tampered.message).not.toContain(modelsDir);
     expect(fs.existsSync(finalPath)).toBe(true);
+  });
+
+  it('records the final model filename in the manifest and result, never the .part name', async () => {
+    const payload = payloadBytes(16 * 1024);
+    const modelsDir = makeModelsDir();
+    const server = await startServer((req, res) => {
+      res.writeHead(200, { 'content-length': String(payload.length) });
+      res.end(payload);
+    });
+    const model = makeModel(urlFor(server), { sha256: sha256Of(payload) });
+
+    const result = await downloadModel({ model, modelsDir, fetchImpl: globalThis.fetch });
+    expect(result.ok).toBe(true);
+    expect(result.fileName).toBe(model.fileName);
+    expect(result.entry.fileName).toBe(model.fileName);
+    expect(result.fileName).not.toMatch(/\.part$/);
+    const manifest = readManifestSync(path.join(modelsDir, MANIFEST_FILE_NAME));
+    expect(manifest.models[model.id].fileName).toBe(model.fileName);
+  });
+
+  it('rechecks abort after hashing and never promotes the file if cancelled mid-verify', async () => {
+    const payload = payloadBytes(64 * 1024);
+    const modelsDir = makeModelsDir();
+    const server = await startServer((req, res) => {
+      res.writeHead(200, { 'content-length': String(payload.length) });
+      res.end(payload);
+    });
+    const model = makeModel(urlFor(server), { sha256: sha256Of(payload) });
+    const controller = new AbortController();
+    const realCreateReadStream = fs.createReadStream;
+    const spy = vi.spyOn(fs, 'createReadStream').mockImplementation((...args) => {
+      const stream = realCreateReadStream(...args);
+      stream.on('end', () => controller.abort());
+      return stream;
+    });
+
+    let result;
+    try {
+      result = await downloadModel({
+        model,
+        modelsDir,
+        fetchImpl: globalThis.fetch,
+        signal: controller.signal,
+      });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(result).toMatchObject({ ok: false, code: 'cancelled' });
+    expect(fs.existsSync(finalPathFor(modelsDir, model.fileName))).toBe(false);
+    expect(fs.existsSync(partPathFor(modelsDir, model.fileName))).toBe(false);
+    expect(readManifestSync(path.join(modelsDir, MANIFEST_FILE_NAME)).models[model.id]).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Integrity, concurrency and redirect hardening
+// ---------------------------------------------------------------------------
+
+describe('downloader integrity and concurrency', () => {
+  it('merges concurrent per-key manifest writes inside the serialized queue, never overwriting stale snapshots', async () => {
+    const modelsDir = makeModelsDir();
+    const manifestPath = path.join(modelsDir, MANIFEST_FILE_NAME);
+    const makeEntry = (id) => ({
+      fileName: `${id}.bin`,
+      bytes: 10,
+      sha1: null,
+      sha256: crypto.createHash('sha256').update(id).digest('hex'),
+      digestSource: 'catalog-sha256',
+      digestVerified: true,
+      source: 'download',
+      installedAt: 1,
+    });
+    // Pin model-0 first, capture that snapshot, then merge model-1..7 on top
+    // of it concurrently. A stale full-snapshot write would clobber pins made
+    // by other downloads; per-key writes preserve every one.
+    await writeManifest(manifestPath, { 'model-0': makeEntry('model-0') });
+    const staleManifest = readManifestSync(manifestPath);
+    expect(Object.keys(staleManifest.models)).toEqual(['model-0']);
+
+    await Promise.all([
+      ...Array.from({ length: 7 }, (_, i) =>
+        writeManifest(manifestPath, { [`model-${i + 1}`]: makeEntry(`model-${i + 1}`) })
+      ),
+      // A snapshot captured before the other writes must not erase them.
+      writeManifest(manifestPath, staleManifest.models),
+    ]);
+    const manifest = readManifestSync(manifestPath);
+    expect(Object.keys(manifest.models).sort()).toEqual(
+      Array.from({ length: 8 }, (_, i) => `model-${i}`).sort()
+    );
+  });
+
+  it('rejects an HTTP redirect to an arbitrary host before issuing the request', async () => {
+    const modelsDir = makeModelsDir();
+    const visited = [];
+    const server = await startServer((req, res) => {
+      visited.push(req.url);
+      res.writeHead(302, { location: 'https://evil.example.com/ggml-model.bin' });
+      res.end();
+    });
+    const fetchWithSpy = async (url, init) => {
+      visited.push(url);
+      return globalThis.fetch(url, init);
+    };
+    const model = makeModel(urlFor(server));
+    const result = await downloadModel({ model, modelsDir, fetchImpl: fetchWithSpy });
+    expect(result).toMatchObject({ ok: false, code: 'redirect-not-allowed' });
+    expect(visited.some((entry) => String(entry).includes('evil.example.com'))).toBe(false);
+  });
+
+  it('treats a 200 response with no body as a failure, never promoting an empty file', async () => {
+    const modelsDir = makeModelsDir();
+    const result = await downloadModel({
+      model: makeModel('https://huggingface.co/model'),
+      modelsDir,
+      fetchImpl: async () => ({ ok: true, status: 200, body: null }),
+    });
+    expect(result).toMatchObject({ ok: false, code: 'empty-response' });
+    expect(fs.existsSync(finalPathFor(modelsDir, 'ggml-test-model.bin'))).toBe(false);
+  });
+
+  it('computes the full total for a 206 without Content-Range total from its range length', async () => {
+    const payload = payloadBytes(24 * 1024);
+    const modelsDir = makeModelsDir();
+    const half = payload.length / 2;
+    const requests = [];
+    const server = await startServer((req, res) => {
+      requests.push(req.headers.range ?? null);
+      if (req.headers.range === `bytes=${half}-`) {
+        res.writeHead(206, {
+          'content-range': `bytes ${half}-${payload.length - 1}/*`,
+          'content-length': String(payload.length - half),
+        });
+        res.end(payload.subarray(half));
+        return;
+      }
+      res.writeHead(200, { 'content-length': String(half) });
+      res.end(payload.subarray(0, half));
+    });
+    const model = makeModel(urlFor(server), {
+      sha256: sha256Of(payload),
+      downloadBytes: 0, // force reliance on Content-Range / Content-Length
+    });
+    fs.writeFileSync(partPathFor(modelsDir, model.fileName), payload.subarray(0, half));
+
+    const result = await downloadModel({ model, modelsDir, fetchImpl: globalThis.fetch });
+    expect(requests).toEqual([`bytes=${half}-`]);
+    expect(result).toMatchObject({ ok: true, digestSource: 'catalog-sha256', digestVerified: true });
+    expect(fs.readFileSync(finalPathFor(modelsDir, model.fileName))).toEqual(payload);
+  });
+
+  it('does not record a digest pin when the final rename fails', async () => {
+    const payload = payloadBytes(16 * 1024);
+    const modelsDir = makeModelsDir();
+    const model = makeModel('https://huggingface.co/model', { sha256: null });
+    // A directory at the final path makes rename() fail after verification.
+    fs.mkdirSync(finalPathFor(modelsDir, model.fileName));
+    const result = await downloadModel({
+      model,
+      modelsDir,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-length': String(payload.length) }),
+        body: new ReadableStream({
+          start(controller) {
+            controller.enqueue(new Uint8Array(payload));
+            controller.close();
+          },
+        }),
+      }),
+    });
+    expect(result).toMatchObject({ ok: false, code: 'storage-error' });
+    expect(readManifestSync(path.join(modelsDir, MANIFEST_FILE_NAME)).models[model.id]).toBeUndefined();
+    expect(fs.existsSync(partPathFor(modelsDir, model.fileName))).toBe(false);
   });
 });
 
@@ -667,7 +983,7 @@ describe('model install manager', () => {
     expect(listPartialDownloads({ modelsDir, catalog: [model] })).toEqual([]);
 
     const verdict = await manager.verify(model.id);
-    expect(verdict).toMatchObject({ ok: true, verified: true, digestSource: 'pin-on-first-fetch' });
+    expect(verdict).toMatchObject({ ok: true, verified: false, digestSource: 'pin-on-first-fetch' });
     expect(fetchSpy).not.toHaveBeenCalled();
 
     // Second use verifies against the digest pinned by the first — still offline.
@@ -683,6 +999,63 @@ describe('model install manager', () => {
       code: 'unknown-model',
     });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('reports cancelled:false when cancel races a download that already settled', async () => {
+    const payload = payloadBytes(16 * 1024);
+    const modelsDir = makeModelsDir();
+    const server = await startServer((req, res) => {
+      res.writeHead(200, { 'content-length': String(payload.length) });
+      res.end(payload);
+    });
+    const model = makeModel(urlFor(server), { sha256: sha256Of(payload) });
+    let manager = null;
+    let cancelPromise = null;
+    const originalRename = fsp.rename;
+    const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation(async (...args) => {
+      const out = await originalRename(...args);
+      // The abort arrives only AFTER the final promotion succeeded.
+      if (args[1] === finalPathFor(modelsDir, model.fileName) && !cancelPromise) {
+        cancelPromise = manager.cancel(model.id);
+      }
+      return out;
+    });
+
+    let installResult;
+    try {
+      manager = createModelInstallManager({
+        modelsDir,
+        catalog: [model],
+        fetchImpl: globalThis.fetch,
+      });
+      installResult = await manager.install(model);
+      expect(installResult.ok).toBe(true);
+    } finally {
+      renameSpy.mockRestore();
+    }
+    expect(cancelPromise).not.toBeNull();
+    await expect(cancelPromise).resolves.toMatchObject({ ok: false, cancelled: false });
+    expect(fs.readFileSync(finalPathFor(modelsDir, model.fileName))).toEqual(payload);
+  });
+
+  it('never puts raw ggml-*.bin filenames into volunteer-facing select-model messages', async () => {
+    const modelsDir = makeModelsDir();
+    const model = makeModel('http://127.0.0.1:1/never-called', {
+      id: 'large-v3',
+      fileName: 'ggml-large-v3.bin',
+    });
+
+    const missing = await verifyInstalledModel({ model, modelsDir });
+    expect(missing).toMatchObject({ ok: false, code: 'model-not-installed' });
+    expect(missing.message).not.toMatch(/ggml-.*\.bin/i);
+
+    fs.writeFileSync(finalPathFor(modelsDir, model.fileName), 'not a model');
+    await writeManifest(path.join(modelsDir, MANIFEST_FILE_NAME), {
+      [model.id]: { sha256: '0'.repeat(64), fileName: model.fileName },
+    });
+    const bad = await verifyInstalledModel({ model, modelsDir });
+    expect(bad).toMatchObject({ ok: false, code: 'digest-mismatch' });
+    expect(bad.message).not.toMatch(/ggml-.*\.bin/i);
   });
 });
 
@@ -814,8 +1187,9 @@ describe('speech: IPC wiring (electron mocked, no network, no spawn)', () => {
   it('selecting a model that is not installed says so, naming the drop-in directory, offline', async () => {
     const verdict = await invoke('speech:select-model', { modelId: 'large-v3' });
     expect(verdict).toMatchObject({ ok: false, code: 'model-not-installed' });
-    expect(verdict.message).toContain(modelsDir);
-    expect(verdict.message).toContain('ggml-large-v3.bin');
+    expect(verdict.message).toMatch(/Set up Sermon Assist/);
+    expect(verdict.message).not.toContain(modelsDir);
+    expect(verdict.message).not.toMatch(/drop-in|ggml-|models/i);
   });
 
   it('cancelling a download that never started is a documented no-op', async () => {

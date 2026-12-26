@@ -45,11 +45,13 @@ function fallbackPaths(baseDir, provider) {
     return {
       secretPath: path.join(baseDir, 'speech-cloud-key.json'),
       keyPath: path.join(baseDir, 'speech-cloud-key.key'),
+      markerPath: path.join(baseDir, 'speech-cloud-key.source.json'),
     };
   }
   return {
     secretPath: path.join(baseDir, `speech-cloud-key-${provider}.json`),
     keyPath: path.join(baseDir, `speech-cloud-key-${provider}.key`),
+    markerPath: path.join(baseDir, `speech-cloud-key-${provider}.source.json`),
   };
 }
 
@@ -80,6 +82,13 @@ export function createSpeechCloudKeyStore({ keytar, configDir } = {}) {
 
   async function ensureDir() {
     await fs.mkdir(baseDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') {
+      try {
+        await fs.chmod(baseDir, 0o700);
+      } catch {
+        // Best-effort on filesystems without chmod.
+      }
+    }
   }
 
   async function loadKeytar() {
@@ -89,21 +98,65 @@ export function createSpeechCloudKeyStore({ keytar, configDir } = {}) {
       keytarModule = mod.default ?? mod;
     } catch (error) {
       keytarModule = null;
-      log.warn('Keytar unavailable, using encrypted fallback for cloud key:', error.message);
+      log.warn('Keytar unavailable, using encrypted fallback for cloud key:', error?.code ?? error?.name ?? 'Error');
     }
     return keytarModule;
+  }
+
+  async function chmodPrivate(target) {
+    if (process.platform === 'win32') return;
+    try {
+      await fs.chmod(target, 0o600);
+    } catch {
+      // Best-effort on filesystems without chmod.
+    }
+  }
+
+  /** Write a 0600 file atomically so a crash cannot leave a truncated secret. */
+  async function writePrivateAtomic(target, data) {
+    await ensureDir();
+    const tmp = `${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+    try {
+      await fs.writeFile(tmp, data, { mode: 0o600, flag: 'wx' });
+      await chmodPrivate(tmp);
+      await fs.rename(tmp, target);
+      await chmodPrivate(target);
+    } catch (error) {
+      await fs.rm(tmp, { force: true });
+      throw error;
+    }
+  }
+
+  /** Only written when keytar is present but refused a write; see save(). */
+  async function markFallbackAuthoritative(paths, provider) {
+    await writePrivateAtomic(
+      paths.markerPath,
+      `${JSON.stringify({ store: 'fallback', provider }, null, 2)}\n`
+    );
+  }
+
+  async function isFallbackAuthoritative(paths) {
+    try {
+      const contents = JSON.parse(await fs.readFile(paths.markerPath, 'utf8'));
+      return contents?.store === 'fallback';
+    } catch {
+      return false;
+    }
   }
 
   async function getFallbackKey(paths) {
     await ensureDir();
     try {
       const existing = await fs.readFile(paths.keyPath);
-      if (existing?.length === 32) return existing;
+      if (existing?.length === 32) {
+        await chmodPrivate(paths.keyPath);
+        return existing;
+      }
     } catch (error) {
-      if (error.code !== 'ENOENT') log.warn('Could not read cloud key encryption key:', error.message);
+      if (error.code !== 'ENOENT') log.warn('Could not read cloud key encryption key:', error?.code ?? error?.name ?? 'Error');
     }
     const key = crypto.randomBytes(32);
-    await fs.writeFile(paths.keyPath, key, { mode: 0o600 });
+    await writePrivateAtomic(paths.keyPath, key);
     return key;
   }
 
@@ -132,14 +185,13 @@ export function createSpeechCloudKeyStore({ keytar, configDir } = {}) {
       const contents = await fs.readFile(paths.secretPath, 'utf8');
       return JSON.parse(contents)?.ciphertext ?? null;
     } catch (error) {
-      if (error.code !== 'ENOENT') log.warn('Could not read cloud key fallback store:', error.message);
+      if (error.code !== 'ENOENT') log.warn('Could not read cloud key fallback store:', error?.code ?? error?.name ?? 'Error');
       return null;
     }
   }
 
   async function writeEncrypted(ciphertext, paths) {
-    await ensureDir();
-    await fs.writeFile(paths.secretPath, `${JSON.stringify({ ciphertext }, null, 2)}\n`, { mode: 0o600 });
+    await writePrivateAtomic(paths.secretPath, `${JSON.stringify({ ciphertext }, null, 2)}\n`);
   }
 
   /** Never returns the key to IPC callers; only the supervisor uses it. */
@@ -149,7 +201,9 @@ export function createSpeechCloudKeyStore({ keytar, configDir } = {}) {
 
     const paths = fallbackPaths(baseDir, provider);
     const keytar = await loadKeytar();
-    if (keytar) {
+    // If keytar refused a write and we fell back to encrypted storage, the
+    // fallback is authoritative: a stale old key in keytar must not resurrect.
+    if (keytar && !(await isFallbackAuthoritative(paths))) {
       try {
         const raw = await keytar.getPassword(SERVICE_NAME, provider);
         if (raw) {
@@ -157,7 +211,7 @@ export function createSpeechCloudKeyStore({ keytar, configDir } = {}) {
           return raw;
         }
       } catch (error) {
-        log.warn('Keytar read failed, checking encrypted fallback:', error.message);
+        log.warn('Keytar read failed, checking encrypted fallback:', error?.code ?? error?.name ?? 'Error');
       }
     }
 
@@ -171,7 +225,7 @@ export function createSpeechCloudKeyStore({ keytar, configDir } = {}) {
       cache.set(provider, key);
       return key;
     } catch (error) {
-      log.warn('Could not decrypt cloud key fallback:', error.message);
+      log.warn('Could not decrypt cloud key fallback:', error?.code ?? error?.name ?? 'Error');
       cache.set(provider, null);
       return null;
     }
@@ -190,31 +244,53 @@ export function createSpeechCloudKeyStore({ keytar, configDir } = {}) {
         throw new Error('API key must be a non-empty string');
       }
       const trimmed = key.trim();
-      cache.set(provider, trimmed);
+      const paths = fallbackPaths(baseDir, provider);
 
       const keytar = await loadKeytar();
       if (keytar) {
         try {
           await keytar.setPassword(SERVICE_NAME, provider, trimmed);
+          // A stale encrypted fallback must never resurrect an old key after
+          // the keychain was updated.
+          await Promise.all([
+            fs.rm(paths.secretPath, { force: true }),
+            fs.rm(paths.keyPath, { force: true }),
+            fs.rm(paths.markerPath, { force: true }),
+          ]);
+          cache.set(provider, trimmed);
           return;
         } catch (error) {
-          log.warn('Keytar write failed, persisting encrypted fallback:', error.message);
+          log.warn('Keytar write failed, persisting encrypted fallback:', error?.code ?? error?.name ?? 'Error');
         }
       }
-      const paths = fallbackPaths(baseDir, provider);
       await writeEncrypted(await encrypt(trimmed, paths), paths);
+      // When keytar exists but refused the write, mark the fallback as the
+      // authoritative store so cold-start read() does not prefer the old key.
+      if (keytar) await markFallbackAuthoritative(paths, provider);
+      // In-memory cache follows only a durable write.
+      cache.set(provider, trimmed);
     },
 
     async clear(provider = DEFAULT_PROVIDER) {
       assertProvider(provider);
-      cache.set(provider, null);
 
       const keytar = await loadKeytar();
+      let keytarFailure = null;
       if (keytar) {
         try {
-          await keytar.deletePassword(SERVICE_NAME, provider);
+          const deleted = await keytar.deletePassword(SERVICE_NAME, provider);
+          if (deleted !== true) {
+            // keytar returns false when nothing was deleted; verify before
+            // claiming the keychain is clear.
+            const remaining = await keytar.getPassword(SERVICE_NAME, provider);
+            if (remaining) {
+              cache.set(provider, remaining);
+              keytarFailure = 'still-present';
+            }
+          }
         } catch (error) {
-          log.warn('Keytar delete failed, clearing encrypted fallback:', error.message);
+          keytarFailure = 'error';
+          log.warn('Keytar delete failed:', error?.code ?? error?.name ?? 'Error');
         }
       }
       const paths = fallbackPaths(baseDir, provider);
@@ -223,7 +299,18 @@ export function createSpeechCloudKeyStore({ keytar, configDir } = {}) {
       await Promise.all([
         fs.rm(paths.secretPath, { force: true }),
         fs.rm(paths.keyPath, { force: true }),
+        fs.rm(paths.markerPath, { force: true }),
       ]);
+      if (keytarFailure) {
+        // Never cache 'null' for a key that may still be in the keychain.
+        if (keytarFailure === 'error') cache.delete(provider);
+        throw Object.assign(
+          new Error('The saved cloud key could not be deleted from the system keychain.'),
+          { code: 'cloud-key-clear-failed' }
+        );
+      }
+      // Cache is updated only once durable storage is actually clear.
+      cache.set(provider, null);
     },
   };
 }

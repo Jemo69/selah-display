@@ -59,8 +59,12 @@ export const COOLDOWN_MS = 30_000;
 export const DEFAULT_LIMITS = Object.freeze({
   /** Engine RSS as a fraction of total system memory. */
   memoryFraction: 0.6,
-  /** Engine CPU as a fraction of total system CPU (1.0 == all cores). */
-  cpuFraction: 1.6,
+  /**
+   * Engine CPU as a fraction of total system CPU (1.0 == all cores).
+   * A value above 1.0 is unreachable — total CPU across every core is 100% of
+   * the machine — so the ceiling would never trip even on a fully pinned box.
+   */
+  cpuFraction: 0.85,
   /** Absolute RSS floor in MB, for machines too small for the fraction. */
   memoryFloorMb: 1024,
   /** Absolute ceiling in MB, for machines with more RAM than the fraction allows. */
@@ -72,29 +76,58 @@ export const DEFAULT_LIMITS = Object.freeze({
  *
  * @param {object} [over] user overrides, each optional
  * @param {object} [machine] injectable `{ totalMemMb, cpuCount }` for tests
- * @returns {{memoryMb: number, cpuFraction: number, memoryMbFloor: number, memoryMbCeiling: number}}
+ * @returns {{memoryFraction: number, memoryMb: number, cpuFraction: number,
+ *            memoryMbByFraction: number, memoryMbFloor: number,
+ *            memoryMbCeiling: number, totalMemMb: number, cpuCount: number}}
  */
 export function resolveLimits(over = {}, machine = null) {
   const specs = machine ?? describeMachine();
   const fraction = clampPositive(over.memoryFraction, DEFAULT_LIMITS.memoryFraction);
   const cpu = Math.max(0.1, clampPositive(over.cpuFraction, DEFAULT_LIMITS.cpuFraction));
+  const floor = Math.max(0, Number.isFinite(over.memoryFloorMb) ? over.memoryFloorMb : DEFAULT_LIMITS.memoryFloorMb);
   const ceiling = Math.max(0, Number.isFinite(over.memoryCeilingMb) ? over.memoryCeilingMb : DEFAULT_LIMITS.memoryCeilingMb);
 
   // Whichever is SMALLER wins between the fraction and the ceiling, so a
   // generous ceiling cannot hand back an unsafe number on a huge machine, and
-  // a tiny fraction cannot starve a model on a huge machine either.
+  // a tiny fraction cannot starve a model on a huge machine either. The floor
+  // then raises a tiny machine's limit to something a real model can run in:
+  // 0.6 * 1024 MB = 614 MB would suspend almost every whisper build on boot.
   const byFraction = specs.totalMemMb * fraction;
-  const memoryMb = clampNumber(Math.min(byFraction, ceiling || byFraction), 64, Number.MAX_SAFE_INTEGER);
+  const memoryMb = clampNumber(
+    Math.max(floor, Math.min(byFraction, ceiling || byFraction)),
+    64,
+    Number.MAX_SAFE_INTEGER
+  );
 
   return {
+    // The UI computes the displayed percentage from this number; without it
+    // the panel showed "NaN%".
+    memoryFraction: fraction,
     memoryMb: Math.round(memoryMb),
     cpuFraction: cpu,
-    // Floors are reported so the UI can explain WHY a limit is what it is.
+    // Floors and ceilings are reported so the UI can explain WHY a limit is
+    // what it is.
     memoryMbByFraction: Math.round(byFraction),
+    memoryMbFloor: Math.round(floor),
     memoryMbCeiling: Math.round(ceiling),
     totalMemMb: Math.round(specs.totalMemMb),
     cpuCount: specs.cpuCount,
   };
+}
+
+/**
+ * The CPU ceiling in percent of one core's capacity, across ALL cores.
+ *
+ * `cpuFraction` is a fraction of total system CPU (1.0 == every core at 100%),
+ * while the supervisor's CPU sampler reports the engine tree in percent of
+ * one core (100 == one saturated core). On an 8-core machine, cpuFraction 0.85
+ * therefore means 0.85 * 8 * 100 = 680% of one core's capacity — reachable by
+ * a runaway engine, while a healthy 2-3 core load stays well under it.
+ */
+export function cpuLimitPercent(limits) {
+  const cpuCount = Math.max(1, numberOrNull(limits?.cpuCount) ?? describeMachine().cpuCount ?? 1);
+  const cpuFraction = Math.max(0.1, numberOrNull(limits?.cpuFraction) ?? DEFAULT_LIMITS.cpuFraction);
+  return cpuCount * 100 * cpuFraction;
 }
 
 /** The machine this is running on, in the units the limits use. */
@@ -135,14 +168,17 @@ export function evaluateSample(sample, limits) {
   const rssMb = numberOrNull(sample?.rssMb);
   const cpuPercent = numberOrNull(sample?.cpuPercent);
 
-  // A missing sample is NOT a passing sample. Reporting "within limits" for a
-  // machine that stopped answering is how a watchdog becomes decorative.
+  // Telemetry being unavailable is NOT a violation. On Windows and macOS real
+  // drivers omit memoryMb and CPU sampling returns null; treating "unknown" as
+  // "over" used to suspend and kill healthy engines ~4s after startup.
+  // Equally, "unknown" is not a passing sample: `observe` leaves the state
+  // untouched so it neither adds a strike nor counts as recovery.
   if (rssMb === null && cpuPercent === null) {
-    return { over: true, memory: false, cpu: false, unknown: true, rssMb, cpuPercent };
+    return { over: false, memory: false, cpu: false, unknown: true, rssMb, cpuPercent };
   }
 
   const memory = rssMb !== null && rssMb > limits.memoryMb;
-  const cpu = cpuPercent !== null && cpuPercent > limits.cpuFraction * 100;
+  const cpu = cpuPercent !== null && cpuPercent > cpuLimitPercent(limits);
   return { over: memory || cpu, memory, cpu, unknown: false, rssMb, cpuPercent };
 }
 
@@ -151,17 +187,16 @@ export function describeViolation(verdict, limits) {
   if (verdict.unknown) {
     return 'The engine stopped reporting its resource use, so it cannot be shown to be safe.';
   }
+  const cpuLimit = `${Math.round(cpuLimitPercent(limits))}% of total CPU`;
   if (verdict.memory && verdict.cpu) {
     return `The engine is using ${round1(verdict.rssMb)} MB of memory (limit ${limits.memoryMb} MB) and ${round1(
       verdict.cpuPercent
-    )}% CPU (limit ${Math.round(limits.cpuFraction * 100)}%).`;
+    )}% CPU (limit ${cpuLimit}).`;
   }
   if (verdict.memory) {
     return `The engine is using ${round1(verdict.rssMb)} MB of memory, over the ${limits.memoryMb} MB limit for this computer.`;
   }
-  return `The engine is using ${round1(verdict.cpuPercent)}% CPU, over the ${Math.round(
-    limits.cpuFraction * 100
-  )}% limit for this computer.`;
+  return `The engine is using ${round1(verdict.cpuPercent)}% CPU, over the ${cpuLimit} limit for this computer.`;
 }
 
 function round1(n) {
@@ -206,6 +241,12 @@ export function createGuardrail({ limits = null, strikes = STRIKE_LIMIT, recover
     observe(sample) {
       const verdict = evaluateSample(sample, resolved);
       state.lastVerdict = verdict;
+
+      // Unmeasurable telemetry is neutral: never a strike, never a recovery,
+      // never evidence that an over-limit engine has recovered.
+      if (verdict.unknown) {
+        return { action: 'none', status: state.status, message: state.lastMessage, verdict };
+      }
 
       if (state.status === 'suspended') {
         // Already down. Recovery requires BOTH a healthy sample and the
@@ -255,6 +296,22 @@ export function createGuardrail({ limits = null, strikes = STRIKE_LIMIT, recover
       const status = state.strikes > 0 ? 'warned' : 'ok';
       state.status = status;
       return { action: 'none', status, message: '', verdict };
+    },
+
+    /**
+     * Timer-based recovery: once the cooldown expires, clear the suspension
+     * even though the torn-down engine cannot produce recovery samples. The
+     * supervisor schedules this when it suspends; manual starts before the
+     * cooldown still hit `status === 'suspended'` and get the stored message.
+     */
+    checkRecovery() {
+      if (state.status !== 'suspended') {
+        return { action: 'none', status: state.status, message: state.lastMessage };
+      }
+      const cooled = state.suspendedAt === null || now() - state.suspendedAt >= COOLDOWN_MS;
+      if (!cooled) return { action: 'none', status: 'suspended', message: state.lastMessage };
+      state = { ...state, status: 'ok', strikes: 0, recoveries: 0, suspendedAt: null, overSince: null, lastMessage: '' };
+      return { action: 'resume', status: 'ok', message: '' };
     },
 
     /** Called after the caller actually suspended, so timing starts at the real event. */

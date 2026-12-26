@@ -1,6 +1,7 @@
 import path from 'path';
 import { fork, spawnSync } from 'child_process';
 import { resolveProductionPath } from './paths.js';
+import { backendBaseUrl } from './utils.js';
 import { app } from 'electron';
 import createMainLogger from './logger.js';
 
@@ -13,9 +14,9 @@ async function waitForBackendHealth(maxAttempts = 60, intervalMs = 500) {
 
   while (attempts < maxAttempts) {
     try {
-      const response = await fetch('http://127.0.0.1:4000/api/health/ready', {
+      const response = await fetch(`${backendBaseUrl()}/api/health/ready`, {
         method: 'GET',
-        timeout: 2000,
+        signal: AbortSignal.timeout(2000),
       });
 
       if (response.ok) {

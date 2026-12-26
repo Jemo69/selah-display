@@ -23,7 +23,14 @@ import {
 } from '../../src/speech/benchmark.js';
 
 /** A result with sensible defaults, so each test states only what it is about. */
-const result = (modelId, wer, rtf, extra = {}) => ({ modelId, wer, rtf, backend: 'Metal', ...extra });
+const result = (modelId, wer, rtf, extra = {}) => ({
+  modelId,
+  measured: true,
+  wer,
+  rtf,
+  backend: 'Metal',
+  ...extra,
+});
 
 // A realistic spread: large-v3 is the most accurate and too slow; turbo-q8_0 is
 // the sweet spot; turbo-q5_0 is faster but noticeably worse; base is the floor.
@@ -51,10 +58,12 @@ describe('RTF gate', () => {
     expect(passesRtfGate(null)).toBe(false);
   });
 
-  it('gatedResults keeps only comparable rows', () => {
+  it('gatedResults keeps only comparable rows and rejects unmeasured ones', () => {
     const gated = gatedResults([
       ...CATALOG_RESULTS,
       result('never-measured', 0.05, null),
+      result('claimed-not-measured', 0.01, 0.2, { measured: false }),
+      { modelId: 'missing-measured-flag', wer: 0.02, rtf: 0.2 },
       { modelId: 'no-wer', rtf: 0.3 },
       null,
     ]);
@@ -101,6 +110,18 @@ describe('recommendModel', () => {
     expect(recommendModel([]).modelId).toBeNull();
     expect(recommendModel(null).modelId).toBeNull();
     expect(recommendModel(undefined).reason).toMatch(/nothing has been benchmarked/i);
+  });
+
+  it('never recommends a row whose measured flag is not literal true', () => {
+    const decision = recommendModel([
+      result('fabricated', 0.001, 0.1, { measured: false }),
+      result('unflagged', 0.002, 0.1, { measured: undefined }),
+      result('actually-measured', 0.08, 0.3),
+    ]);
+    expect(decision.modelId).toBe('actually-measured');
+    expect(decision.rejected.map((row) => row.modelId)).toEqual(['fabricated', 'unflagged']);
+    expect(decision.rejected[0].reason).toMatch(/no real measurement/i);
+    expect(passesRtfGate(result('fabricated', 0.001, 0.1, { measured: false }))).toBe(false);
   });
 
   it('keeps the best model when nothing is faster within the margin', () => {
@@ -196,6 +217,7 @@ describe('detectThermalDecay', () => {
     expect(verdict.decayed).toBe(true);
     expect(verdict.ratio).toBeCloseTo(1.8, 5);
     expect(verdict.reason).toMatch(/slower/i);
+    expect(verdict.reason).not.toMatch(/minute/i);
   });
 
   it('does not flag a model that is uniformly slow', () => {
