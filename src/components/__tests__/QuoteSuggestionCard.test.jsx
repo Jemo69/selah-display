@@ -11,7 +11,7 @@
 import React from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import QuoteSuggestionCard from '../Speech/QuoteSuggestionCard';
 import useSpeechRuntimeStore from '../../context/SpeechRuntimeStore';
 import useHotkeysStore from '../../context/HotkeysStore';
@@ -163,6 +163,52 @@ describe('QuoteSuggestionCard', () => {
     // the card with no key at all.
     expect(DEFAULT_BINDINGS.quoteSendToNote).toBeTruthy();
     expect(DEFAULT_BINDINGS.quoteDismiss).toBeTruthy();
+  });
+
+  it('Alt+Q actually sends the quote to the running note', () => {
+    mountCard();
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'q',
+          code: 'KeyQ',
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    });
+
+    expect(useSpeechRuntimeStore.getState().note.content).toContain(QUOTE);
+    expect(screen.getByTestId('quote-notice')).toHaveTextContent(/added to your sermon note/i);
+  });
+
+  it('Alt+W actually dismisses the quote and records nothing in the note', () => {
+    mountCard();
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'w',
+          code: 'KeyW',
+          altKey: true,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    });
+
+    expect(useSpeechRuntimeStore.getState().dismissedQuotes).toContain(QUOTE);
+    expect(useSpeechRuntimeStore.getState().note.content).toBe('');
+  });
+
+  it('ignores non-string content instead of rendering an object as a quote', () => {
+    for (const bad of [{ text: QUOTE }, 42, ['a', 'b'], null]) {
+      const { container } = render(
+        <QuoteSuggestionCard darkMode={false} suggestion={{ type: 'quote', content: bad }} />
+      );
+      expect(container.firstChild).toBeNull();
+      cleanup();
+    }
   });
 
   it('survives a hotkey store that has not rehydrated', () => {

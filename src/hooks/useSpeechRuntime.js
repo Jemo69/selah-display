@@ -35,15 +35,119 @@ import useSpeechRuntimeStore, { gatePhrase } from '../context/SpeechRuntimeStore
 import { diagInfo, diagWarn } from '../utils/diagnosticsLog';
 import { DEFAULT_BINDINGS } from '../constants/hotkeyBindings';
 import { SPEECH_PROVIDERS } from 'shared/speech';
+
+/**
+ * The cloud lanes are not catalogue rows in SPEECH_PROVIDERS (that table holds
+ * local ASR engines). Both cloud drivers report wordTimestamps:false and
+ * biasSupport:false in their ready/health payloads, so give them the same
+ * explicit capability object rather than letting a missing catalog row turn
+ * every suggestion lane off.
+ */
+const CLOUD_PROVIDER_CAPABILITIES = Object.freeze({
+  openai: Object.freeze({ id: 'openai', wordTimestamps: false, biasSupport: false }),
+  openrouter: Object.freeze({ id: 'openrouter', wordTimestamps: false, biasSupport: false }),
+});
+
+/** Only an absolute https:// URL may be offered as an engine-remedy link. */
+export function safeRuntimeUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!/^https:\/\/[^\s<>"'`]+$/i.test(trimmed)) return null;
+  try {
+    const url = new URL(trimmed);
+    return url.protocol === 'https:' && url.hostname && !url.username && !url.password
+      ? trimmed
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+let lastRuntimeUrl = null;
+const runtimeUrlListeners = new Set();
+
+/** The safe remedy link carried by the most recent engine error, if any. */
+export const getLastRuntimeUrl = () => lastRuntimeUrl;
+
+/** Subscribe to remedy-link changes (used by the rail's error banner). */
+export function subscribeRuntimeUrl(listener) {
+  if (typeof listener !== 'function') return () => {};
+  runtimeUrlListeners.add(listener);
+  return () => runtimeUrlListeners.delete(listener);
+}
+
+export function setLastRuntimeUrl(raw) {
+  const next = safeRuntimeUrl(raw);
+  if (next === lastRuntimeUrl) return;
+  lastRuntimeUrl = next;
+  for (const listener of runtimeUrlListeners) {
+    try {
+      listener(next);
+    } catch {
+      // One bad subscriber must not break the error path.
+    }
+  }
+}
+
+/**
+ * Confirmed erase, renderer half. Main deletes files on disk but cannot reach
+ * the renderer's microphone tracks, its WebSocket, or its stores. Call this
+ * BEFORE reporting erase success so no audio keeps streaming to a remote
+ * engine and no stale health/error/link/transcript state survives the erase.
+ * `clearBenchmarkResults()` is called by the erase card itself (which owns the
+ * honesty check on persisted benchmark rows).
+ */
+export function teardownSpeechSessionForErase() {
+  stopAllSpeechCapture();
+  const store = useSpeechStore.getState();
+  store.setStatus('idle');
+  store.setHealth(null);
+  store.setLastError(null);
+  store.setVad(null);
+  store.setNetworkToken(null);
+  store.setBenchmarkRunning(null);
+  store.consumeAutoStart();
+  useSpeechRuntimeStore.getState().reset();
+  setLastRuntimeUrl(null);
+}
+
+const STATUS_REASON_SENTENCES = Object.freeze({
+  'crash-loop': 'The speech engine crashed repeatedly and was stopped. Set up Sermon Assist again before resuming.',
+  'health-lost': 'The speech engine stopped responding. Stop and resume Sermon Assist to reconnect.',
+  'resource-limit': 'The speech engine exceeded this computer’s resource limits. Check available memory and try again.',
+  'incompatible-api': 'The speech engine’s protocol does not match this app. Set up Sermon Assist again.',
+  'respawn-failed': 'The speech engine could not be restarted. Set up Sermon Assist again.',
+  'startup-failed': 'The speech engine failed to start. Set up Sermon Assist again.',
+  'startup-timeout': 'The speech engine took too long to start. Stop and resume Sermon Assist to try again.',
+  'remote-stopped': 'The speech engine stopped. Resume Sermon Assist to reconnect.',
+});
+
+const isHumanSentence = (text) =>
+  typeof text === 'string' && text.trim().length > 0 && /[.!?]/.test(text);
+
+/**
+ * Turn a `speech:status` reason into a sentence the operator can act on.
+ * Main emits machine tokens ('resource-limit', 'crash-loop', 'health-lost',
+ * 'remote-stopped'); rendering one verbatim clobbers the human remedy sentence
+ * already delivered on `speech:error` (e.g. the VC++ runtime download link).
+ */
+export function errorSentenceFromStatus(reason, existingError = null) {
+  const trimmed = typeof reason === 'string' ? reason.trim() : '';
+  const preserved = isHumanSentence(existingError) ? existingError.trim() : null;
+  if (isHumanSentence(trimmed)) return trimmed;
+  return preserved ?? STATUS_REASON_SENTENCES[trimmed] ?? 'The speech engine reported a problem.';
+}
 import { getBibleVerseText } from 'shared/bible';
+import { stopAllSpeechCapture } from './useAudioCapture';
 import { onRemoteEngineMessage } from '../speech/engineTransport';
+import { recordTuningEvent } from '../speech/tuningData.js';
 import { splitBibleTextIntoSlides, resolveBibleGeometry } from '../utils/bibleSplitter';
 import {
   clearsSuggestionFloor,
   detectVerseFromSegment,
   findLane,
   gateSegment,
-  isCannedEngine,
+  isRealEngine,
   lanesForCapabilities,
   lanesWithQuote,
   rankNextLyric,
@@ -78,9 +182,10 @@ export function useSpeechRuntime(enabled = false) {
       const store = useSpeechRuntimeStore.getState();
       if (message.t === 'final') {
         store.pushSegment(message);
-        // A final is proof the engine recovered; a stale error banner must
-        // not outlive the condition it described.
+        // A final is proof the engine recovered; a stale error banner and its
+        // remedy link must not outlive the condition they described.
         useSpeechStore.getState().setLastError(null);
+        setLastRuntimeUrl(null);
         diagInfo('sermon-assist', 'final received', {
           sessionId: message.sessionId,
           tStartMs: message.tStartMs,
@@ -123,6 +228,9 @@ export function useSpeechRuntime(enabled = false) {
           ? payload.message
           : 'The speech engine reported a problem.'
       );
+      // A probe failure carries a safe remediation link (e.g. the VC++
+      // Redistributable download). Keep it beside the sentence, never in it.
+      setLastRuntimeUrl(payload.runtimeUrl ?? null);
       if (payload.fatal === true) store.setStatus('error');
       if (payload.sessionId) {
         recordTuningEvent(payload.sessionId, { type: 'engine_error', code: payload.code });
@@ -205,6 +313,100 @@ export function useSpeechRuntime(enabled = false) {
 
     return typeof unsubscribe === 'function' ? unsubscribe : undefined;
   }, [enabled]);
+
+  // Supervisor lifecycle (`speech:status`). The IPC relay can announce that the
+  // engine stopped, respawned, or errored even while the renderer's local
+  // `status` still says 'listening' and PCM frames are being dropped. Surface
+  // that disconnect instead of leaving a green Listening chip on a dead engine.
+  useEffect(() => {
+    if (!enabled) return undefined;
+    const bridge = typeof window === 'undefined' ? null : window.electronAPI?.speech;
+    const detach = [];
+
+    const handleStatus = (payload) => {
+      if (!payload || typeof payload !== 'object') return;
+      const store = useSpeechStore.getState();
+      const status = payload.status;
+      const reason = typeof payload.reason === 'string' ? payload.reason : '';
+      if (status === 'error') {
+        store.setStatus('error');
+        store.setLastError(errorSentenceFromStatus(reason, store.lastError));
+        useSpeechRuntimeStore.getState().reset();
+      } else if (status === 'idle' && /remote-connected/i.test(reason)) {
+        // A remote engine connected after an earlier failed start: the old
+        // error banner and its remedy link described a different attempt.
+        store.setStatus('idle');
+        store.setLastError(null);
+        setLastRuntimeUrl(null);
+      } else if (status === 'idle' && /stopped|erased|disconnected|failed/i.test(reason)) {
+        // A bare 'idle' during the start handshake is normal and must not
+        // clobber a live listening state; a stop/disconnect reason is not.
+        const previousError = store.lastError;
+        store.setStatus('idle');
+        store.setLastError(errorSentenceFromStatus(reason, previousError));
+        store.setHealth(null);
+        // A preserved human sentence (e.g. the VC++ runtime remedy) keeps its
+        // link beside it; a machine-token/generic sentence gets no stale link.
+        if (!isHumanSentence(previousError)) setLastRuntimeUrl(null);
+        useSpeechRuntimeStore.getState().reset();
+      } else if (status === 'starting' && store.status === 'error') {
+        store.setStatus('starting');
+        store.setLastError(null);
+        setLastRuntimeUrl(null);
+      } else if (status === 'listening' || status === 'transcribing') {
+        store.setStatus(status);
+      }
+    };
+
+    if (bridge && typeof bridge.onStatus === 'function') {
+      const unsubscribe = bridge.onStatus(handleStatus);
+      if (typeof unsubscribe === 'function') detach.push(unsubscribe);
+    }
+    if (!bridge || typeof bridge.onHealth !== 'function') {
+      // Remote engines have no supervisor IPC; their WS status is carried in
+      // validated contract messages (error / ready / stats).
+      detach.push(
+        onRemoteEngineMessage((message) => {
+          if (message?.t === 'error') {
+            handleStatus({ status: 'error', reason: message.message });
+          }
+        })
+      );
+    }
+
+    return () => {
+      for (const off of detach) off();
+    };
+  }, [enabled]);
+
+  // A transcript tail belongs to ONE engine session. Discard it when capture
+  // stops, when the feature is turned off, or when the engine/mode/location
+  // changes — otherwise canned TEST segments survive a TEST→Live switch and
+  // surface as verse suggestions attributed to the real engine.
+  useEffect(() => {
+    if (!enabled) {
+      useSpeechRuntimeStore.getState().reset();
+      return undefined;
+    }
+    let previous = useSpeechStore.getState();
+    const unsubscribe = useSpeechStore.subscribe((state) => {
+      const liveStatus = ['starting', 'listening', 'transcribing'];
+      const stopped = liveStatus.includes(previous.status) && !liveStatus.includes(state.status);
+      const configChanged =
+        previous.engineMode !== state.engineMode ||
+        previous.providerId !== state.providerId ||
+        previous.where !== state.where ||
+        previous.cloudProviderId !== state.cloudProviderId;
+      if (stopped || configChanged) {
+        useSpeechRuntimeStore.getState().reset();
+      }
+      previous = state;
+    });
+    return () => {
+      unsubscribe();
+      useSpeechRuntimeStore.getState().reset();
+    };
+  }, [enabled]);
 }
 
 /** The display half of the runtime state (segments + the provisional partial). */
@@ -225,14 +427,33 @@ export const transcriptOf = (state) => ({
  * capabilities reported" with every lane off and a stated reason — never
  * silently off (decision D11).
  *
- * @param {{where?: string, providerId?: string, cloudProviderId?: string}} speech
+ * @param {{where?: string, providerId?: string, cloudProviderId?: string,
+ *          quoteProviderId?: string, quoteConsented?: boolean,
+ *          quoteKeyReady?: boolean}} speech
+ * @param {object|null} [health] latest `speech:health` payload; explicit boolean
+ *   capabilities reported by the live engine override the static catalog.
  * @returns {Array<{id, enabled, degraded, reason}>}
  */
-export function capabilitiesForProviderId(speech = {}) {
+export function capabilitiesForProviderId(speech = {}, health = speech?.health ?? null) {
   const { where, providerId, cloudProviderId, quoteProviderId, quoteConsented, quoteKeyReady } = speech;
-  const id = where === 'local' ? providerId : cloudProviderId;
-  const provider = id
-    ? SPEECH_PROVIDERS.find((candidate) => candidate && candidate.id === id) ?? null
+  // 'local' AND 'network' both run a local/remote ASR provider; only 'cloud'
+  // selects from the cloud-provider table.
+  const id = where === 'cloud' ? cloudProviderId : providerId;
+  const catalogProvider = where === 'cloud'
+    ? CLOUD_PROVIDER_CAPABILITIES[id] ?? null
+    : id
+      ? SPEECH_PROVIDERS.find((candidate) => candidate && candidate.id === id) ?? null
+      : null;
+  const provider = catalogProvider
+    ? {
+        ...catalogProvider,
+        ...(typeof health?.wordTimestamps === 'boolean'
+          ? { wordTimestamps: health.wordTimestamps }
+          : {}),
+        ...(typeof health?.biasSupport === 'boolean'
+          ? { biasSupport: health.biasSupport }
+          : {}),
+      }
     : null;
   // The quote lane is composed on rather than folded into
   // `lanesForCapabilities`, because whether it runs is a CONSENT question and
@@ -292,24 +513,24 @@ export function deriveSuggestions({
   // previous behaviour and a safe default.
   locale = null,
 } = {}) {
-  // Canned output may never become a sendable card. The fake engine ignores
-  // the audio bytes and replays a fixed sentence, but it passes every
-  // downstream gate cleanly — it is not noisy, not repetitive, and its
-  // confidence is the number the fake engine chose. So without this check a
-  // canned "John 3:16" would render as a high-confidence, correctly-formatted
-  // verse card one tap from the sanctuary screens.
-  //
-  // `gateReason` stays '' here on purpose: nothing about this segment was
-  // rejected by a hallucination gate. The UI reports the engine itself, via
-  // engineModeLabel(), not a fabricated gate phrase.
-  if (isCannedEngine(health)) return { lyric: null, verse: null, note: null, gateReason: '' };
-
   const latest = segments.length > 0 ? segments[segments.length - 1] : null;
   const gate = latest ? gateSegment(latest) : { ok: true, reason: '' };
   const gateReason = gate.ok ? '' : gatePhrase(gate.reason);
 
   // Gate failure blanks every lane — that is the whole contract.
-  if (!gate.ok) return { lyric: null, verse: null, note: null, gateReason };
+  if (!gate.ok) return { lyric: null, verse: null, note: null, quote: null, gateReason };
+
+  // Canned OR unproven engine output may never become a sendable card. The
+  // fake engine ignores the audio bytes and replays a fixed sentence, but it
+  // passes every downstream gate cleanly — it is not noisy, not repetitive,
+  // and its confidence is the number the fake engine chose. Failing closed on
+  // absent/unknown health too means a session whose engine has not proved a
+  // real backend cannot put a card one tap from the sanctuary screens.
+  //
+  // `gateReason` stays '' here on purpose: nothing about this segment was
+  // rejected by a hallucination gate. The UI reports the engine itself, via
+  // engineModeLabel(), not a fabricated gate phrase.
+  if (!isRealEngine(health)) return { lyric: null, verse: null, note: null, quote: null, gateReason };
 
   const transcript = latest && typeof latest.text === 'string' ? latest.text : '';
   // Verse detection needs the recent TAIL, not only the newest sentence. A
@@ -317,8 +538,13 @@ export function deriveSuggestions({
   // next final the reference is no longer in `latest`, so using `latest` alone
   // made the card unreachable exactly when the reading started. The worker
   // already searches this same tail; this keeps detectors 1/2 aligned with it.
+  // Only segments that cleared the hallucination gates may feed detection.
+  // A gate-discarded sentence ("Thank you. Thank you. Thank you.") that
+  // happened to contain a reference must not resurrect as a verse card on the
+  // next passing segment through the tail.
   const detectionTail = segments
-    .map((segment) => (segment && typeof segment.text === 'string' ? segment.text : ''))
+    .filter((segment) => segment && gateSegment(segment).ok)
+    .map((segment) => (typeof segment.text === 'string' ? segment.text : ''))
     .join(' ')
     .slice(-600);
   const lyricLane = findLane(lanes, 'lyric');

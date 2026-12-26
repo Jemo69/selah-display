@@ -157,13 +157,14 @@ describe('normalizeSpokenReference: pass-through and negatives', () => {
   });
 });
 
-describe('parseReference: chapter-only becomes verse 1 (plan: Psalm 23:1)', () => {
-  it('chapter only -> verse 1', () => {
+describe('parseReference: chapter-only never invents verse 1', () => {
+  it('chapter only -> verse: null, chapterOnly: true', () => {
     expect(parseReference('Psalm 23', isCanonical)).toMatchObject({
       bookPart: 'Psalm',
       chapter: 23,
-      verse: 1,
+      verse: null,
       endVerse: null,
+      chapterOnly: true,
     });
   });
 

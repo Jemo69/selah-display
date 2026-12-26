@@ -88,7 +88,7 @@ function isResult(value) {
  * @returns {boolean}
  */
 export function passesRtfGate(result) {
-  if (!isResult(result)) return false;
+  if (!isResult(result) || result.measured !== true) return false;
   const rtf = typeof result.rtf === 'number' ? result.rtf : null;
   if (rtf === null || !Number.isFinite(rtf) || rtf <= 0) return false;
   return rtf < THRESHOLDS.RTF_GATE;
@@ -102,7 +102,7 @@ export function passesRtfGate(result) {
  */
 export function gatedResults(results) {
   return (Array.isArray(results) ? results : []).filter((result) => {
-    if (!isResult(result)) return false;
+    if (!isResult(result) || result.measured !== true) return false;
     if (typeof result.wer !== 'number' || !Number.isFinite(result.wer)) return false;
     return passesRtfGate(result);
   });
@@ -157,7 +157,12 @@ export function recommendModel(results, options = {}) {
   // left to wonder.
   const rejected = [];
   for (const result of all) {
-    if (typeof result.wer !== 'number' || !Number.isFinite(result.wer)) {
+    if (result.measured !== true) {
+      rejected.push({
+        modelId: result.modelId,
+        reason: 'No real measurement was recorded for this model, so it cannot be recommended.',
+      });
+    } else if (typeof result.wer !== 'number' || !Number.isFinite(result.wer)) {
       rejected.push({
         modelId: result.modelId,
         reason: 'No usable word error rate was measured for this model.',
@@ -294,7 +299,7 @@ export function detectThermalDecay(result, options = {}) {
   return {
     decayed: true,
     ratio,
-    reason: `The last third of the run was ${ratio.toFixed(2)}x slower than the first. A model that passes a short test and then decays will fail partway through a service — expect it to fall behind around minute ${Math.round(25 * threshold)} of a long one.`,
+    reason: `The last third of the run was ${ratio.toFixed(2)}x slower than the first. A model that passes a short test and then slows down this much can fall behind partway through a long service.`,
   };
 }
 

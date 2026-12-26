@@ -21,6 +21,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { SAMPLE_RATE, SAMPLES_PER_FRAME } from 'shared/speech';
 import useSpeechStore from '../context/SpeechStore';
 import { useAudioDevices } from './useAudioDevices';
 import { loadPcmWorklet, createCaptureGraph } from '../workers/pcmCapture';
@@ -29,6 +30,41 @@ import { diagInfo } from '../utils/diagnosticsLog';
 
 /** The app-wide engine transport: one engine session, one socket. */
 const engineTransport = getEngineTransport();
+
+/**
+ * Which hook instance OWNS the shared engine session. Mounting a second
+ * useAudioCapture (e.g. the picker inside User Preferences) must never tear
+ * down the rail's live engine on unmount. Ownership is claimed only by the
+ * instance whose arm() actually started the engine, and released on its own
+ * teardown/stop.
+ */
+let captureOwner = null;
+
+/**
+ * Live owning capture instances' synchronous teardowns, keyed by their ref so
+ * a callback can always reach the current closure. A confirmed erase calls
+ * stopAllSpeechCapture() from settings — outside any capture component — and
+ * must be able to stop the microphone tracks immediately.
+ */
+const activeCaptureTeardowns = new Set();
+
+/**
+ * Immediately stop every live microphone capture and the shared engine
+ * transport (socket + engine process), synchronously for the audio side.
+ * Used by the confirmed erase path; never opens or requests a device.
+ */
+export function stopAllSpeechCapture() {
+  for (const teardownRef of [...activeCaptureTeardowns]) {
+    try {
+      teardownRef.current?.({ immediate: true });
+    } catch {
+      /* one broken instance must not leave another live */
+    }
+  }
+  // Even with no mounted capture hook (or a session owned by another path),
+  // the transport may hold a remote WebSocket; abort() is idempotent.
+  void engineTransport.abort();
+}
 
 /** Smoothing for the VU meter: fast attack, slow release. */
 const LEVEL_ATTACK = 0.4;
@@ -89,15 +125,19 @@ const resolveDeviceId = (enumerated, wantedId) => {
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * @param {{onFrame?: Function, onMeter?: Function,
+ * @param {{onFrame?: Function, onMeter?: Function, ownsEngine?: boolean,
  *          devices?: ReturnType<typeof useAudioDevices>}} [options]
  *   onFrame — receives { pcm, samples, rms, peak, clipped } per 100 ms frame.
  *             Never forwarded anywhere else (Phase 2 wires the transport).
+ *   ownsEngine — false for secondary surfaces (e.g. the Settings picker);
+ *             only an owning instance may stop the shared engine.
  *   devices — optional shared useAudioDevices instance (the picker passes
  *             its own so arming does not re-run the permission probe).
  */
 export function useAudioCapture(options = {}) {
-  const { onFrame, onMeter, devices: externalDevices } = options;
+  const { onFrame, onMeter, ownsEngine = true, devices: externalDevices } = options;
+  const ownsEngineRef = useRef(ownsEngine);
+  ownsEngineRef.current = ownsEngine;
 
   const onFrameRef = useRef(onFrame);
   onFrameRef.current = onFrame;
@@ -116,16 +156,24 @@ export function useAudioCapture(options = {}) {
   const [capturing, setCapturing] = useState(false);
   const [testing, setTesting] = useState(false);
   const [muted, setMuted] = useState(false);
+  const selectedSourceId = useSpeechStore((state) => state.audio.sourceId);
 
   // Exactly one capture session at a time: arming stops any self-test, and
   // a self-test is refused while armed. One stream/context/graph triple
   // means one teardown path to get right.
+  const ownerToken = useRef(Symbol('speech-capture'));
   const streamRef = useRef(null);
   const contextRef = useRef(null);
   const graphRef = useRef(null);
   const busyRef = useRef(false);
+  const armPromiseRef = useRef(null);
   const capturingRef = useRef(false);
   const testingRef = useRef(false);
+  const mutedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const armedSourceIdRef = useRef(null);
+  /** Bumped by every release/teardown; invalidates in-flight async arms. */
+  const cancelRef = useRef(0);
   const testTimerRef = useRef(null);
   const teardownRef = useRef(() => {});
 
@@ -155,6 +203,8 @@ export function useAudioCapture(options = {}) {
       networkToken,
       cloudProviderId,
       cloudModelId,
+      historyEnabled,
+      redactionEnabled,
     } = useSpeechStore.getState();
     const result = await engineTransport.start({
       enabled: true,
@@ -171,8 +221,14 @@ export function useAudioCapture(options = {}) {
       cloudProviderId,
       // A provider-specific model id; main validates it before the fork.
       cloudModelId,
+      // Phase 6 privacy preferences: history and redaction are forwarded so
+      // main can honour them for the session it is starting.
+      historyEnabled,
+      redactionEnabled,
     });
     if (result.ok) return { ok: true };
+    // Only a genuinely bridge-less browser/test may capture engine-less. An
+    // Electron bridge missing `.start` fails closed in the transport.
     if (result.reason === 'no-speech-bridge') {
       // No preload bridge: capture runs engine-less. Not a
       // failure — a browser build or a unit test.
@@ -188,7 +244,10 @@ export function useAudioCapture(options = {}) {
         : null;
     return {
       ok: false,
-      reason: 'engine-start-failed',
+      reason:
+        result?.reason === 'missing-speech-start' || result?.reason === 'engine-config-changed'
+          ? result.reason
+          : 'engine-start-failed',
       error: result?.error,
       message:
         detail ??
@@ -220,6 +279,9 @@ export function useAudioCapture(options = {}) {
    *  unconditional (React bails out on identical values) so every historical
    *  closure of this function behaves identically. */
   const releaseAll = useCallback(() => {
+    // Invalidate any arm() or self-test paused at an await. A teardown during
+    // a permission prompt must never later resurrect the microphone.
+    cancelRef.current += 1;
     clearTestTimer();
 
     if (graphRef.current) {
@@ -256,6 +318,7 @@ export function useAudioCapture(options = {}) {
 
     capturingRef.current = false;
     testingRef.current = false;
+    mutedRef.current = false;
     setCapturing(false);
     setTesting(false);
     setMuted(false);
@@ -271,15 +334,36 @@ export function useAudioCapture(options = {}) {
   }, []);
 
   /** Stop the capture session (or self-test) without touching `enabled`. */
-  const teardown = useCallback(() => {
+  const teardown = useCallback((opts = {}) => {
     releaseAll();
     const store = useSpeechStore.getState();
-    store.setStatus('idle');
-    // The engine stops with the mic — guarded, so teardown
-    // never fires speech:stop while the engine is already off.
-    stopEngine();
+    const ownsEngine = captureOwner === ownerToken.current;
+    if (ownsEngine) {
+      captureOwner = null;
+      armedSourceIdRef.current = null;
+    }
+    // Only the owning instance stops the shared engine or writes global
+    // status. A Settings picker unmounting must not kill the rail's service.
+    if (ownsEngine || captureOwner === null) {
+      store.setStatus('idle');
+      // The engine stops with the mic — guarded, so teardown
+      // never fires speech:stop while the engine is already off.
+      // An erase needs an immediate abort (no flush grace) before the files
+      // are deleted underneath the engine.
+      if (ownsEngine) {
+        if (opts?.immediate === true) void engineTransport.abort();
+        else stopEngine();
+      }
+    }
   }, [releaseAll]);
   teardownRef.current = teardown;
+
+  useEffect(() => {
+    activeCaptureTeardowns.add(teardownRef);
+    return () => {
+      activeCaptureTeardowns.delete(teardownRef);
+    };
+  }, []);
 
   /**
    * Open the mic and start producing frames.
@@ -296,12 +380,22 @@ export function useAudioCapture(options = {}) {
     busyRef.current = true;
     const armStartedAt = Date.now();
     let armOutcome = 'unknown';
+    let engineStarted = false;
+    let myGen = cancelRef.current;
     store.setStatus('starting');
+    let resolveArmDone = () => {};
+    const myArmDone = new Promise((resolve) => { resolveArmDone = resolve; });
+    armPromiseRef.current = myArmDone;
     try {
       // Self-test holds the single session slot; give it up first.
       releaseAll();
+      // Every await below rechecks this token: teardown during a permission
+      // prompt must never resurrect a live mic or engine afterwards.
+      myGen = cancelRef.current;
+      const cancelled = () => myGen !== cancelRef.current || !mountedRef.current;
 
       const permission = await devicesRef.current.requestPermission();
+      if (cancelled()) return { ok: false, reason: 'cancelled' };
       if (!permission.ok) {
         const current = useSpeechStore.getState();
         current.setLastError(
@@ -358,6 +452,10 @@ export function useAudioCapture(options = {}) {
       if (resolvedDeviceId) constraints.audio.deviceId = { exact: resolvedDeviceId };
 
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (cancelled()) {
+        for (const track of stream.getTracks?.() ?? []) track.stop();
+        return { ok: false, reason: 'cancelled' };
+      }
       streamRef.current = stream;
 
       const AudioContextCtor =
@@ -365,25 +463,43 @@ export function useAudioCapture(options = {}) {
       if (!AudioContextCtor) {
         throw new Error('Web Audio is not available in this window, so the sermon microphone cannot be opened.');
       }
-      // Ask for 16 kHz so no conversion is needed; if the browser refuses,
-      // the worklet decimates down from whatever rate we get.
-      const context = new AudioContextCtor({ sampleRate: 16000 });
+      // Ask for 16 kHz so no conversion is needed; if the browser refuses and
+      // returns an integer multiple (e.g. 48 kHz), the worklet decimates down.
+      // Any other rate cannot satisfy the 16 kHz / 1600-sample wire contract.
+      const context = new AudioContextCtor({ sampleRate: SAMPLE_RATE });
       contextRef.current = context;
+      if (
+        !Number.isFinite(context.sampleRate) ||
+        context.sampleRate < SAMPLE_RATE ||
+        context.sampleRate % SAMPLE_RATE !== 0
+      ) {
+        throw new Error(
+          `This microphone's sample rate (${context.sampleRate} Hz) cannot be converted to the ` +
+            `${SAMPLE_RATE} Hz speech format. Pick another input and retry.`
+        );
+      }
 
       await loadPcmWorklet(context);
+      if (cancelled()) return { ok: false, reason: 'cancelled' };
       const sourceNode = context.createMediaStreamSource(stream);
       const graph = createCaptureGraph({
         audioContext: context,
         sourceNode,
         onFrame: (frame) => {
+          // The engine contract is 1600 Int16 samples (3200 bytes) per frame.
+          // Never send a malformed frame that could corrupt the audio stream.
+          if (!frame || !frame.pcm || frame.pcm.length !== SAMPLES_PER_FRAME || mutedRef.current) {
+            return;
+          }
           // The same frame, to the engine first: raw PCM, back to
           // back, no envelope (the transport queues while the
           // socket opens and drops beyond its bound — hand it
           // over before anything else can hold the tick).
-          if (frame && frame.pcm) engineTransport.send(frame.pcm);
+          engineTransport.send(frame.pcm);
           if (typeof onFrameRef.current === 'function') onFrameRef.current(frame);
         },
         onMeter: (meter) => {
+          if (mutedRef.current) return;
           handleMeter(meter);
           if (typeof onMeterRef.current === 'function') onMeterRef.current(meter);
         },
@@ -392,6 +508,7 @@ export function useAudioCapture(options = {}) {
 
       capturingRef.current = true;
       setCapturing(true);
+      armedSourceIdRef.current = resolvedDeviceId;
 
       // The engine: the ONE start path (speech:start), then
       // the renderer's own WebSocket dial-in (plan section 3).
@@ -399,6 +516,11 @@ export function useAudioCapture(options = {}) {
       // is released, the engine (if it came up) is stopped,
       // ONE clear error surfaces, nothing throws.
       const engine = await startEngine();
+      engineStarted = engine.ok;
+      if (cancelled()) {
+        if (engineStarted) stopEngine();
+        return { ok: false, reason: 'cancelled' };
+      }
       if (!engine.ok) {
         releaseAll();
         // The transport owes a speech:stop only when its own
@@ -411,11 +533,19 @@ export function useAudioCapture(options = {}) {
         return { ok: false, reason: engine.reason };
       }
 
+      // Claim ownership only after the shared engine is ours. Non-owning
+      // instances (e.g. Settings' picker) can unmount freely now.
+      if (ownsEngineRef.current) captureOwner = ownerToken.current;
       useSpeechStore.getState().setStatus('listening');
       armOutcome = 'listening';
       return { ok: true, sampleRate: context.sampleRate };
     } catch (err) {
+      const wasCancelled = cancelRef.current !== myGen || !mountedRef.current;
       releaseAll();
+      if (wasCancelled) {
+        if (engineStarted) stopEngine();
+        return { ok: false, reason: 'cancelled' };
+      }
       const message = describeError(err, 'Could not open the microphone.');
       const current = useSpeechStore.getState();
       current.setLastError(message);
@@ -424,6 +554,8 @@ export function useAudioCapture(options = {}) {
       return { ok: false, reason: 'error', error: message };
     } finally {
       busyRef.current = false;
+      if (armPromiseRef.current === myArmDone) armPromiseRef.current = null;
+      resolveArmDone();
       diagInfo('sermon-assist', 'capture arm settled', {
         outcome: armOutcome,
         durationMs: Date.now() - armStartedAt,
@@ -431,13 +563,29 @@ export function useAudioCapture(options = {}) {
     }
   }, [handleMeter, releaseAll]);
 
-  /** Suspend the context: no process() calls, so no frames — mic stays open. */
+  /**
+   * True mute: stop the MediaStreamTracks (so the OS mic indicator goes off)
+   * and suspend the context. Frames stop at the source, not just in the UI.
+   */
   const mute = useCallback(async () => {
     const context = contextRef.current;
     if (!context || context.state === 'closed') return { ok: false, reason: 'not-capturing' };
     try {
+      const stream = streamRef.current;
+      if (stream && typeof stream.getTracks === 'function') {
+        for (const track of stream.getTracks()) {
+          try {
+            track.stop();
+          } catch {
+            /* already ended */
+          }
+        }
+      }
       if (context.state === 'running') await context.suspend();
+      mutedRef.current = true;
+      capturingRef.current = false;
       setMuted(true);
+      setCapturing(false);
       setLevel(0);
       setClipped(false);
       return { ok: true };
@@ -449,11 +597,25 @@ export function useAudioCapture(options = {}) {
     }
   }, []);
 
+  /** Unmute reopens the device (mute stopped the tracks) or resumes it. */
   const unmute = useCallback(async () => {
     const context = contextRef.current;
     if (!context || context.state === 'closed') return { ok: false, reason: 'not-capturing' };
+    const stream = streamRef.current;
+    const live = stream && typeof stream.getTracks === 'function'
+      ? stream.getTracks().some((track) => track.readyState === 'live')
+      : false;
+    if (!live) {
+      const result = await arm();
+      if (result.ok) {
+        mutedRef.current = false;
+        setMuted(false);
+      }
+      return result;
+    }
     try {
       if (context.state === 'suspended') await context.resume();
+      mutedRef.current = false;
       setMuted(false);
       return { ok: true };
     } catch (err) {
@@ -462,7 +624,7 @@ export function useAudioCapture(options = {}) {
       useSpeechStore.getState().setStatus('error');
       return { ok: false, reason: 'error', error: message };
     }
-  }, []);
+  }, [arm]);
 
   /**
    * Stop capturing: flush the pending partial frame first (so stopping
@@ -499,8 +661,10 @@ export function useAudioCapture(options = {}) {
       if (testingRef.current) return { ok: true, reason: 'already-testing' };
 
       busyRef.current = true;
+      let myGen = 0;
       try {
         releaseAll();
+        myGen = cancelRef.current;
 
         // Re-enumerate before opening, and resolve the requested id against
         // THAT list — the same question arm() asks, through the same helper.
@@ -518,6 +682,7 @@ export function useAudioCapture(options = {}) {
         // resolution, so the sentence above the meter and the device under it
         // cannot disagree.
         const fresh = await devicesRef.current.refresh();
+        if (myGen !== cancelRef.current || !mountedRef.current) return { ok: false, reason: 'cancelled' };
         const resolvedDeviceId = resolveDeviceId(fresh.ok ? fresh.devices : [], deviceId);
         const constraints = {
           audio: {
@@ -530,6 +695,10 @@ export function useAudioCapture(options = {}) {
         if (resolvedDeviceId) constraints.audio.deviceId = { exact: resolvedDeviceId };
 
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
+        if (myGen !== cancelRef.current || !mountedRef.current) {
+          for (const track of stream.getTracks?.() ?? []) track.stop();
+          return { ok: false, reason: 'cancelled' };
+        }
         streamRef.current = stream;
 
         const AudioContextCtor =
@@ -537,9 +706,10 @@ export function useAudioCapture(options = {}) {
         if (!AudioContextCtor) {
           throw new Error('Web Audio is not available in this window, so the input cannot be tested.');
         }
-        const context = new AudioContextCtor({ sampleRate: 16000 });
+        const context = new AudioContextCtor({ sampleRate: SAMPLE_RATE });
         contextRef.current = context;
         await loadPcmWorklet(context);
+        if (myGen !== cancelRef.current || !mountedRef.current) return { ok: false, reason: 'cancelled' };
         const sourceNode = context.createMediaStreamSource(stream);
         const graph = createCaptureGraph({
           audioContext: context,
@@ -558,7 +728,9 @@ export function useAudioCapture(options = {}) {
         }, durationMs);
         return { ok: true, durationMs };
       } catch (err) {
+        const wasCancelled = myGen !== cancelRef.current || !mountedRef.current;
         releaseAll();
+        if (wasCancelled) return { ok: false, reason: 'cancelled' };
         const message = describeError(err, 'Could not test this input.');
         const current = useSpeechStore.getState();
         current.setLastError(message);
@@ -572,6 +744,7 @@ export function useAudioCapture(options = {}) {
   );
 
   const stopSelfTest = useCallback(() => {
+    if (capturingRef.current) return { ok: false, reason: 'capturing' };
     if (!testingRef.current && !graphRef.current) return { ok: false, reason: 'not-testing' };
     releaseAll();
     return { ok: true };
@@ -584,23 +757,20 @@ export function useAudioCapture(options = {}) {
     return stream.getTracks().filter((track) => track.readyState === 'live').length;
   }, []);
 
-  // Window-lifecycle teardown. Registered once per mount, removed in
-  // cleanup, and unmount itself tears down — a hidden or closing window
-  // must never keep a hot mic.
+  // Window-lifecycle teardown. pagehide/beforeunload mean the window is going
+  // away, so release the mic. Minimizing the window in Electron fires
+  // visibilitychange while a service is LIVE — it must NOT kill transcription.
   useEffect(() => {
+    mountedRef.current = true;
     const onPageHide = () => teardownRef.current();
     const onBeforeUnload = () => teardownRef.current();
-    const onVisibilityChange = () => {
-      if (typeof document !== 'undefined' && document.hidden) teardownRef.current();
-    };
     window.addEventListener('pagehide', onPageHide);
     window.addEventListener('beforeunload', onBeforeUnload);
-    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      mountedRef.current = false;
       window.removeEventListener('pagehide', onPageHide);
       window.removeEventListener('beforeunload', onBeforeUnload);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      // Unmount must never leave a hot mic behind.
+      // Unmount of the OWNING instance must never leave a hot mic behind.
       teardownRef.current();
     };
   }, []);
@@ -613,6 +783,23 @@ export function useAudioCapture(options = {}) {
       teardownRef.current();
     }
   }, [enabled]);
+
+  // Choosing a replacement input while the service is live must actually move
+  // the open microphone to that input, not just update the label in Settings.
+  useEffect(() => {
+    if (!capturingRef.current || captureOwner !== ownerToken.current) return;
+    if (selectedSourceId === armedSourceIdRef.current) return;
+    const switchInput = async () => {
+      await stop();
+      // Wait for any cancelled in-flight arm() to release busyRef before
+      // re-arming, otherwise the replacement arm() immediately returns 'busy'.
+      if (armPromiseRef.current) {
+        await armPromiseRef.current.catch(() => {});
+      }
+      await arm();
+    };
+    void switchInput();
+  }, [selectedSourceId, arm, stop]);
 
   return {
     arm,

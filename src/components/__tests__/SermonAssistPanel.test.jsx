@@ -1,9 +1,12 @@
 import React from 'react';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import useSpeechStore, { speechDefaults } from '../../context/SpeechStore';
 import SermonAssistPanel from '../Speech/SermonAssistPanel';
+import ProviderPicker, { unavailableProviderReason, providerDescriptionFor } from '../Speech/ProviderPicker';
+import ModelCatalogList from '../Speech/ModelCatalogList';
+import { getLastRuntimeUrl, setLastRuntimeUrl } from '../../hooks/useSpeechRuntime';
 
 const defaultState = () => ({
   ...speechDefaults(),
@@ -21,6 +24,7 @@ describe('SermonAssistPanel', () => {
   afterEach(() => {
     cleanup();
     delete window.electronAPI;
+    setLastRuntimeUrl(null);
   });
 
   it('renders zero DOM nodes while disabled (off by default)', () => {
@@ -112,6 +116,7 @@ describe('SermonAssistPanel', () => {
     const indicator = screen.getByTestId('speech-mode-indicator');
     await waitFor(() => expect(indicator).toHaveTextContent(/not installed/i));
     expect(indicator).not.toHaveTextContent(/canned/i);
+    expect(indicator).toHaveTextContent('User Preferences → Experimental → Speech & AI');
   });
 
   it('shows only a summon strip when enabled, then expands into the full rail', () => {
@@ -222,5 +227,166 @@ describe('SermonAssistPanel', () => {
     expect(screen.queryByTestId('speech-last-error')).toBeNull();
     fireEvent.click(screen.getByTestId('speech-show-hidden-error'));
     expect(screen.getByTestId('speech-last-error')).toBeInTheDocument();
+  });
+
+  it('surfaces a safe runtime link, preserves human errors over status tokens, and catches Test Engine failure', async () => {
+    let errorListener = null;
+    let statusListener = null;
+    const remedy = 'https://aka.ms/vs/17/release/vc_redist.x64.exe';
+    const human = 'The speech engine needs the Microsoft Visual C++ Runtime on Windows.';
+    window.electronAPI = {
+      speech: {
+        onError: (listener) => { errorListener = listener; return () => { errorListener = null; }; },
+        onStatus: (listener) => { statusListener = listener; return () => { statusListener = null; }; },
+        testEngine: vi.fn(async () => { throw new Error('probe exploded'); }),
+      },
+    };
+    useSpeechStore.setState({
+      enabled: true,
+      engineMode: 'prod',
+      status: 'listening',
+      lastError: null,
+    });
+
+    render(<SermonAssistPanel darkMode={false} />);
+    fireEvent.click(screen.getByTestId('sermon-assist-open'));
+
+    await act(async () => {
+      errorListener?.({
+        code: 'missing-vc-runtime',
+        message: human,
+        fatal: false,
+        runtimeUrl: remedy,
+      });
+    });
+    expect(screen.getByTestId('speech-last-error')).toHaveTextContent(/Visual C\+\+ Runtime/);
+    expect(screen.getByTestId('speech-runtime-link')).toHaveAttribute('href', remedy);
+
+    // A raw status token must never replace the actionable sentence.
+    await act(async () => { statusListener?.({ status: 'error', reason: 'resource-limit' }); });
+    expect(screen.getByTestId('speech-last-error')).toHaveTextContent(/Visual C\+\+ Runtime/);
+
+    await act(async () => { fireEvent.click(screen.getByTestId('speech-error-test-engine')); });
+    expect(useSpeechStore.getState().lastError).toMatch(/could not complete/i);
+  });
+
+  it('renders a selftest error payload runtimeUrl and clears it on success or dismissal', async () => {
+    setLastRuntimeUrl(null);
+    const remedy = 'https://aka.ms/vs/17/release/vc_redist.x64.exe';
+    const testEngine = vi.fn()
+      .mockResolvedValueOnce({ ok: false, message: 'The Visual C++ Runtime is missing.', runtimeUrl: remedy })
+      .mockResolvedValueOnce({ ok: true, reason: 'ok' })
+      .mockResolvedValueOnce({ ok: false, message: 'The Visual C++ Runtime is still missing.', runtimeUrl: remedy });
+    window.electronAPI = { speech: { testEngine } };
+    useSpeechStore.setState({
+      enabled: true,
+      engineMode: 'prod',
+      status: 'listening',
+      lastError: 'An earlier engine error.',
+    });
+
+    render(<SermonAssistPanel darkMode={false} />);
+    fireEvent.click(screen.getByTestId('sermon-assist-open'));
+
+    await act(async () => { fireEvent.click(screen.getByTestId('speech-error-test-engine')); });
+    expect(screen.getByTestId('speech-last-error')).toHaveTextContent(/Visual C\+\+ Runtime is missing/);
+    expect(screen.getByTestId('speech-runtime-link')).toHaveAttribute('href', remedy);
+    expect(getLastRuntimeUrl()).toBe(remedy);
+
+    // A passing selftest clears both the sentence and the remedy link.
+    await act(async () => { fireEvent.click(screen.getByTestId('speech-error-test-engine')); });
+    expect(useSpeechStore.getState().lastError).toBeNull();
+    expect(screen.queryByTestId('speech-runtime-link')).toBeNull();
+    expect(getLastRuntimeUrl()).toBeNull();
+
+    // A link from a failing selftest is cleared when the operator dismisses.
+    act(() => { useSpeechStore.getState().setLastError('A new engine error.'); });
+    await act(async () => { fireEvent.click(screen.getByTestId('speech-error-test-engine')); });
+    expect(screen.getByTestId('speech-runtime-link')).toHaveAttribute('href', remedy);
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss engine error' }));
+    expect(screen.queryByTestId('speech-runtime-link')).toBeNull();
+    expect(getLastRuntimeUrl()).toBeNull();
+  });
+
+  it('labels local engines unavailable on macOS without telling operators to choose whisper.cpp', () => {
+    const originalAgent = navigator.userAgent;
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    });
+    try {
+      expect(unavailableProviderReason({ id: 'whispercpp', platforms: ['win', 'mac', 'linux'] }, 'mac'))
+        .toMatch(/no prebuilt local engine for macOS/i);
+      expect(unavailableProviderReason({ id: 'osondevice', platforms: ['win'] }, 'mac'))
+        .toMatch(/cloud provider, a network engine, or Practice mode/i);
+      expect(unavailableProviderReason({ id: 'sherpaonnx', platforms: ['win', 'mac', 'linux'] }, 'mac'))
+        .not.toMatch(/choose whisper\.cpp instead/i);
+
+      window.electronAPI = {
+        speech: {
+          getState: async () => ({ installState: { installed: [], partials: [], activeDownloads: [] } }),
+          onInstallState: () => () => {},
+          onProgress: () => () => {},
+          onError: () => () => {},
+        },
+      };
+      render(
+        <>
+          <ProviderPicker darkMode={false} />
+          <ModelCatalogList darkMode={false} />
+        </>
+      );
+      expect(screen.getByTestId('speech-provider-whispercpp')).toBeDisabled();
+      expect(screen.getByTestId('speech-provider-unavailable-whispercpp'))
+        .toHaveTextContent(/cloud provider, a network engine, or Practice mode/i);
+      expect(screen.getByTestId('speech-card-install-large-v3')).toBeDisabled();
+      // The catalogue's Linux "whisper.cpp" alternative is suppressed on macOS.
+      const oson = screen.getByTestId('speech-provider-osondevice');
+      expect(oson.textContent).not.toMatch(/whisper\.cpp/i);
+      expect(oson.textContent).toMatch(/cloud provider, a network engine, or Practice mode/i);
+      expect(providerDescriptionFor('Linux uses whisper.cpp (Tiny English is 78 MB); macOS currently uses cloud, network, or Practice.', 'mac'))
+        .toMatch(/cloud provider, a network engine, or Practice mode/i);
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: originalAgent,
+      });
+    }
+  });
+
+  it('names cloud, network, and Practice instead of an install prompt on macOS', async () => {
+    const originalAgent = navigator.userAgent;
+    Object.defineProperty(navigator, 'userAgent', {
+      configurable: true,
+      value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    });
+    window.electronAPI = {
+      speech: {
+        getState: async () => ({
+          engine: { installed: false },
+          installState: { engine: { installed: false }, installed: [], partials: [], activeDownloads: [] },
+        }),
+        onInstallState: () => () => {},
+        onProgress: () => () => {},
+        onError: () => () => {},
+      },
+    };
+    try {
+      useSpeechStore.setState({ ...defaultState(), enabled: true, engineMode: 'prod', where: 'local' });
+      render(<SermonAssistPanel darkMode={false} />);
+      fireEvent.click(screen.getByTestId('sermon-assist-open'));
+      // The indicator renders synchronously with the default label; the
+      // async getState() from useEngineInstallState supplies the macOS
+      // "engine missing" state a tick later. Wait on the text, not existence.
+      const indicator = screen.getByTestId('speech-mode-indicator');
+      await waitFor(() =>
+        expect(indicator).toHaveTextContent(/Use a cloud provider, a network engine, or Practice mode/i)
+      );
+    } finally {
+      Object.defineProperty(navigator, 'userAgent', {
+        configurable: true,
+        value: originalAgent,
+      });
+    }
   });
 });

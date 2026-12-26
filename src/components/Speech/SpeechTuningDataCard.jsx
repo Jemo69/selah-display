@@ -85,10 +85,13 @@ const SpeechTuningDataCard = ({ darkMode = true, cardClass, titleClass }) => {
         <div>
           <h3 className={title}>Local tuning data</h3>
           <p className={`mt-1 text-xs leading-relaxed ${muted}`}>
-            Transcript history now includes detection and action events: lane, reference,
-            detector, confidence, and send / stage / dismiss. Export the JSON when you want to
-            review a real service or tune the detector later.
+            Transcript history also records which suggestions were offered and which ones you used,
+            so a real service can be reviewed later. Export the JSON when you want that record.
           </p>
+          <details className={`mt-1 text-[11px] ${muted}`} data-testid="speech-tuning-technical">
+            <summary className="cursor-pointer font-semibold">Details for tech support</summary>
+            <p className="mt-1">Fields include lane, reference, detector, confidence, and send / stage / dismiss events. Local only — never uploaded.</p>
+          </details>
         </div>
         <button
           type="button"

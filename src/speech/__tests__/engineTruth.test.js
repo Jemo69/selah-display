@@ -76,6 +76,15 @@ describe('engineTruth: telling a fake engine from a real one', () => {
       expect(isCannedEngine({ backend: 'fake' })).toBe(true);
     });
 
+    it('normalizes case and surrounding whitespace before matching', () => {
+      // ' Fake ' must not slip past the canned-engine guard.
+      expect(isCannedEngine({ backend: ' Fake ' })).toBe(true);
+      expect(isCannedEngine({ backend: 'FAKE' })).toBe(true);
+      expect(isCannedEngine({ backend: '  Fake\n' })).toBe(true);
+      expect(isCannedEngine({ backend: ' whispercpp ' })).toBe(false);
+      expect(isRealEngine({ backend: ' Fake ' })).toBe(false);
+    });
+
     it('reads CANNED_BACKENDS as an immutable list of the known values', () => {
       expect(CANNED_BACKENDS).toEqual(['fake']);
       expect(Object.isFrozen(CANNED_BACKENDS)).toBe(true);
@@ -94,23 +103,19 @@ describe('engineTruth: telling a fake engine from a real one', () => {
   });
 
   describe('isRealEngine', () => {
-    it('is the exact inverse of isCannedEngine', () => {
-      const samples = [
-        null,
-        undefined,
-        {},
-        { backend: 'fake' },
-        { backend: 'whispercpp' },
-        { backend: 'unknown' },
-        { backend: null },
-      ];
+    it('fails closed on absent, unknown, or canned health', () => {
+      const samples = [null, undefined, {}, { backend: 'fake' }, { backend: 'unknown' }, { backend: null }, { backend: '' }];
       for (const sample of samples) {
-        expect(isRealEngine(sample)).toBe(!isCannedEngine(sample));
+        expect(isRealEngine(sample), JSON.stringify(sample)).toBe(false);
       }
+      // An absent health payload is not PROVEN canned — it is simply unproven.
+      expect(isCannedEngine(null)).toBe(false);
+      expect(isCannedEngine({ backend: 'unknown' })).toBe(false);
     });
 
-    it('is TRUE for a real engine and FALSE for the fake one', () => {
+    it('is TRUE only for a known non-canned backend', () => {
       expect(isRealEngine({ backend: 'whispercpp' })).toBe(true);
+      expect(isRealEngine({ backend: 'whisper.cpp' })).toBe(true);
       expect(isRealEngine({ backend: 'fake' })).toBe(false);
     });
   });

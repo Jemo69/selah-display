@@ -65,7 +65,9 @@ const QuoteLaneOptIn = ({ darkMode = true, enabled = true, cardClass, titleClass
   const muted = darkMode ? 'text-gray-400' : 'text-gray-500';
 
   const provider = selectableQuoteProviders().find((entry) => entry.id === providerId) ?? null;
-  const lane = quoteLaneState({ providerId, consented: quoteConsented, providerReady: quoteKeyReady });
+  const hasKeyBridge = typeof bridge()?.quoteSetKey === 'function';
+  const providerReady = Boolean(provider) && (provider.requiresKey !== true || quoteKeyReady === true);
+  const lane = quoteLaneState({ providerId, consented: quoteConsented, providerReady });
   const egress = egressFor(providerId);
 
   // Choosing a different provider invalidates a consent given for the previous
@@ -101,6 +103,10 @@ const QuoteLaneOptIn = ({ darkMode = true, enabled = true, cardClass, titleClass
   };
 
   const applyConsent = () => {
+    if (!providerReady) {
+      setNotice('Save a key for this provider before turning the quote lane on.');
+      return;
+    }
     if (!checked) {
       setNotice('Tick the box to confirm before turning the lane on.');
       return;
@@ -150,6 +156,15 @@ const QuoteLaneOptIn = ({ darkMode = true, enabled = true, cardClass, titleClass
         {/* step 2 — key, only when the provider needs one */}
         {provider?.requiresKey ? (
           <div className="space-y-2">
+            {!hasKeyBridge ? (
+              <p
+                data-testid="quote-key-unavailable"
+                className={`text-[11px] ${darkMode ? 'text-amber-300' : 'text-amber-700'}`}
+              >
+                This build cannot save quote-lane API keys, so {provider.name} is unavailable here.
+                Choose Ollama on this machine instead.
+              </p>
+            ) : null}
             <label className={`block text-xs font-semibold ${darkMode ? 'text-gray-200' : 'text-gray-800'}`}>
               API key for {provider.name}
             </label>
@@ -157,14 +172,15 @@ const QuoteLaneOptIn = ({ darkMode = true, enabled = true, cardClass, titleClass
               data-testid="quote-key-input"
               type="password"
               value={draftKey}
+              disabled={!hasKeyBridge}
               onChange={(event) => setDraftKey(event.target.value)}
               placeholder="Stored encrypted on this machine"
-              className="w-full rounded-md border border-gray-600 bg-transparent px-2 py-1.5 text-xs"
+              className="w-full rounded-md border border-gray-600 bg-transparent px-2 py-1.5 text-xs disabled:opacity-40"
             />
             <button
               type="button"
               data-testid="quote-save-key"
-              disabled={busy || !draftKey.trim()}
+              disabled={busy || !hasKeyBridge || !draftKey.trim()}
               onClick={saveKey}
               className={`rounded-md border px-3 py-1.5 text-xs font-semibold ${
                 darkMode
@@ -197,9 +213,10 @@ const QuoteLaneOptIn = ({ darkMode = true, enabled = true, cardClass, titleClass
               <input
                 data-testid="quote-consent-checkbox"
                 type="checkbox"
+                disabled={!providerReady}
                 checked={checked}
                 onChange={(event) => setChecked(event.target.checked)}
-                className="mt-0.5"
+                className="mt-0.5 disabled:opacity-40"
               />
               <span className={darkMode ? 'text-gray-300' : 'text-gray-700'}>
                 I understand what leaves this machine, and I want this on for this service.
@@ -220,7 +237,7 @@ const QuoteLaneOptIn = ({ darkMode = true, enabled = true, cardClass, titleClass
               <button
                 type="button"
                 data-testid="quote-turn-on"
-                disabled={!checked}
+                disabled={!checked || !providerReady}
                 onClick={applyConsent}
                 className={`rounded-md border px-3 py-1.5 text-xs font-semibold disabled:opacity-40 ${
                   darkMode ? 'border-violet-500/60 text-violet-300' : 'border-violet-400 text-violet-700'

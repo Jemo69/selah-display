@@ -151,7 +151,7 @@ const installControlSocket = () => {
 
 // --- store + render helpers -------------------------------------------------
 
-const resetAll = ({ providerId = 'whispercpp' } = {}) => {
+const resetAll = ({ providerId = 'whispercpp', health } = {}) => {
   useHotkeysStore.getState().resetBindings();
 
   useSpeechStore.setState({
@@ -159,7 +159,13 @@ const resetAll = ({ providerId = 'whispercpp' } = {}) => {
     providerId,
     enabled: true,
     status: 'idle',
-    health: null,
+    // A connected real engine reports its capabilities over speech:health;
+    // the static catalog withholds them until then.
+    health: health === undefined
+      ? providerId === 'whispercpp'
+        ? { backend: 'whispercpp', wordTimestamps: true, biasSupport: true }
+        : { backend: providerId, wordTimestamps: false, biasSupport: false }
+      : health,
     lastError: null,
   });
 
@@ -436,6 +442,45 @@ describe('SermonAssistRail (Phase 4 suggestion lanes)', () => {
     expect(screen.queryByTestId('lane-gate-reason')).toBeNull();
     // The transcript itself is not hidden — only the proposal is.
     expect(screen.getByTestId('transcript-segment')).toHaveAttribute('data-gate', 'passed');
+  });
+
+  itFlow('gate-discarded segments never reach the verse worker, and repeated queries reuse the index', async () => {
+    const posted = [];
+    class RecordingWorker {
+      postMessage(data) {
+        posted.push(data);
+        this.onmessage?.({ data: null });
+      }
+      terminate() {}
+    }
+    vi.stubGlobal('Worker', RecordingWorker);
+    try {
+      renderRail();
+      feedFinal(JOHN_SEGMENT, { noSpeechProb: 0.95 });
+      feedFinal('Amen.');
+      await vi.waitFor(() => expect(posted.length).toBeGreaterThan(0), { timeout: 5000 });
+
+      // Detector 3's precomputed worker score cannot resurrect a discarded
+      // segment as a sendable card: it is filtered before the worker send.
+      for (const message of posted) {
+        expect(message.query).not.toContain('John 3:16');
+        expect(message.query).toContain('Amen.');
+      }
+      expect(posted[0].refreshBibles).toBe(true);
+      expect(posted[0].currentBible).toBeTruthy();
+
+      // Another passing segment changes the tail but NOT the corpus, so the
+      // ~31k-verse index is not rebuilt on every debounce.
+      feedFinal('And he opened the scriptures unto them.');
+      await vi.waitFor(() => expect(posted.length).toBeGreaterThan(1), { timeout: 5000 });
+      for (const message of posted.slice(1)) {
+        expect(message).not.toHaveProperty('currentBible');
+        expect(message).not.toHaveProperty('allBibles');
+        expect(message.refreshBibles).toBeUndefined();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   // --- 4. capability gating (D11) -------------------------------------------

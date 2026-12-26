@@ -1,8 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Download, Gauge, X } from 'lucide-react';
+import { CheckCircle2, Download, X } from 'lucide-react';
 import { getProvider, modelsForProvider } from 'shared/speech';
 import useSpeechStore from '../../context/SpeechStore';
-import { useModelInstallState } from './InstallEngineWizard.jsx';
+import { detectPlatform, useModelInstallState } from './InstallEngineWizard.jsx';
 
 // ---------------------------------------------------------------------------
 // ModelCatalogList — the model selection surface, filtered to whichever
@@ -59,6 +59,9 @@ const ModelCatalogList = ({ darkMode = false }) => {
   const { installState, progress, install, cancel, isDownloading } = useModelInstallState();
   const [pendingSelect, setPendingSelect] = useState(null);
   const [selectError, setSelectError] = useState(null);
+  // macOS has no prebuilt local engine in this build; a model download there
+  // would leave the operator with a file the app cannot run.
+  const macNoEngine = detectPlatform() === 'mac';
 
   const provider = useMemo(() => getProvider(providerId), [providerId]);
   const models = useMemo(() => sortModels(modelsForProvider(providerId)), [providerId]);
@@ -158,7 +161,9 @@ const ModelCatalogList = ({ darkMode = false }) => {
                   : 'Installed'
                 : partial
                   ? `Paused · ${percent}% downloaded`
-                  : 'Not installed';
+                  : selected
+                    ? 'Selected — not downloaded'
+                    : 'Not installed';
             return (
               <li key={model.id}>
                 <div
@@ -286,7 +291,7 @@ const ModelCatalogList = ({ darkMode = false }) => {
                       className={`block text-[10px] ${darkMode ? 'text-gray-600' : 'text-gray-400'}`}
                     >
                       {digestMissing
-                        ? 'digest not pinned yet'
+                        ? 'safety check pinned on first use'
                         : `sha256 ${String(model.sha256).slice(0, 12)}…`}
                     </span>
                   </button>
@@ -326,25 +331,17 @@ const ModelCatalogList = ({ darkMode = false }) => {
                         <button
                           type="button"
                           onClick={() => install(model.id)}
+                          disabled={macNoEngine}
+                          title={macNoEngine
+                            ? 'No prebuilt local engine for macOS in this build. Cloud, network, and Practice modes still work.'
+                            : undefined}
                           data-testid={`speech-card-install-${model.id}`}
-                          className="inline-flex items-center gap-1 rounded-md bg-[#1a5c54] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#134a43]"
+                          className="inline-flex items-center gap-1 rounded-md bg-[#1a5c54] px-2 py-1 text-[11px] font-semibold text-white hover:bg-[#134a43] disabled:opacity-50 disabled:cursor-not-allowed"
                         >
                           <Download className="w-3 h-3" aria-hidden="true" />
                           {partial ? 'Resume' : 'Install'}
                         </button>
                       )}
-                      <button
-                        type="button"
-                        disabled
-                        title="Benchmarking arrives in Phase 3"
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold cursor-not-allowed opacity-60 ${
-                          darkMode
-                            ? 'border-gray-800 bg-gray-900/60 text-gray-500'
-                            : 'border-gray-200 bg-gray-50 text-gray-400'
-                        }`}
-                      >
-                        <Gauge className="w-3 h-3" aria-hidden="true" /> Run benchmark
-                      </button>
                     </span>
                   </div>
 

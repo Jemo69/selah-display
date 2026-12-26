@@ -188,6 +188,37 @@ describe('SermonAssistSafetyPanel', () => {
     expect(screen.getByTestId('erase-preview')).toBeInTheDocument();
   });
 
+  it('never renders NaN% or a duplicated MB unit in the limits rationale', () => {
+    render(<SermonAssistSafetyPanel limits={{ ...LIMITS, memoryMb: 4096, memoryFraction: undefined, memoryMbCeiling: 8192 }} />);
+    const rationale = screen.getByTestId('safety-limits-rationale');
+    expect(rationale).not.toHaveTextContent(/NaN/i);
+    expect(rationale).toHaveTextContent(/capped at 8\.0 GB/);
+    expect(rationale).not.toHaveTextContent(/GB MB/);
+  });
+
+  it('guards non-finite CPU counts, CPU fractions, and trips against NaN/undefined', () => {
+    render(
+      <SermonAssistSafetyPanel
+        limits={{ ...LIMITS, cpuFraction: NaN, cpuCount: Infinity }}
+        guardrail={{ status: 'suspended', trips: NaN, lastMessage: 'over the limit' }}
+      />
+    );
+    const limits = screen.getByTestId('safety-limits');
+    expect(limits.textContent).not.toMatch(/NaN|Infinity|undefined/);
+    expect(limits).toHaveTextContent('—');
+  });
+
+  it('persists the redaction choice in SpeechStore', () => {
+    render(<SermonAssistSafetyPanel limits={LIMITS} />);
+    const toggle = screen.getByTestId('safety-redaction-toggle');
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(toggle).not.toBeChecked();
+    expect(useSpeechStore.getState().redactionEnabled).toBe(false);
+    const blob = JSON.parse(localStorage.getItem('speech-store') ?? '{}');
+    expect(blob.state.redactionEnabled).toBe(false);
+  });
+
   it('renders without a guardrail or limits at all', () => {
     render(<SermonAssistSafetyPanel />);
     expect(screen.getByTestId('sermon-assist-safety')).toBeInTheDocument();

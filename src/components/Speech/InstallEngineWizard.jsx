@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Download, Gauge, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Download, X } from 'lucide-react';
 import { getDefaultModel, getModel, getProvider } from 'shared/speech';
 import useSpeechStore from '../../context/SpeechStore';
 
@@ -26,7 +26,21 @@ import useSpeechStore from '../../context/SpeechStore';
 // download task — speech:install deduplicates per model).
 // ---------------------------------------------------------------------------
 
-export const BENCHMARK_TITLE = 'Benchmarking arrives in Phase 3';
+/** Which OS this renderer runs on — used to keep unsupported-platform copy honest. */
+export const detectPlatform = () => {
+  if (typeof navigator === 'undefined') return null;
+  try {
+    const haystack = `${navigator.userAgent || ''} ${navigator.platform || ''}`.toLowerCase();
+    if (haystack.includes('mac') || haystack.includes('iphone') || haystack.includes('ipad')) return 'mac';
+    if (haystack.includes('win')) return 'win';
+    if (haystack.includes('linux') || haystack.includes('x11') || haystack.includes('android')) return 'linux';
+  } catch {
+    return null;
+  }
+  return null;
+};
+
+export const BENCHMARK_TITLE = 'Benchmarks run from the Benchmark section below';
 
 /**
  * After a model finishes installing, which model should the app run?
@@ -308,6 +322,10 @@ const InstallEngineWizard = ({ darkMode = false }) => {
   // download, and no digest — the model section below would invite installing
   // a file the engine will never read, so it renders a note instead.
   const noModelNeeded = getProvider(providerId)?.needsNoInstall === true;
+  // macOS has no prebuilt local engine in this build. A multi-GB model
+  // download there would leave the operator with a file the app cannot run —
+  // same guard as ModelCatalogList.
+  const macNoEngine = detectPlatform() === 'mac';
   const {
     installState,
     progress,
@@ -467,23 +485,19 @@ const InstallEngineWizard = ({ darkMode = false }) => {
           <div className="flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-500" aria-hidden="true" />
             <span className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-gray-900'}`}>
-              {model.displayName} is downloaded and verified
+              {model.displayName} is {installed.digestRecorded ? 'downloaded and verified' : 'downloaded'}
             </span>
           </div>
           <p className={mutedClass}>
-            The model file is stored on this machine and its digest matches what the
-            catalog pinned. Whether Sermon Assist can use it depends on the engine this
-            build ships for this platform: Windows and Linux offer a whisper.cpp
-            download, macOS does not yet — install it from the engine section above,
-            or Production mode cannot start. The Speech panel on this page names the engine that is actually
-            running. What has <strong>not</strong> been measured on this machine is how
-            fast or how accurate the model is — that is what the benchmark adds, and it
-            only ever recommends.
+            {installed.digestRecorded
+              ? 'The model file is stored on this machine and its safety check passed.'
+              : 'The model file is stored on this machine. Its safety check runs the first time it is used.'}{' '}
+            Whether Sermon Assist can use it depends on the engine this build ships for this platform:
+            Windows and Linux offer a whisper.cpp download, macOS does not yet — install it from the
+            engine section above, or Live mode cannot start. The Speech panel on this page names the
+            engine that is actually running. Speed and accuracy are measured in the Benchmark section
+            below, which only ever recommends.
           </p>
-          <button type="button" disabled title={BENCHMARK_TITLE} data-testid="speech-install-benchmark"
-            className={`${quietButton} cursor-not-allowed opacity-60`}>
-            <Gauge className="w-3.5 h-3.5" aria-hidden="true" /> Run benchmark
-          </button>
         </div>
       ) : (
         <div className="space-y-3" data-testid="speech-install-installed">
@@ -496,8 +510,8 @@ const InstallEngineWizard = ({ darkMode = false }) => {
           <p className={mutedClass}>
             {formatBytes(installed.bytes)} on disk ·{' '}
             {installed.digestRecorded
-              ? 'digest verified against the recorded checksum'
-              : 'digest pinned on first use'}{' '}
+              ? 'safety check passed'
+              : 'safety check pinned on first use'}{' '}
             · source: {installed.source}
           </p>
           <button
@@ -517,7 +531,16 @@ const InstallEngineWizard = ({ darkMode = false }) => {
           <span className={`text-sm font-semibold ${darkMode ? 'text-white' : 'text-gray-900'}`}>
             Install {model.displayName}
           </span>
-          <button type="button" onClick={handleInstall} data-testid="speech-install-start" className={primaryButton}>
+          <button
+            type="button"
+            onClick={handleInstall}
+            disabled={macNoEngine}
+            title={macNoEngine
+              ? 'No prebuilt local engine for macOS in this build. Cloud, Network, and Practice still work.'
+              : undefined}
+            data-testid="speech-install-start"
+            className={`${primaryButton} disabled:opacity-50 disabled:cursor-not-allowed`}
+          >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             {partial ? 'Resume download' : 'Install'}
           </button>
@@ -534,7 +557,7 @@ const InstallEngineWizard = ({ darkMode = false }) => {
             large-v3, which is a long wait just to find out whether the engine
             runs at all. Tiny English proves the whole chain in 78 MB, and the
             engine picks it up automatically. */}
-        {model.id !== 'tiny.en' && (installState?.installed ?? []).length === 0 ? (
+        {model.id !== 'tiny.en' && (installState?.installed ?? []).length === 0 && !macNoEngine ? (
           <button
             type="button"
             onClick={() => install('tiny.en')}
@@ -563,19 +586,20 @@ const InstallEngineWizard = ({ darkMode = false }) => {
           </p>
         ) : null}
 
-        <p data-testid="speech-install-dropin" className={`text-[11px] leading-relaxed ${mutedClass}`}>
-          Offline install: place <span className="font-semibold">{model.fileName}</span>
-          {modelsDir ? (
-            <>
-              {' '}into <span className="font-semibold">{modelsDir}</span>
-            </>
-          ) : null}{' '}
-          and the app detects it on the next launch — no download required.
-        </p>
+        {detectPlatform() !== 'mac' && modelsDir ? (
+          <details data-testid="speech-install-dropin" className={`text-[11px] leading-relaxed ${mutedClass}`}>
+            <summary className="cursor-pointer font-semibold">Details for tech support</summary>
+            <p className="mt-1">
+              Offline install: place <span className="font-semibold">{model.fileName}</span> into{' '}
+              <span className="font-semibold break-all">{modelsDir}</span> and the app detects it on
+              the next launch — no download required.
+            </p>
+          </details>
+        ) : null}
 
         <p className={mutedClass}>
-          Your hardware only decides which model benchmarks best (Phase 3). It never blocks this
-          install.
+          Your hardware never blocks this install. It only affects which model runs fast enough for
+          live use.
         </p>
       </div>
     );
@@ -642,9 +666,11 @@ const InstallEngineWizard = ({ darkMode = false }) => {
             <p className={mutedClass}>
               {engineSupported
                 ? 'One-time download of the official whisper.cpp build for this platform, verified against its published checksum before anything is unpacked. CPU builds are about 9 MB; a detected CUDA build can be much larger.'
-                : 'Selah cannot install a ready-made speech engine for this platform yet. No manual file copying is required or supported.'}
+                : detectPlatform() === 'mac'
+                  ? 'Selah does not yet ship a ready-made speech engine for macOS. Cloud, Network, and Practice still work.'
+                  : 'Selah cannot install a ready-made speech engine for this platform yet. No manual file copying is required or supported.'}
             </p>
-            {engineSupported ? (
+            {engineSupported && !macNoEngine ? (
               <button
                 type="button"
                 onClick={() => installEngine()}
@@ -669,12 +695,14 @@ const InstallEngineWizard = ({ darkMode = false }) => {
                 <div className="h-full bg-[#7DDBD3] transition-all" style={{ width: `${enginePercent}%` }} />
               </div>
             ) : null}
-            {engine?.binDir ? (
-              <p className={mutedClass} data-testid="speech-engine-dropin">
-                Offline install: place <span className="font-semibold">whisper-cli</span> (or{' '}
-                <span className="font-semibold">whisper-cli.exe</span>) and its libraries into{' '}
-                <span className="font-semibold">{engine.binDir}</span>.
-              </p>
+            {engine?.binDir && detectPlatform() !== 'mac' ? (
+              <details className={mutedClass} data-testid="speech-engine-dropin">
+                <summary className="cursor-pointer font-semibold">Details for tech support</summary>
+                <p className="mt-1 break-all">
+                  Offline install: place the engine binary and its libraries into{' '}
+                  <span className="font-semibold">{engine.binDir}</span>.
+                </p>
+              </details>
             ) : null}
           </>
         )}
@@ -704,6 +732,15 @@ const InstallEngineWizard = ({ darkMode = false }) => {
               Local transcription needs the model file on disk. Downloads are resumable, verified
               against the catalog checksum, and never start on their own — only when you click.
             </p>
+            {macNoEngine ? (
+              <p
+                data-testid="speech-install-mac-notice"
+                className={`text-xs font-semibold ${darkMode ? 'text-amber-300' : 'text-amber-700'}`}
+              >
+                No prebuilt local engine for macOS in this build. Cloud, Network, and Practice still
+                work.
+              </p>
+            ) : null}
           </div>
 
           {body}

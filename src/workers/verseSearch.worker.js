@@ -3,11 +3,10 @@
 // "using the existing src/utils/bibleSearch.worker.js off-thread pattern
 //  so a 30,000-verse search never touches the UI thread during a service."
 //
-// Message shape mirrors bibleSearch.worker.js exactly:
-//   in  { query, currentBible, allBibles, maxResults, refreshBibles, pruneBibles }
-//   out Array of scored verse results, or null when nothing matched
-//       (or the message was unusable) — a 0-result search returns null
-//       rather than throwing.
+// Message shape extends bibleSearch.worker.js with request correlation:
+//   in  { requestId?, query, currentBible, allBibles, maxResults, refreshBibles, pruneBibles }
+//   out { requestId, results } — results is an Array of scored verse hits, or
+//       null when nothing matched (or the message was unusable), never throwing.
 //
 // The bible corpus is retained across messages so the renderer can omit
 // `currentBible` on subsequent sends, and pruned when the renderer evicts
@@ -23,9 +22,23 @@ const searcher = createVerseSearcher();
 
 let cachedBibles = {};
 let cachedCurrentBible = null;
+let cachedCurrentKey = null;
+
+/** Stable identity for a corpus across structured clones. */
+function corpusKey(bible) {
+  if (!bible || typeof bible !== 'object') return null;
+  const version = [bible.version, bible.revision, bible.updatedAt, bible.hash]
+    .find((value) => typeof value === 'string' && value.trim()) ?? '';
+  const id =
+    (typeof bible.id === 'string' && bible.id.trim()) ||
+    (typeof bible.name === 'string' && bible.name.trim()) ||
+    '';
+  return id ? `${id}|${version}` : null;
+}
 
 self.onmessage = function (e) {
-  const {
+  let {
+    requestId = null,
     currentBible,
     query,
     allBibles,
@@ -40,7 +53,17 @@ self.onmessage = function (e) {
       cachedBibles = allBibles;
     }
     if (currentBible) {
-      cachedCurrentBible = currentBible;
+      // The index in createVerseSearcher is keyed by object identity. Every
+      // postMessage clones `currentBible`, so keeping the cached object when
+      // the stable id/version matches avoids rebuilding the ~31k-verse index
+      // on every query of the same translation.
+      const key = corpusKey(currentBible);
+      if (key && key === cachedCurrentKey && cachedCurrentBible) {
+        currentBible = cachedCurrentBible;
+      } else {
+        cachedCurrentKey = key;
+        cachedCurrentBible = currentBible;
+      }
     }
     if (pruneBibles && typeof pruneBibles === 'object') {
       const keptIds = new Set(Object.keys(pruneBibles));
@@ -51,15 +74,15 @@ self.onmessage = function (e) {
 
     const activeBible = currentBible || cachedCurrentBible;
     if (typeof query !== 'string' || query.trim().length === 0 || !activeBible) {
-      self.postMessage(null);
+      self.postMessage({ requestId, results: null });
       return;
     }
 
     const results = searcher.search(activeBible, query, { currentReference, minScore });
-    self.postMessage(results);
+    self.postMessage({ requestId, results });
   } catch {
     // A search failure during a service is silence, never an exception
     // that could take the rail down mid-sermon.
-    self.postMessage(null);
+    self.postMessage({ requestId, results: null });
   }
 };

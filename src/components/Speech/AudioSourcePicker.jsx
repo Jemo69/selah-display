@@ -33,7 +33,9 @@ export default function AudioSourcePicker({ darkMode = false }) {
   // Both hooks are cold: no permission, no enumeration, no AudioContext
   // happens here — only on the button handlers below.
   const devices = useAudioDevices();
-  const capture = useAudioCapture({ devices });
+  // The picker never owns the shared engine; closing Settings must not stop
+  // the rail's live capture.
+  const capture = useAudioCapture({ devices, ownsEngine: false });
   const groupsRef = useRef(null);
 
   // Master switch off: the ONLY thing rendered, and nothing above may touch
@@ -51,6 +53,11 @@ export default function AudioSourcePicker({ darkMode = false }) {
 
   const handleTest = () => {
     capture.runSelfTest(devices.selectedSourceId ?? undefined);
+  };
+
+  const handleRetry = () => {
+    if (devices.status === 'ready') void devices.refresh();
+    else void devices.requestPermission();
   };
 
   const showVu =
@@ -183,12 +190,23 @@ export default function AudioSourcePicker({ darkMode = false }) {
 
       {/* ---- ready: grouped rows in the plan's order --------------------- */}
       {devices.status === 'ready' && !readyWithDevices && (
-        <p
-          data-testid="audio-source-empty"
-          className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}
-        >
-          No audio inputs found. Connect an input, then retry.
-        </p>
+        <div className="space-y-2" data-testid="audio-source-empty">
+          <p className={`text-xs ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>
+            No audio inputs found. Connect an input, then retry.
+          </p>
+          <button
+            type="button"
+            data-testid="audio-source-retry"
+            onClick={handleRetry}
+            className={`rounded-md border px-2 py-1 text-xs font-semibold ${
+              darkMode
+                ? 'border-gray-600 text-gray-200'
+                : 'border-gray-300 text-gray-700'
+            }`}
+          >
+            Retry
+          </button>
+        </div>
       )}
 
       {readyWithDevices && (
