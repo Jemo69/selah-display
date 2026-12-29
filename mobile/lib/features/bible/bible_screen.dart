@@ -25,6 +25,7 @@ class _BibleScreenState extends ConsumerState<BibleScreen> {
   final _referenceController = TextEditingController();
   final _searchController = TextEditingController();
   bool _loadingBibles = false;
+  bool _selectingBible = false;
   bool _loadingRef = false;
   bool _searching = false;
   bool _loadingVerseRef = false;
@@ -33,10 +34,12 @@ class _BibleScreenState extends ConsumerState<BibleScreen> {
   String? _message;
   String? _listError;
   String? _activeBible;
+  String? _activeBibleId;
   List<BibleResult> _results = [];
   List<BibleInfo> _bibles = [];
 
-  bool get _actionBusy => _loadingRef || _searching || _loadingVerseRef;
+  bool get _actionBusy =>
+      _loadingRef || _searching || _loadingVerseRef || _selectingBible;
 
   @override
   void initState() {
@@ -71,6 +74,7 @@ class _BibleScreenState extends ConsumerState<BibleScreen> {
       if (mounted) {
         setState(() {
           _bibles = res.bibles;
+          _activeBibleId = res.activeBibleId ?? res.activeBible?.id ?? res.bibles.firstOrNull?.id;
           _activeBible = res.activeBible?.name ?? res.bibles.firstOrNull?.name;
           _listError = null;
         });
@@ -147,6 +151,34 @@ class _BibleScreenState extends ConsumerState<BibleScreen> {
     }
   }
 
+  Future<void> _selectBible(BibleInfo bible) async {
+    if (_actionBusy || bible.id == _activeBibleId) return;
+    final api = ref.read(serverApiProvider);
+    if (api == null) {
+      _fail('Not paired to a server');
+      return;
+    }
+    setState(() => _selectingBible = true);
+    try {
+      await api.bibleSelect(bible.id);
+      if (mounted) {
+        setState(() {
+          _activeBibleId = bible.id;
+          _activeBible = bible.name;
+          _message = 'Switched to ${bible.name}';
+        });
+      }
+    } on ApiException catch (e) {
+      if (mounted) {
+        _fail(e.authFailure ? 'Pairing expired — reconnect' : e.message);
+      }
+    } catch (_) {
+      if (mounted) _fail('Could not reach the server');
+    } finally {
+      if (mounted) setState(() => _selectingBible = false);
+    }
+  }
+
   Future<void> _loadVerse(BibleResult result) async {
     if (_actionBusy) return;
     final api = ref.read(serverApiProvider);
@@ -162,7 +194,11 @@ class _BibleScreenState extends ConsumerState<BibleScreen> {
     if (result.text.isEmpty) return;
     setState(() => _loadingVerseRef = true);
     try {
-      await api.bibleReference(reference);
+      await api.bibleReference(
+        reference,
+        text: result.text,
+        bible: result.bible,
+      );
       if (mounted) setState(() => _message = 'Loaded $reference');
     } on ApiException catch (e) {
       if (mounted) {
@@ -253,29 +289,15 @@ class _BibleScreenState extends ConsumerState<BibleScreen> {
                   runSpacing: 4,
                   children: [
                     for (final b in _bibles)
-                      Chip(
+                      ChoiceChip(
                         label: Text(b.name),
-                        backgroundColor: b.name == _activeBible
-                            ? AppTheme.accentDim
-                            : AppTheme.surfaceAlt,
-                        labelStyle: TextStyle(
-                          color: b.name == _activeBible
-                              ? AppTheme.textPrimary
-                              : AppTheme.textSecondary,
-                        ),
-                        side: b.name == _activeBible
-                            ? const BorderSide(color: AppTheme.accent)
-                            : null,
+                        selected: _activeBibleId != null
+                            ? b.id == _activeBibleId
+                            : b.name == _activeBible,
+                        onSelected: _actionBusy ? null : (_) => _selectBible(b),
                       ),
                   ],
                 ),
-                if (_bibles.length > 1)
-                  const Padding(
-                    padding: EdgeInsets.only(top: 4),
-                    child: Text('Switch active translation on desktop',
-                        style: TextStyle(
-                            fontSize: 12, color: AppTheme.textSecondary)),
-                  ),
               ],
               if (_message != null) ...[
                 const SizedBox(height: 8),

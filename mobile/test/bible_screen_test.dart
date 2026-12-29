@@ -23,6 +23,9 @@ class _FakeApi extends ServerApi {
   final BibleSearchResponse searchResponse;
 
   final List<String> referenceCalls = [];
+  final List<({String reference, String? text, String? bible})>
+      referencePayloads = [];
+  final List<String> selectedBibleIds = [];
   int _listCalls = 0;
 
   @override
@@ -39,8 +42,15 @@ class _FakeApi extends ServerApi {
   }
 
   @override
-  Future<void> bibleReference(String reference) async {
+  Future<void> bibleSelect(String bibleId) async {
+    selectedBibleIds.add(bibleId);
+  }
+
+  @override
+  Future<void> bibleReference(String reference,
+      {String? text, String? bible}) async {
     referenceCalls.add(reference);
+    referencePayloads.add((reference: reference, text: text, bible: bible));
   }
 
   @override
@@ -66,10 +76,10 @@ Widget _wrap({_FakeApi? api}) {
   );
 }
 
-Chip _chip(WidgetTester tester, String name) {
-  return tester.widget<Chip>(
+ChoiceChip _chip(WidgetTester tester, String name) {
+  return tester.widget<ChoiceChip>(
     find.byWidgetPredicate((w) =>
-        w is Chip && w.label is Text && (w.label as Text).data == name),
+        w is ChoiceChip && w.label is Text && (w.label as Text).data == name),
   );
 }
 
@@ -102,12 +112,11 @@ void main() {
       expect(find.textContaining('No Bible translations loaded'),
           findsOneWidget);
       expect(find.textContaining('User Preferences > Bible'), findsOneWidget);
-      expect(find.textContaining('Switch active translation'), findsNothing);
-      expect(find.byType(Chip), findsNothing);
+      expect(find.byType(ChoiceChip), findsNothing);
       expect(find.byType(RefreshIndicator), findsOneWidget);
     });
 
-    testWidgets('multiple Bibles render as read-only badges with active highlighted',
+    testWidgets('multiple Bibles render as ChoiceChips and switch active Bible',
         (tester) async {
       const esv = BibleInfo(id: 'esv', name: 'ESV');
       final api = _FakeApi(
@@ -121,33 +130,20 @@ void main() {
       await tester.pumpWidget(_wrap(api: api));
       await tester.pumpAndSettle();
 
-      expect(find.byType(ChoiceChip), findsNothing);
-      expect(find.text('Switch active translation on desktop'), findsOneWidget);
-      expect(find.byType(Chip), findsNWidgets(3));
-      for (final name in ['KJV', 'ESV', 'NIV']) {
-        final chip = _chip(tester, name);
-        expect(chip.onDeleted, isNull, reason: '$name chip must not be deletable');
-        final ink = tester.widget<InkWell>(
-          find.descendant(
-            of: find.byWidgetPredicate((w) =>
-                w is Chip && w.label is Text && (w.label as Text).data == name),
-            matching: find.byType(InkWell),
-          ),
-        );
-        expect(ink.onTap, isNull, reason: '$name chip must not be tappable');
-        expect(ink.onLongPress, isNull,
-            reason: '$name chip must not be long-pressable');
-      }
-      expect(_chip(tester, 'ESV').backgroundColor, AppTheme.accentDim);
-      expect(_chip(tester, 'KJV').backgroundColor, AppTheme.surfaceAlt);
-      expect(_chip(tester, 'NIV').backgroundColor, AppTheme.surfaceAlt);
+      expect(find.byType(ChoiceChip), findsNWidgets(3));
+      expect(_chip(tester, 'ESV').selected, isTrue);
+      expect(_chip(tester, 'KJV').selected, isFalse);
+      expect(_chip(tester, 'NIV').selected, isFalse);
 
-      // Tapping a badge does not change the active translation.
       await tester.tap(find.byWidgetPredicate((w) =>
-          w is Chip && w.label is Text && (w.label as Text).data == 'KJV'));
+          w is ChoiceChip &&
+          w.label is Text &&
+          (w.label as Text).data == 'KJV'));
       await tester.pumpAndSettle();
-      expect(_chip(tester, 'ESV').backgroundColor, AppTheme.accentDim);
-      expect(api.referenceCalls, isEmpty);
+      expect(api.selectedBibleIds, ['kjv']);
+      expect(_chip(tester, 'KJV').selected, isTrue);
+      expect(_chip(tester, 'ESV').selected, isFalse);
+      expect(find.text('Switched to KJV'), findsOneWidget);
     });
 
     testWidgets('search shows Not paired when unpaired', (tester) async {
@@ -187,8 +183,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Could not reach the server'), findsNothing);
-      expect(find.byType(Chip), findsOneWidget);
-      expect(_chip(tester, 'KJV').backgroundColor, AppTheme.accentDim);
+      expect(find.byType(ChoiceChip), findsOneWidget);
+      expect(_chip(tester, 'KJV').selected, isTrue);
     });
 
     testWidgets('search spinner is independent of LOAD', (tester) async {
@@ -270,12 +266,16 @@ void main() {
       expect(api.referenceCalls, isEmpty);
     });
 
-    testWidgets('tapping a result with a reference loads that reference',
+    testWidgets('tapping a result with a reference loads that verse and translation',
         (tester) async {
       final api = _FakeApi(
         searchResponse: const BibleSearchResponse(
           results: [
-            BibleResult(reference: 'John 3:16', text: 'For God so loved...'),
+            BibleResult(
+              reference: 'John 3:16',
+              text: 'For God so loved...',
+              bible: 'NIV',
+            ),
           ],
         ),
       );
@@ -294,6 +294,8 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(api.referenceCalls, ['John 3:16']);
+      expect(api.referencePayloads.single.text, 'For God so loved...');
+      expect(api.referencePayloads.single.bible, 'NIV');
       expect(find.text('Loaded John 3:16'), findsOneWidget);
     });
   });
@@ -318,7 +320,8 @@ class _GatedReferenceApi extends _FakeApi {
   final Future<void> _gate;
 
   @override
-  Future<void> bibleReference(String reference) async {
+  Future<void> bibleReference(String reference,
+      {String? text, String? bible}) async {
     referenceCalls.add(reference);
     await _gate;
   }

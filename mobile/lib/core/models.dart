@@ -126,15 +126,24 @@ class SetlistItem {
 }
 
 class BibleResult {
-  const BibleResult({required this.reference, required this.text});
+  const BibleResult({
+    required this.reference,
+    required this.text,
+    this.bible,
+  });
 
   final String reference;
   final String text;
+  final String? bible;
 
-  static BibleResult fromJson(Map<String, dynamic> json) => BibleResult(
-        reference: (json['reference'] ?? '').toString(),
-        text: (json['text'] ?? '').toString(),
-      );
+  static BibleResult fromJson(Map<String, dynamic> json) {
+    final bible = (json['bible'] ?? json['bibleName'])?.toString().trim();
+    return BibleResult(
+      reference: (json['reference'] ?? '').toString(),
+      text: (json['text'] ?? '').toString(),
+      bible: (bible == null || bible.isEmpty) ? null : bible,
+    );
+  }
 }
 
 /// Extracts printable text from a lyric entry, which may be a plain string

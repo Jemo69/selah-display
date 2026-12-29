@@ -360,31 +360,56 @@ class _OutputRow extends ConsumerWidget {
   const _OutputRow({required this.show});
   final ShowState show;
 
-  Future<void> _toggle(WidgetRef ref, BuildContext context, String output, bool enabled) async {
-    final socket = ref.read(socketServiceProvider);
-    if (!socket.status.isConnected) {
+  Future<void> _toggle(
+      WidgetRef ref, BuildContext context, String output, bool enabled) async {
+    final api = ref.read(serverApiProvider);
+    if (api == null) {
       ScaffoldMessenger.of(context).clearSnackBars();
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Individual outputs need a live socket connection'),
+          content: Text('Not paired to a server'),
           behavior: SnackBarBehavior.floating,
         ),
       );
       return;
     }
-    socket.emit('individualOutputToggle', {'output': output, 'enabled': enabled});
+    try {
+      await api.outputIndividual(output, enabled);
+    } on ApiException catch (e) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.authFailure
+              ? 'Pairing expired — reconnect'
+              : 'Output toggle failed: ${e.message}'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Output toggle failed — check connection'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     return Container(
+      width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: AppTheme.surface,
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceAround,
+      child: Wrap(
+        alignment: WrapAlignment.spaceAround,
+        spacing: 4,
         children: [
           _OutputSwitch(
             label: 'Output 1',
@@ -398,6 +423,13 @@ class _OutputRow extends ConsumerWidget {
             value: show.output2Enabled && show.isOutputOn,
             onChanged: show.isOutputOn
                 ? (v) => _toggle(ref, context, 'output2', v)
+                : null,
+          ),
+          _OutputSwitch(
+            label: 'Stream',
+            value: show.streamEnabled && show.isOutputOn,
+            onChanged: show.isOutputOn
+                ? (v) => _toggle(ref, context, 'stream', v)
                 : null,
           ),
           _OutputSwitch(
