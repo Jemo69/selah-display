@@ -55,15 +55,12 @@ class ShowControlCommands {
 
   ServerApi? get _api => _ref.read(serverApiProvider);
 
-  void _emit(String event, Object? payload) =>
-      _ref.read(socketServiceProvider).emit(event, payload);
-
   Future<void> select(ShowControlState next) async {
     final api = _api;
     if (api == null) throw ApiException('Not paired to a server');
-    // Echo locally too: the phone is usually the only surface in front of the
-    // operator, so waiting for a round trip would make the button feel dead.
-    _emit('showStateUpdate', {'state': next.wire});
+    // REST only: the server broadcasts showStateUpdate/outputToggle on
+    // success. Emitting on the socket here would queue a stale flip while
+    // offline and replay it on reconnect even if the REST call failed.
     await api.setShowState(next.wire);
   }
 
@@ -101,7 +98,8 @@ class TickerComposer extends ConsumerStatefulWidget {
 
 class _TickerComposerState extends ConsumerState<TickerComposer> {
   final _controller = TextEditingController();
-  final _targetController = TextEditingController(text: 'all');
+  String _target = 'all';
+  bool _submitting = false;
   String? _error;
 
   static const _outputs = <String, String>{
@@ -114,7 +112,6 @@ class _TickerComposerState extends ConsumerState<TickerComposer> {
   @override
   void dispose() {
     _controller.dispose();
-    _targetController.dispose();
     super.dispose();
   }
 
@@ -129,7 +126,8 @@ class _TickerComposerState extends ConsumerState<TickerComposer> {
     }
   }
 
-  void _add() {
+  Future<void> _add() async {
+    if (_submitting) return;
     final text = _controller.text.trim();
     if (text.isEmpty) {
       setState(() => _error = 'Type an announcement first.');
@@ -139,9 +137,22 @@ class _TickerComposerState extends ConsumerState<TickerComposer> {
       setState(() => _error = 'Keep announcements under 280 characters.');
       return;
     }
-    final target = _targetController.text;
-    _controller.clear();
-    _run(() => _addRemote(text, target));
+    final target = _target;
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      await _addRemote(text, target);
+      // Only clear once the server accepted the announcement.
+      if (mounted) _controller.clear();
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _error = e.message);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Could not reach the server');
+    } finally {
+      if (mounted) setState(() => _submitting = false);
+    }
   }
 
   Future<void> _addRemote(String text, String target) async {
@@ -184,7 +195,7 @@ class _TickerComposerState extends ConsumerState<TickerComposer> {
               child: SizedBox(
                 height: 36,
                 child: DropdownButton<String>(
-                  value: _targetController.text,
+                  value: _target,
                   isDense: true,
                   isExpanded: true,
                   underline: const SizedBox.shrink(),
@@ -202,7 +213,7 @@ class _TickerComposerState extends ConsumerState<TickerComposer> {
                       ),
                   ],
                   onChanged: (value) {
-                    if (value != null) _targetController.text = value;
+                    if (value != null) setState(() => _target = value);
                   },
                 ),
               ),
@@ -230,7 +241,7 @@ class _TickerComposerState extends ConsumerState<TickerComposer> {
             SizedBox(
               height: 44,
               child: FilledButton.icon(
-                onPressed: _add,
+                onPressed: _submitting ? null : _add,
                 style: FilledButton.styleFrom(
                   backgroundColor: const Color(0xFFE8B45C),
                   foregroundColor: const Color(0xFF10140C),
@@ -258,7 +269,11 @@ class _TickerComposerState extends ConsumerState<TickerComposer> {
             _TickerRow(
               item: item,
               isActive: show.tickerActiveId == item.id,
-              onShow: () => _run(() => commands.showTicker(item.id)),
+              onShow: () => _run(
+                () => commands.showTicker(
+                  show.tickerActiveId == item.id ? null : item.id,
+                ),
+              ),
               onRemove: () => _run(() => commands.removeTicker(item.id)),
             ),
           const SizedBox(height: 6),
