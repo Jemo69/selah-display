@@ -44,6 +44,20 @@ class AppShell extends ConsumerWidget {
     final wide = MediaQuery.sizeOf(context).width >= 600;
     final index = _indexOf(GoRouterState.of(context).uri.path);
 
+    // Surface one-off server notices (e.g. draft approved) and clear them
+    // so the same notice never replays on rebuild.
+    ref.listen<String?>(lastServerNoticeProvider, (_, next) {
+      if (next != null && next.isNotEmpty) {
+        ScaffoldMessenger.of(context).clearSnackBars();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(next), behavior: SnackBarBehavior.floating),
+        );
+        Future.microtask(
+          () => ref.read(lastServerNoticeProvider.notifier).state = null,
+        );
+      }
+    });
+
     return Scaffold(
       body: Column(
         children: [
@@ -152,11 +166,27 @@ class ConnectingBanner extends StatelessWidget {
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: Text(
-                  reconnecting
-                      ? 'Connection lost — reconnecting…'
-                      : 'Connecting to Selah…',
-                  style: Theme.of(context).textTheme.bodyMedium,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      reconnecting
+                          ? 'Connection lost — reconnecting…'
+                          : 'Connecting to Selah…',
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                    if (status.error?.trim().isNotEmpty ?? false)
+                      Text(
+                        status.error!.trim(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppTheme.textSecondary,
+                        ),
+                      ),
+                  ],
                 ),
               ),
             ],
@@ -185,9 +215,7 @@ class PairingExpiredBanner extends ConsumerWidget {
             children: [
               const Icon(Icons.key_off, size: 18),
               const SizedBox(width: 8),
-              const Expanded(
-                child: Text('Pairing expired — connect again'),
-              ),
+              const Expanded(child: Text('Pairing expired — connect again')),
               TextButton(
                 onPressed: () {
                   final session = ref.read(sessionProvider).valueOrNull;
