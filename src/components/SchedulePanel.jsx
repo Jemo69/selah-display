@@ -61,9 +61,38 @@ export default function SchedulePanel({ darkMode = true }) {
   const [, setNowTick] = useState(0);
   const openRef = useRef(open);
   openRef.current = open;
+  const controlRef = useRef(control);
+  controlRef.current = control;
+  const snapshotRef = useRef(null);
+  const requestedCompactRef = useRef(false);
+
+  const applySnapshot = (next) => {
+    snapshotRef.current = next;
+    setSnapshot(next);
+  };
 
   useEffect(() => {
-    const onState = (e) => setSnapshot(e.detail || null);
+    const onState = (e) => {
+      const detail = e.detail || null;
+      if (detail?.compact === true) {
+        const prev = snapshotRef.current;
+        if (prev?.loaded) {
+          applySnapshot({ ...prev, ...detail, compact: false });
+          return;
+        }
+        // No full snapshot yet: ask for one once rather than replacing the
+        // view with a segment-less compact payload.
+        if (!requestedCompactRef.current) {
+          requestedCompactRef.current = true;
+          try {
+            controlRef.current?.emitRequestSchedule?.();
+          } catch { }
+        }
+        return;
+      }
+      requestedCompactRef.current = false;
+      applySnapshot(detail);
+    };
     const onError = (e) => {
       showToast({ title: 'Schedule action failed', message: String(e.detail?.message || 'The clock did not accept that action.'), variant: 'error' });
     };
