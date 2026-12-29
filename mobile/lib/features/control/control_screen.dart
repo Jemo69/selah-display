@@ -177,7 +177,7 @@ class _ControlPad extends StatelessWidget {
                 borderRadius: BorderRadius.circular(10),
               ),
               child: const Text(
-                'Reconnecting — commands queue and send on reconnect',
+                'Socket disconnected — controls will retry over HTTP',
                 style: TextStyle(fontSize: 12, color: AppTheme.textSecondary),
               ),
             ),
@@ -241,7 +241,10 @@ class _LivePreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final current = show.currentLine ?? (show.hasLyrics ? '' : null);
+    final current = show.currentLine;
+    final counter = show.hasLyrics
+        ? '${show.selectedLine == null ? '—' : show.selectedLine! + 1} / ${show.lyrics.length}'
+        : null;
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(20),
@@ -252,27 +255,47 @@ class _LivePreview extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'ON SCREEN',
-            style: TextStyle(
-              fontSize: 12,
-              letterSpacing: 2,
-              color: AppTheme.textSecondary,
-              fontWeight: FontWeight.w700,
-            ),
+          Row(
+            children: [
+              Text(
+                'ON SCREEN',
+                style: TextStyle(
+                  fontSize: 12,
+                  letterSpacing: 2,
+                  color: AppTheme.textSecondary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              if (counter != null)
+                Text(
+                  counter,
+                  style: const TextStyle(
+                    fontSize: 13,
+                    color: AppTheme.textSecondary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+            ],
           ),
           const Spacer(),
-          Text(
-            current ?? '—',
-            style: TextStyle(
-              fontSize: 30,
-              height: 1.25,
-              fontWeight: FontWeight.w600,
-              color: current == null
-                  ? AppTheme.textSecondary
-                  : AppTheme.textPrimary,
+          if (show.hasLyrics)
+            Text(
+              current ?? '—',
+              style: TextStyle(
+                fontSize: 30,
+                height: 1.25,
+                fontWeight: FontWeight.w600,
+                color: current == null
+                    ? AppTheme.textSecondary
+                    : AppTheme.textPrimary,
+              ),
+            )
+          else
+            const Text(
+              'Pick a song from Setlist or Bible',
+              style: TextStyle(fontSize: 14, color: AppTheme.textSecondary),
             ),
-          ),
           const Spacer(),
           Text(
             'NEXT',
@@ -338,8 +361,18 @@ class _OutputRow extends ConsumerWidget {
   final ShowState show;
 
   Future<void> _toggle(WidgetRef ref, BuildContext context, String output, bool enabled) async {
-    ref.read(socketServiceProvider).emit(
-        'individualOutputToggle', {'output': output, 'enabled': enabled});
+    final socket = ref.read(socketServiceProvider);
+    if (!socket.status.isConnected) {
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Individual outputs need a live socket connection'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      return;
+    }
+    socket.emit('individualOutputToggle', {'output': output, 'enabled': enabled});
   }
 
   @override
@@ -402,13 +435,49 @@ class _OutputSwitch extends StatelessWidget {
   }
 }
 
-class _BlackoutButton extends ConsumerWidget {
+class _BlackoutButton extends ConsumerStatefulWidget {
   const _BlackoutButton({required this.show});
   final ShowState show;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final isOn = show.isOutputOn;
+  ConsumerState<_BlackoutButton> createState() => _BlackoutButtonState();
+}
+
+class _BlackoutButtonState extends ConsumerState<_BlackoutButton> {
+  bool _busy = false;
+
+  void _fail(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
+    );
+  }
+
+  Future<void> _toggle() async {
+    if (_busy) return;
+    final api = ref.read(serverApiProvider);
+    if (api == null) {
+      _fail('Blackout failed — not paired to a server');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await api.outputToggle(on: !widget.show.isOutputOn);
+    } on ApiException catch (e) {
+      _fail(e.authFailure
+          ? 'Pairing expired — reconnect'
+          : 'Blackout failed: ${e.message}');
+    } catch (_) {
+      _fail('Blackout failed — check connection');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isOn = widget.show.isOutputOn;
     return SizedBox(
       width: double.infinity,
       child: FilledButton.icon(
@@ -417,10 +486,7 @@ class _BlackoutButton extends ConsumerWidget {
           foregroundColor:
               isOn ? Colors.white : const Color(0xFF10140C),
         ),
-        onPressed: () {
-          final socket = ref.read(socketServiceProvider);
-          socket.emit('outputToggle', !isOn);
-        },
+        onPressed: _busy ? null : _toggle,
         icon: Icon(isOn ? Icons.visibility_off : Icons.visibility, size: 28),
         label: Text(isOn ? 'BLACKOUT' : 'SHOW OUTPUT'),
       ),
@@ -428,7 +494,7 @@ class _BlackoutButton extends ConsumerWidget {
   }
 }
 
-class _LineJumpSheet extends StatelessWidget {
+class _LineJumpSheet extends StatefulWidget {
   const _LineJumpSheet({
     required this.lyrics,
     required this.selectedLine,
@@ -440,13 +506,31 @@ class _LineJumpSheet extends StatelessWidget {
   final ValueChanged<int> onPick;
 
   @override
-  Widget build(BuildContext context) {
-    final controller = ScrollController(
-      initialScrollOffset: selectedLine == null || selectedLine == 0
-          ? 0
-          : (selectedLine! * 56.0 - 200).clamp(0.0, double.maxFinite),
-    );
+  State<_LineJumpSheet> createState() => _LineJumpSheetState();
+}
 
+class _LineJumpSheetState extends State<_LineJumpSheet> {
+  late final ScrollController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    final selected = widget.selectedLine;
+    _controller = ScrollController(
+      initialScrollOffset: selected == null || selected == 0
+          ? 0
+          : (selected * 56.0 - 200).clamp(0.0, double.maxFinite).toDouble(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return SizedBox(
       height: MediaQuery.sizeOf(context).height * 0.6,
       child: Column(
@@ -460,16 +544,16 @@ class _LineJumpSheet extends StatelessWidget {
           ),
           Expanded(
             child: ListView.builder(
-              controller: controller,
-              itemCount: lyrics.length,
+              controller: _controller,
+              itemCount: widget.lyrics.length,
               itemBuilder: (context, index) {
-                final selected = index == selectedLine;
+                final selected = index == widget.selectedLine;
                 return ListTile(
                   selected: selected,
                   leading: Text('$index',
                       style: const TextStyle(color: AppTheme.textSecondary)),
-                  title: Text(lyrics[index], maxLines: 2),
-                  onTap: () => onPick(index),
+                  title: Text(widget.lyrics[index], maxLines: 2),
+                  onTap: () => widget.onPick(index),
                 );
               },
             ),

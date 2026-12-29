@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lyricdisplay_mobile/app/theme.dart';
 import 'package:lyricdisplay_mobile/core/models.dart';
+import 'package:lyricdisplay_mobile/core/server_api.dart';
+import 'package:lyricdisplay_mobile/core/socket_service.dart';
 import 'package:lyricdisplay_mobile/features/control/show_control_dock.dart';
 import 'package:lyricdisplay_mobile/state/providers.dart';
 
@@ -29,6 +31,61 @@ Widget wrap(ProviderContainer container, Widget child) => UncontrolledProviderSc
         home: Scaffold(body: SingleChildScrollView(child: child)),
       ),
     );
+
+class _FakeApi extends ServerApi {
+  _FakeApi({this.addError, this.showStateError})
+      : super(baseUrl: 'http://localhost', token: 'test');
+
+  final Object? addError;
+  final Object? showStateError;
+  final List<String> addedTexts = [];
+  final List<String?> addedTargets = [];
+  final List<String?> shownIds = [];
+  final List<String> showStates = [];
+
+  @override
+  Future<void> addTickerItem(String text, {String? targetOutput}) async {
+    if (addError != null) throw addError!;
+    addedTexts.add(text);
+    addedTargets.add(targetOutput);
+  }
+
+  @override
+  Future<void> showTickerItem(String? id) async {
+    shownIds.add(id);
+  }
+
+  @override
+  Future<String> setShowState(String state) async {
+    if (showStateError != null) throw showStateError!;
+    showStates.add(state);
+    return state;
+  }
+}
+
+class _FakeSocket extends SocketService {
+  final List<(String, Object?)> emitted = [];
+
+  @override
+  void emit(String event, [Object? data]) => emitted.add((event, data));
+}
+
+ProviderContainer _containerWithCommands(
+  ShowState state, {
+  required _FakeApi api,
+  _FakeSocket? socket,
+}) {
+  final sock = socket ?? _FakeSocket();
+  final container = ProviderContainer(
+    overrides: [
+      showStateProvider.overrideWith(() => _FixedShowState(state)),
+      serverApiProvider.overrideWithValue(api),
+      socketServiceProvider.overrideWithValue(sock),
+    ],
+  );
+  addTearDown(container.dispose);
+  return container;
+}
 
 void main() {
   group('show control state', () {
@@ -193,6 +250,99 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('announcement composer', () {
+    testWidgets('selecting a dropdown target updates the displayed value',
+        (tester) async {
+      final api = _FakeApi();
+      final container =
+          _containerWithCommands(const ShowState(), api: api);
+      await tester.pumpWidget(wrap(container, const TickerComposer()));
+
+      expect(find.text('All outputs'), findsOneWidget);
+      await tester.tap(find.text('All outputs'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Output 2').last);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Output 2'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'Welcome home');
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+
+      expect(api.addedTexts, ['Welcome home']);
+      expect(api.addedTargets, ['output2']);
+    });
+
+    testWidgets('failed addTickerItem keeps typed text and shows the error',
+        (tester) async {
+      final api = _FakeApi(addError: ApiException('Server refused the announcement'));
+      final container =
+          _containerWithCommands(const ShowState(), api: api);
+      await tester.pumpWidget(wrap(container, const TickerComposer()));
+
+      await tester.enterText(find.byType(TextField), 'Do not lose this');
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Server refused the announcement'), findsOneWidget);
+      expect(find.text('Do not lose this'), findsOneWidget);
+      expect(api.addedTexts, isEmpty);
+    });
+
+    testWidgets('hiding an active announcement calls showTicker(null)',
+        (tester) async {
+      final api = _FakeApi();
+      final container = _containerWithCommands(
+        const ShowState(
+          tickerQueue: [TickerItem(id: 'a', text: 'Welcome home')],
+          tickerActiveId: 'a',
+        ),
+        api: api,
+      );
+      await tester.pumpWidget(wrap(container, const TickerComposer()));
+
+      await tester.tap(find.byTooltip('Hide from screen'));
+      await tester.pumpAndSettle();
+
+      expect(api.shownIds, [isNull]);
+    });
+  });
+
+  group('show state commands', () {
+    testWidgets('select uses REST only and never queues a socket emit',
+        (tester) async {
+      final api = _FakeApi(showStateError: ApiException('Not paired'));
+      final socket = _FakeSocket();
+      final container = _containerWithCommands(
+        const ShowState(),
+        api: api,
+        socket: socket,
+      );
+      await tester.pumpWidget(wrap(container, const ShowControlDock()));
+
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+
+      expect(api.showStates, isEmpty);
+      expect(socket.emitted, isEmpty);
+      expect(find.text('Not paired'), findsOneWidget);
+
+      final okApi = _FakeApi();
+      final okSocket = _FakeSocket();
+      final okContainer = _containerWithCommands(
+        const ShowState(),
+        api: okApi,
+        socket: okSocket,
+      );
+      await tester.pumpWidget(wrap(okContainer, const ShowControlDock()));
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+
+      expect(okApi.showStates, ['CLEAR']);
+      expect(okSocket.emitted, isEmpty);
     });
   });
 }
