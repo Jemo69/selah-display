@@ -65,6 +65,69 @@ void main() {
 
       expect(state.setlist.single.id, 'full');
     });
+
+    test('parses the real server ticker object and content/stream flags', () {
+      final state = ShowState.fromCurrentState({
+        'lyrics': ['Line 1'],
+        'isOutputOn': true,
+        'showState': 'LIVE',
+        'streamEnabled': false,
+        'contentMode': 'bible',
+        'bibleVersion': 'KJV',
+        'ticker': {
+          'queue': [
+            {'id': 't1', 'text': 'Welcome', 'targetOutput': 'output1'},
+            {'id': 't2', 'text': 'Offering'},
+          ],
+          'activeId': 't1',
+          'active': {'id': 't1', 'text': 'Welcome'},
+        },
+      });
+
+      expect(state.tickerQueue.map((t) => t.text), ['Welcome', 'Offering']);
+      expect(state.tickerQueue.singleWhere((t) => t.id == 't1').targetOutput,
+          'output1');
+      expect(state.tickerActiveId, 't1');
+      expect(state.streamEnabled, isFalse);
+      expect(state.contentMode, 'bible');
+      expect(state.bibleVersion, 'KJV');
+    });
+
+    test('clears tickerActiveId when the server ticker activeId is null', () {
+      final state = ShowState.fromCurrentState({
+        'lyrics': [],
+        'tickerActiveId': 'stale',
+        'ticker': {'queue': [], 'activeId': null, 'active': null},
+      });
+
+      expect(state.tickerQueue, isEmpty);
+      expect(state.tickerActiveId, isNull);
+      expect(state.streamEnabled, isTrue);
+      expect(state.contentMode, 'song');
+      expect(state.bibleVersion, '');
+    });
+
+    test('still accepts legacy flat tickerQueue/tickerActiveId', () {
+      final state = ShowState.fromCurrentState({
+        'lyrics': [],
+        'tickerQueue': [
+          {'id': 'old', 'text': 'Legacy notice'},
+        ],
+        'tickerActiveId': 'old',
+      });
+
+      expect(state.tickerQueue.single.text, 'Legacy notice');
+      expect(state.tickerActiveId, 'old');
+    });
+
+    test('tickerQueueFrom reads queue, tickerQueue and tickerItems', () {
+      final queue = [
+        {'id': 'a', 'text': 'A'},
+      ];
+      expect(ShowState.tickerQueueFrom({'queue': queue}).single.id, 'a');
+      expect(ShowState.tickerQueueFrom({'tickerQueue': queue}).single.id, 'a');
+      expect(ShowState.tickerQueueFrom({'tickerItems': queue}).single.id, 'a');
+    });
   });
 
   group('SetlistItem', () {
@@ -143,6 +206,89 @@ void main() {
       expect(snap.name, 'Sunday Service');
       expect(snap.itemCount, 2);
       expect(snap.currentItemName, 'Sermon');
+    });
+
+    test('applyLight reads the real ticker object and clears activeId on null', () {
+      const base = ShowState(
+        lyrics: ['line one'],
+        tickerActiveId: 't1',
+        tickerQueue: [TickerItem(id: 't1', text: 'Welcome')],
+      );
+      final active = base.applyLight({
+        'ticker': {
+          'queue': [
+            {'id': 't2', 'text': 'Offering'},
+          ],
+          'activeId': 't2',
+          'active': {'id': 't2', 'text': 'Offering'},
+        },
+        'streamEnabled': false,
+        'contentMode': 'freenote',
+        'bibleVersion': '',
+      });
+      expect(active.tickerQueue.single.id, 't2');
+      expect(active.tickerActiveId, 't2');
+      expect(active.streamEnabled, isFalse);
+      expect(active.contentMode, 'freenote');
+
+      final cleared = active.applyLight({
+        'ticker': {'queue': [], 'activeId': null, 'active': null},
+      });
+      expect(cleared.tickerQueue, isEmpty);
+      expect(cleared.tickerActiveId, isNull);
+      expect(cleared.lyrics, ['line one']);
+
+      // Snapshots without ticker keys leave ticker state untouched.
+      final untouched = cleared.copyWith(
+          tickerQueue: const [TickerItem(id: 't3', text: 'Keep')],
+          tickerActiveId: 't3');
+      expect(untouched.applyLight({'fingerprint': 'x'}).tickerActiveId, 't3');
+    });
+
+    test('LightState.fromJson + toSyncMap round-trip keeps ticker/mode/stream', () {
+      final light = LightState.fromJson({
+        'lyrics': ['John 3:16'],
+        'selectedLine': 0,
+        'lyricsFileName': 'John 3:16',
+        'isOutputOn': true,
+        'showState': 'LIVE',
+        'streamEnabled': false,
+        'contentMode': 'bible',
+        'bibleVersion': 'ESV',
+        'ticker': {
+          'queue': [
+            {'id': 't1', 'text': 'Welcome', 'targetOutput': 'output2'},
+          ],
+          'activeId': 't1',
+          'active': {'id': 't1', 'text': 'Welcome'},
+        },
+        'setlist': [],
+      });
+      expect(light.streamEnabled, isFalse);
+      expect(light.contentMode, 'bible');
+      expect(light.bibleVersion, 'ESV');
+      expect(light.tickerQueue.single.text, 'Welcome');
+      expect(light.tickerActiveId, 't1');
+      expect(light.ticker['activeId'], 't1');
+
+      final map = light.toSyncMap();
+      expect(map['streamEnabled'], isFalse);
+      expect(map['contentMode'], 'bible');
+      expect(map['ticker'], isA<Map>());
+      final roundTrip = LightState.fromJson(map);
+      expect(roundTrip.streamEnabled, light.streamEnabled);
+      expect(roundTrip.contentMode, light.contentMode);
+      expect(roundTrip.bibleVersion, light.bibleVersion);
+      expect(roundTrip.tickerQueue.single.id, 't1');
+      expect(roundTrip.tickerActiveId, 't1');
+
+      // REST fallback sync feeds toSyncMap() into ShowState.applyLight().
+      final show = const ShowState().applyLight(map);
+      expect(show.streamEnabled, isFalse);
+      expect(show.contentMode, 'bible');
+      expect(show.bibleVersion, 'ESV');
+      expect(show.tickerQueue.single.text, 'Welcome');
+      expect(show.tickerActiveId, 't1');
     });
 
     test('SyncResult parses changed + unchanged', () {
