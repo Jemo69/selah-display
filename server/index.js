@@ -30,6 +30,7 @@ import {
   flushSessionStateNow,
 } from './sessionPersistence.js';
 import { initServiceVerseLog } from './serviceVerseLog.js';
+import { createHttpCompression, staticCacheHeaders, SOCKET_IO_COMPRESSION_OPTIONS } from './httpCompression.js';
 
 const log = createServerLogger('Server');
 
@@ -189,6 +190,7 @@ const corsMiddleware = (req, res, next) => {
 
 // Middleware
 app.use(corsMiddleware);
+app.use(createHttpCompression());
 // 3MB: route-level checks (setlist/files cap 2MB) produce clean 400s below
 // this ceiling; anything larger gets a clear 413 from the handler below.
 app.use(express.json({ limit: '3mb' }));
@@ -732,6 +734,7 @@ const isDev = process.env.NODE_ENV === 'development';
     credentials: true,
   },
   maxHttpBufferSize: 5 * 1024 * 1024, // 5MB
+  ...SOCKET_IO_COMPRESSION_OPTIONS,
 });
 
 // Apply authentication middleware
@@ -832,7 +835,7 @@ if (shouldServeStatic) {
 }
 
 function serveFrontend() {
-  app.use(express.static(frontendPath));
+  app.use(express.static(frontendPath, { setHeaders: staticCacheHeaders }));
 
   app.get('*', (req, res) => {
     if (req.path.startsWith('/api/')) {
