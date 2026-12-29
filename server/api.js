@@ -1,4 +1,5 @@
 import express from 'express';
+import { createHash } from 'node:crypto';
 import { processRawTextToLines } from '../shared/lyricsParsing.js';
 import {
   getStatus,
@@ -54,6 +55,34 @@ const log = createServerLogger('API');
 
 const router = express.Router();
 
+// RFC 9110 §13.1.2: If-None-Match uses weak comparison against the current
+// representation, accepts a comma-separated list of tags, and `*` matches any.
+function ifNoneMatchHit(header, etag) {
+  if (typeof header !== 'string' || !header.trim()) return false;
+  const normalized = String(etag).replace(/^W\//i, '');
+  return header.split(',').some((raw) => {
+    const candidate = raw.trim().replace(/^W\//i, '');
+    if (candidate === '*') return true;
+    return candidate.startsWith('"') && candidate === normalized;
+  });
+}
+
+// Send a JSON reply with a stable weak ETag so unchanged reads cost 0 body
+// bytes via 304. `etagSource` is either a precomputed fingerprint string or an
+// arbitrary value whose JSON serialization is hashed (so volatile fields like
+// `timestamp` can be excluded by selecting only the stable part).
+export function sendWithEtag(req, res, payload, etagSource) {
+  const tag = typeof etagSource === 'string'
+    ? `W/"${etagSource}"`
+    : `W/"${createHash('sha256').update(JSON.stringify(etagSource), 'utf8').digest('hex').slice(0, 24)}"`;
+  res.setHeader('ETag', tag);
+  res.setHeader('Cache-Control', 'no-cache');
+  if (ifNoneMatchHit(req.headers['if-none-match'], tag)) {
+    return res.status(304).end();
+  }
+  return res.json(payload);
+}
+
 router.get('/status', (req, res) => {
   try {
     const status = getStatus();
@@ -87,7 +116,7 @@ router.get('/setlist', (req, res) => {
       lastModified: f.lastModified,
       metadata: f.metadata || null,
     }));
-    res.json({ success: true, count: mapped.length, setlist: mapped });
+    sendWithEtag(req, res, { success: true, count: mapped.length, setlist: mapped }, mapped);
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }
@@ -390,6 +419,7 @@ router.get('/bible/search', (req, res) => {
     const searchAll = String(req.query.searchAll || '').toLowerCase() === 'true';
     // Sentence-first ranking (default ON desktop + mobile; pass ?experimental=false to opt out).
     const experimental = !['false', '0', 'no', 'off'].includes(String(req.query.experimental ?? 'true').toLowerCase());
+    const includeBibles = !['false', '0', 'no', 'off'].includes(String(req.query.includeBibles ?? 'true').toLowerCase());
 
     if (!q) return res.status(400).json({ success: false, error: 'q query param required' });
 
@@ -401,7 +431,7 @@ router.get('/bible/search', (req, res) => {
         results: [],
         count: 0,
         message: 'No bible loaded on server. Place bible files in uploads/bibles directory.',
-        bibles: getAllBibles(),
+        ...(includeBibles ? { bibles: getAllBibles() } : {}),
       });
     }
 
@@ -414,7 +444,7 @@ router.get('/bible/search', (req, res) => {
       results,
       experimental,
       activeBible: { id: activeBible.id, name: activeBible.name },
-      bibles: getAllBibles(),
+      ...(includeBibles ? { bibles: getAllBibles() } : {}),
     });
   } catch (e) {
     log.error('Bible search error:', e.message);
@@ -446,12 +476,15 @@ router.post('/bible/select', (req, res) => {
 
 router.get('/bible/list', (req, res) => {
   try {
-    res.json({
+    const bibles = getAllBibles();
+    const activeBibleId = getActiveBibleId();
+    const active = getActiveBible();
+    sendWithEtag(req, res, {
       success: true,
-      bibles: getAllBibles(),
-      activeBibleId: getActiveBibleId(),
-      activeBible: getActiveBible() ? { id: getActiveBible().id, name: getActiveBible().name, bookCount: getActiveBible().books?.length } : null,
-    });
+      bibles,
+      activeBibleId,
+      activeBible: active ? { id: active.id, name: active.name, bookCount: active.books?.length } : null,
+    }, { bibles, activeBibleId });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }
@@ -464,7 +497,8 @@ router.get('/bible/list', (req, res) => {
 // changed the reply is ~100 bytes, so Tailscale + church Wi-Fi stay snappy.
 router.get('/state/light', (req, res) => {
   try {
-    res.json({ success: true, ...buildLightState(req.user), fingerprint: getStateFingerprint() });
+    const light = buildLightState(req.user);
+    sendWithEtag(req, res, { success: true, ...light }, light.fingerprint);
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }
@@ -474,10 +508,10 @@ router.get('/sync', (req, res) => {
   try {
     const since = String(req.query.since || '');
     const fingerprint = getStateFingerprint();
-    if (since && since === fingerprint) {
-      return res.json({ success: true, changed: false, fingerprint, timestamp: Date.now() });
-    }
-    res.json({ success: true, changed: true, fingerprint, state: buildLightState(req.user), timestamp: Date.now() });
+    const payload = since && since === fingerprint
+      ? { success: true, changed: false, fingerprint, timestamp: Date.now() }
+      : { success: true, changed: true, fingerprint, state: buildLightState(req.user), timestamp: Date.now() };
+    sendWithEtag(req, res, payload, fingerprint);
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }
@@ -533,7 +567,15 @@ router.get('/service-log/today', async (req, res) => {
 
 router.get('/schedule', (req, res) => {
   try {
-    res.json({ success: true, ...getScheduleSnapshot(), timestamp: Date.now() });
+    const snapshot = getScheduleSnapshot();
+    const payload = { success: true, ...snapshot, timestamp: Date.now() };
+    if (snapshot?.status === 'running') {
+      // Live countdown changes every tick; never serve a stale 304.
+      res.setHeader('Cache-Control', 'no-store');
+      return res.json(payload);
+    }
+    const { updatedAt: _updatedAt, ...etagSource } = snapshot || {};
+    sendWithEtag(req, res, payload, etagSource);
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }
@@ -574,12 +616,14 @@ router.get('/config', (req, res) => {
     if (!canReadSettings(req.user)) {
       return res.status(403).json({ success: false, error: 'Insufficient permissions' });
     }
-    res.json({
+    const config = getAppConfigSnapshot();
+    const outputs = getOutputSettingsSnapshot('all');
+    sendWithEtag(req, res, {
       success: true,
-      config: getAppConfigSnapshot(),
-      outputs: getOutputSettingsSnapshot('all'),
+      config,
+      outputs,
       timestamp: Date.now(),
-    });
+    }, { config, outputs });
   } catch (e) {
     res.status(500).json({ success: false, error: e.message });
   }
