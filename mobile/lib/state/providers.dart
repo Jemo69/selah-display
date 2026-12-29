@@ -63,15 +63,32 @@ class SessionNotifier extends AsyncNotifier<SessionState> {
   @override
   Future<SessionState> build() async {
     final connection = await ref.read(pairingStoreProvider).load();
-    // Auto-connect on launch when we have a saved pairing.
-    if (connection != null) _startRealtime();
+    // Auto-connect on launch once build() has produced state; passing the
+    // connection explicitly avoids reading `state.value` mid-build (null).
+    if (connection != null) {
+      Future.microtask(() => _startRealtime(connection));
+    }
     return SessionState(connection: connection, loading: false);
   }
 
   Future<void> pair(SavedConnection connection) async {
+    final previous = state.value?.connection;
+    if (previous != null &&
+        (previous.host != connection.host ||
+            previous.port != connection.port ||
+            previous.deviceId != connection.deviceId)) {
+      _clearStaleServerState();
+    }
     await ref.read(pairingStoreProvider).save(connection);
     state = AsyncData(SessionState(connection: connection));
-    await _startRealtime();
+    await _startRealtime(connection, rethrowFailure: true);
+  }
+
+  void _clearStaleServerState() {
+    ref.read(showStateProvider.notifier).detach();
+    ref.read(scheduleProvider.notifier).ingest(const ScheduleSnapshot());
+    ref.read(lastServerErrorProvider.notifier).state = null;
+    ref.read(lastServerNoticeProvider.notifier).state = null;
   }
 
   Future<void> forget() async {
@@ -81,7 +98,17 @@ class SessionNotifier extends AsyncNotifier<SessionState> {
     state = const AsyncData(SessionState());
   }
 
-  Future<void> reconnect() => _startRealtime();
+  Future<void> reconnect() => _startRealtime(state.value?.connection);
+
+  /// Surfaces a REST auth failure so the shell can prompt re-pairing.
+  void reportAuthFailure(String message) {
+    final current = state.value;
+    if (current == null) return;
+    state = AsyncData(current.copyWith(
+      connectError: message,
+      authFailure: true,
+    ));
+  }
 
   /// Persists a refreshed JWT without forcing a re-pair.
   Future<void> persistRefreshedToken(String newToken) async {
@@ -98,21 +125,29 @@ class SessionNotifier extends AsyncNotifier<SessionState> {
     state = AsyncData(state.value!.copyWith(connection: updated));
   }
 
-  Future<void> _startRealtime() async {
-    final connection = state.value?.connection;
+  Future<void> _startRealtime(SavedConnection? connection,
+      {bool rethrowFailure = false}) async {
     if (connection == null) return;
-    state = AsyncData(state.value!.copyWith(clearConnectError: true));
+    final current = state.value;
+    if (current != null) {
+      state = AsyncData(
+          current.copyWith(clearConnectError: true, authFailure: false));
+    }
     try {
       await ref.read(showStateProvider.notifier).attach(connection);
       ref.read(syncPollProvider.notifier).start();
     } on SocketConnectFailure catch (e) {
       if (e.cancelled) return; // superseded by another connect/forget
-      state = AsyncData(state.value!.copyWith(
-        connectError: e.isAuthError
-            ? 'Pairing expired — enter the code again'
-            : 'Could not reach ${connection.host}:${connection.port}',
-        authFailure: e.isAuthError,
-      ));
+      final latest = state.value;
+      if (latest != null) {
+        state = AsyncData(latest.copyWith(
+          connectError: e.isAuthError
+              ? 'Pairing expired — enter the code again'
+              : 'Could not reach ${connection.host}:${connection.port}',
+          authFailure: e.isAuthError,
+        ));
+      }
+      if (rethrowFailure) rethrow;
     }
   }
 }
@@ -238,6 +273,15 @@ class ShowStateNotifier extends Notifier<ShowState> {
         }
         break;
       case 'contentModeUpdate':
+        if (event.data is Map) {
+          final data = Map<String, dynamic>.from(event.data as Map);
+          state = state.copyWith(
+            contentMode: data['mode']?.toString() ?? state.contentMode,
+            bibleVersion: data['bibleVersion']?.toString() ?? state.bibleVersion,
+            fileName: data['fileName']?.toString() ?? state.fileName,
+          );
+        }
+        break;
       case 'contentLoaded':
         if (event.data is Map) {
           final data = Map<String, dynamic>.from(event.data as Map);
@@ -284,7 +328,12 @@ class ShowStateNotifier extends Notifier<ShowState> {
             final next = ShowControlState.fromWire(data['state']);
             state = state.copyWith(showControl: next, isOutputOn: next.isMasterOn);
           } else if (data['isOutputOn'] is bool) {
-            state = state.copyWith(isOutputOn: data['isOutputOn'] as bool);
+            final on = data['isOutputOn'] as bool;
+            state = state.copyWith(
+              isOutputOn: on,
+              showControl:
+                  on ? ShowControlState.live : ShowControlState.blackout,
+            );
           }
         }
         break;
@@ -301,14 +350,22 @@ class ShowStateNotifier extends Notifier<ShowState> {
       case 'tickerUpdate':
         if (event.data is Map) {
           final data = Map<String, dynamic>.from(event.data as Map);
-          final queueData = data['queue'] ?? data['tickerQueue'] ?? data;
-          final queue = queueData is Map
-              ? ShowState.tickerQueueFrom(Map<String, dynamic>.from(queueData))
+          final rawQueue =
+              data['queue'] ?? data['tickerQueue'] ?? data['tickerItems'];
+          final queue = rawQueue is List
+              ? rawQueue
+                  .whereType<Map>()
+                  .map((e) =>
+                      TickerItem.fromJson(Map<String, dynamic>.from(e)))
+                  .toList(growable: false)
               : ShowState.tickerQueueFrom(data);
+          final activeId = data.containsKey('activeId')
+              ? data['activeId']
+              : data['tickerActiveId'];
           state = state.copyWith(
             tickerQueue: queue,
-            tickerActiveId: (data['activeId'] ?? data['tickerActiveId'])?.toString(),
-            clearTickerActiveId: (data['activeId'] ?? data['tickerActiveId']) == null,
+            tickerActiveId: activeId?.toString(),
+            clearTickerActiveId: activeId == null,
           );
         }
         break;
@@ -322,6 +379,9 @@ class ShowStateNotifier extends Notifier<ShowState> {
               break;
             case 'output2':
               state = state.copyWith(output2Enabled: enabled);
+              break;
+            case 'stream':
+              state = state.copyWith(streamEnabled: enabled);
               break;
             case 'stage':
               state = state.copyWith(stageEnabled: enabled);
@@ -343,6 +403,8 @@ class ShowStateNotifier extends Notifier<ShowState> {
         break;
       case 'setlistError':
       case 'tickerError':
+      case 'showStateError':
+      case 'lyricsSplitError':
       case 'scheduleError':
       case 'permissionError':
       case 'authError':
@@ -483,11 +545,16 @@ final serverApiProvider = Provider<ServerApi?>((ref) {
   final connection =
       ref.watch(sessionProvider).valueOrNull?.connection;
   if (connection == null) return null;
-  return ServerApi(
+  final api = ServerApi(
     baseUrl: connection.baseUrl,
     token: connection.token,
     onTokenRefresh: (fresh) {
       ref.read(sessionProvider.notifier).persistRefreshedToken(fresh);
     },
+    onAuthFailure: (message) {
+      ref.read(sessionProvider.notifier).reportAuthFailure(message);
+    },
   );
+  ref.onDispose(api.dispose);
+  return api;
 });

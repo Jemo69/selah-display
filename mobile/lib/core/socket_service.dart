@@ -81,6 +81,8 @@ class SocketService {
   Timer? _heartbeat;
   Completer<void>? _firstConnect;
   bool _everConnected = false;
+  DateTime? _lastHeartbeatAck;
+  bool _heartbeatStale = false;
 
   ConnectionStatus _status = const ConnectionStatus();
   final Set<void Function(ConnectionStatus)> _listeners = {};
@@ -100,6 +102,37 @@ class SocketService {
 
   Stream<SocketEvent> get events =>
       (_events ??= StreamController.broadcast()).stream;
+
+  /// True when no `heartbeat_ack` arrived within two heartbeat intervals.
+  /// A socket.io client can stay "connected" on a half-open Wi-Fi path;
+  /// this detects it so the UI and REST fallback can take over.
+  bool isHeartbeatStale([DateTime? now]) =>
+      _lastHeartbeatAck != null &&
+      (now ?? DateTime.now()).difference(_lastHeartbeatAck!) >=
+          AppConfig.heartbeatInterval * 2;
+
+  /// Records a server `heartbeat_ack` and clears a stale episode.
+  /// [at] is injectable for tests.
+  void onHeartbeatAck([DateTime? at]) {
+    _lastHeartbeatAck = at ?? DateTime.now();
+    if (_heartbeatStale) {
+      _heartbeatStale = false;
+      _publish(ConnectionStatus(phase: ConnectionPhase.connected));
+    }
+  }
+
+  /// Evaluates heartbeat liveness once per heartbeat tick, emitting a
+  /// `reconnecting` status on the first stale tick of an episode.
+  bool checkHeartbeatLiveness([DateTime? now]) {
+    if (_heartbeatStale) return true;
+    if (!isHeartbeatStale(now)) return false;
+    _heartbeatStale = true;
+    _publish(const ConnectionStatus(
+      phase: ConnectionPhase.reconnecting,
+      error: 'Connection lost',
+    ));
+    return true;
+  }
 
   /// Connects and completes when the socket is first connected, or throws
   /// [SocketConnectFailure] on the first failed attempt (so callers can give
@@ -129,7 +162,10 @@ class SocketService {
     );
 
     socket.onConnect((_) {
+      if (!_isActive(socket)) return;
       _everConnected = true;
+      _lastHeartbeatAck = DateTime.now();
+      _heartbeatStale = false;
       socket.emit('clientConnect', {'type': 'mobile'});
       // Light first: <4KB snapshot so a 1KB lyric appears instantly on
       // slow church Wi-Fi / Tailscale; full setlist content is lazy.
@@ -142,7 +178,10 @@ class SocketService {
     });
 
     socket.onDisconnect((_) {
+      if (!_isActive(socket)) return;
       _stopHeartbeat();
+      _heartbeatStale = false;
+      _lastHeartbeatAck = null;
       if (_everConnected) {
         // Real drop mid-session; socket.io keeps retrying underneath.
         _publish(const ConnectionStatus(
@@ -155,6 +194,7 @@ class SocketService {
     });
 
     socket.onConnectError((data) {
+      if (!_isActive(socket)) return;
       final auth = isAuthConnectError(data);
       if (_everConnected) {
         _publish(ConnectionStatus(
@@ -170,6 +210,9 @@ class SocketService {
         ));
         if (auth) {
           // Wrong/expired token: retrying is pointless, stop the churn.
+          // Detach first so callbacks from the disposed socket are ignored.
+          _socket = null;
+          _stopHeartbeat();
           socket.dispose();
           _completeFirstConnect(SocketConnectFailure(
             data.toString(),
@@ -217,10 +260,20 @@ class SocketService {
       'draftError',
       'permissionError',
       'authError',
+      'showStateError',
       'lyricsSplitSuccess',
+      'lyricsSplitError',
+      'tickerRemoveSuccess',
+      'tickerClearSuccess',
+      'tickerShowSuccess',
+      'setlistClearSuccess',
       'heartbeat_ack',
     ]) {
-      socket.on(name, (data) => _emit(SocketEvent(name, data)));
+      socket.on(name, (data) {
+        if (!_isActive(socket)) return;
+        if (name == 'heartbeat_ack') onHeartbeatAck();
+        _emit(SocketEvent(name, data));
+      });
     }
 
     return completer.future;
@@ -245,8 +298,12 @@ class SocketService {
     }
   }
 
+  bool _isActive(io.Socket socket) => identical(_socket, socket);
+
   void disconnect() {
     _stopHeartbeat();
+    _heartbeatStale = false;
+    _lastHeartbeatAck = null;
     _sendQueue.clear();
     _completeFirstConnect(SocketConnectFailure(
       'Disconnected before connecting',
@@ -288,7 +345,9 @@ class SocketService {
     _stopHeartbeat();
     _heartbeat = Timer.periodic(AppConfig.heartbeatInterval, (_) {
       final socket = _socket;
-      if (socket != null && socket.connected) socket.emit('heartbeat');
+      if (socket == null || !socket.connected) return;
+      checkHeartbeatLiveness();
+      socket.emit('heartbeat');
     });
   }
 

@@ -166,6 +166,9 @@ class ShowState {
     this.output1Enabled = true,
     this.output2Enabled = true,
     this.stageEnabled = true,
+    this.streamEnabled = true,
+    this.contentMode = 'song',
+    this.bibleVersion = '',
     this.setlist = const [],
     this.scheduleLoaded = false,
     this.scheduleStatus = 'idle',
@@ -186,6 +189,9 @@ class ShowState {
   final bool output1Enabled;
   final bool output2Enabled;
   final bool stageEnabled;
+  final bool streamEnabled;
+  final String contentMode;
+  final String bibleVersion;
   final List<SetlistItem> setlist;
 
   /// Run-sheet clock (scheduler) summary — mirrors the authoritative
@@ -225,6 +231,9 @@ class ShowState {
     bool? output1Enabled,
     bool? output2Enabled,
     bool? stageEnabled,
+    bool? streamEnabled,
+    String? contentMode,
+    String? bibleVersion,
     List<SetlistItem>? setlist,
     bool? scheduleLoaded,
     String? scheduleStatus,
@@ -247,6 +256,9 @@ class ShowState {
         output1Enabled: output1Enabled ?? this.output1Enabled,
         output2Enabled: output2Enabled ?? this.output2Enabled,
         stageEnabled: stageEnabled ?? this.stageEnabled,
+        streamEnabled: streamEnabled ?? this.streamEnabled,
+        contentMode: contentMode ?? this.contentMode,
+        bibleVersion: bibleVersion ?? this.bibleVersion,
         setlist: setlist ?? this.setlist,
         scheduleLoaded: scheduleLoaded ?? this.scheduleLoaded,
         scheduleStatus: scheduleStatus ?? this.scheduleStatus,
@@ -263,26 +275,53 @@ class ShowState {
         (data['setlistFiles'] as List?);
     final sel = data.containsKey('selectedLine') ? data['selectedLine'] : selectedLine;
     final masterOn = data.containsKey('isOutputOn') ? data['isOutputOn'] == true : isOutputOn;
+    final ticker = data['ticker'] is Map
+        ? Map<String, dynamic>.from(data['ticker'] as Map)
+        : null;
+    final tickerSource = ticker ?? data;
+    final hasTickerQueue = (tickerSource['queue'] ??
+            tickerSource['tickerQueue'] ??
+            tickerSource['tickerItems']) is List;
+    final hasActiveId = (ticker != null && ticker.containsKey('activeId')) ||
+        data.containsKey('tickerActiveId');
+    final activeId = ticker != null && ticker.containsKey('activeId')
+        ? ticker['activeId']
+        : data['tickerActiveId'];
     return copyWith(
-      lyrics: rawLyrics is List ? rawLyrics.map(lyricEntryText).toList(growable: false) : lyrics,
-      selectedLine: sel is num ? sel.toInt() : (data.containsKey('selectedLine') ? selectedLine : selectedLine),
+      lyrics: rawLyrics is List
+          ? rawLyrics.map(lyricEntryText).toList(growable: false)
+          : lyrics,
+      selectedLine: sel is num ? sel.toInt() : selectedLine,
       clearSelectedLine: data.containsKey('selectedLine') && sel == null,
       fileName: data['lyricsFileName']?.toString() ?? fileName,
       isOutputOn: masterOn,
-      showControl: data['showState'] != null ? ShowControlState.fromWire(data['showState']) : showControl,
-      tickerQueue: data.containsKey('ticker') || data.containsKey('tickerQueue') ? tickerQueueFrom(data['ticker'] is Map ? Map<String, dynamic>.from(data['ticker'] as Map) : data) : tickerQueue,
-      tickerActiveId: data['tickerActiveId']?.toString() ?? tickerActiveId,
-      output1Enabled: data['output1Enabled'] is bool ? data['output1Enabled'] as bool : output1Enabled,
-      output2Enabled: data['output2Enabled'] is bool ? data['output2Enabled'] as bool : output2Enabled,
-      stageEnabled: data['stageEnabled'] is bool ? data['stageEnabled'] as bool : stageEnabled,
+      showControl: data['showState'] != null
+          ? ShowControlState.fromWire(data['showState'])
+          : showControl,
+      tickerQueue: hasTickerQueue ? tickerQueueFrom(tickerSource) : tickerQueue,
+      tickerActiveId: activeId?.toString(),
+      clearTickerActiveId: hasActiveId && activeId == null,
+      output1Enabled:
+          data['output1Enabled'] is bool ? data['output1Enabled'] as bool : output1Enabled,
+      output2Enabled:
+          data['output2Enabled'] is bool ? data['output2Enabled'] as bool : output2Enabled,
+      stageEnabled:
+          data['stageEnabled'] is bool ? data['stageEnabled'] as bool : stageEnabled,
+      streamEnabled:
+          data['streamEnabled'] is bool ? data['streamEnabled'] as bool : streamEnabled,
+      contentMode: data['contentMode']?.toString() ?? contentMode,
+      bibleVersion: data['bibleVersion']?.toString() ?? bibleVersion,
       setlist: rawSetlist != null
-          ? rawSetlist.whereType<Map>().map((e) => SetlistItem.fromJson(Map<String, dynamic>.from(e))).toList(growable: false)
+          ? rawSetlist
+              .whereType<Map>()
+              .map((e) => SetlistItem.fromJson(Map<String, dynamic>.from(e)))
+              .toList(growable: false)
           : setlist,
-      scheduleLoaded: data['scheduleLoaded'] is bool ? data['scheduleLoaded'] as bool : scheduleLoaded,
+      scheduleLoaded:
+          data['scheduleLoaded'] is bool ? data['scheduleLoaded'] as bool : scheduleLoaded,
       scheduleStatus: data['scheduleStatus']?.toString() ?? scheduleStatus,
       scheduleName: data['scheduleName']?.toString() ?? scheduleName,
       fingerprint: data['fingerprint']?.toString() ?? fingerprint,
-      clearTickerActiveId: data.containsKey('tickerActiveId') && data['tickerActiveId'] == null,
     );
   }
 
@@ -298,6 +337,13 @@ class ShowState {
         const [];
     final sel = data['selectedLine'];
     final masterOn = data['isOutputOn'] == true;
+    final ticker = data['ticker'] is Map
+        ? Map<String, dynamic>.from(data['ticker'] as Map)
+        : null;
+    final activeId = ticker != null && ticker.containsKey('activeId')
+        ? ticker['activeId']
+        : data['tickerActiveId'];
+    final contentMode = data['contentMode']?.toString();
     return ShowState(
       lyrics: rawLyrics.map(lyricEntryText).toList(growable: false),
       selectedLine: sel is num ? sel.toInt() : null,
@@ -308,13 +354,18 @@ class ShowState {
       showControl: data['showState'] != null
           ? ShowControlState.fromWire(data['showState'])
           : (masterOn ? ShowControlState.live : ShowControlState.blackout),
-      tickerQueue: tickerQueueFrom(data),
-      tickerActiveId: data['tickerActiveId']?.toString(),
+      tickerQueue: tickerQueueFrom(ticker ?? data),
+      tickerActiveId: activeId?.toString(),
       announcementTargetOutputKey:
           (data['announcementTargetOutputKey'] ?? 'all').toString(),
       output1Enabled: data['output1Enabled'] != false,
       output2Enabled: data['output2Enabled'] != false,
       stageEnabled: data['stageEnabled'] != false,
+      streamEnabled: data['streamEnabled'] != false,
+      contentMode: (contentMode == null || contentMode.isEmpty)
+          ? 'song'
+          : contentMode,
+      bibleVersion: (data['bibleVersion'] ?? '').toString(),
       setlist: rawSetlist
           .whereType<Map>()
           .map((e) => SetlistItem.fromJson(Map<String, dynamic>.from(e)))
@@ -335,9 +386,11 @@ class ShowState {
     );
   }
 
-  /// Reads the queue from either the full state or a `tickerUpdate` event.
+  /// Reads the queue from the server's `ticker: { queue, activeId }` shape,
+  /// a `tickerUpdate` event, or the legacy flat fields.
   static List<TickerItem> tickerQueueFrom(Map<String, dynamic> data) {
-    final raw = (data['tickerQueue'] as List?) ??
+    final raw = (data['queue'] as List?) ??
+        (data['tickerQueue'] as List?) ??
         (data['tickerItems'] as List?) ??
         const [];
     return raw
@@ -363,6 +416,11 @@ class LightState {
     this.output1Enabled = true,
     this.output2Enabled = true,
     this.stageEnabled = true,
+    this.streamEnabled = true,
+    this.tickerQueue = const [],
+    this.tickerActiveId,
+    this.contentMode = 'song',
+    this.bibleVersion = '',
   });
 
   final List<String> lyrics;
@@ -378,6 +436,24 @@ class LightState {
   final bool output1Enabled;
   final bool output2Enabled;
   final bool stageEnabled;
+  final bool streamEnabled;
+  final List<TickerItem> tickerQueue;
+  final String? tickerActiveId;
+  final String contentMode;
+  final String bibleVersion;
+
+  /// Server-shaped ticker payload for REST fallback sync.
+  Map<String, dynamic> get ticker => {
+        'queue': tickerQueue
+            .map((t) => {
+                  'id': t.id,
+                  'text': t.text,
+                  'targetOutput': t.targetOutput,
+                  'targetName': t.targetName,
+                })
+            .toList(),
+        'activeId': tickerActiveId,
+      };
 
   Map<String, dynamic> toSyncMap() => {
         'lyrics': lyrics,
@@ -385,7 +461,10 @@ class LightState {
         'lyricsFileName': lyricsFileName,
         'isOutputOn': isOutputOn,
         'showState': showState,
-        'setlist': setlist.map((s) => {'id': s.id, 'displayName': s.displayName, 'fileType': s.fileType}).toList(),
+        'setlist': setlist
+            .map((s) =>
+                {'id': s.id, 'displayName': s.displayName, 'fileType': s.fileType})
+            .toList(),
         'scheduleLoaded': scheduleLoaded,
         'scheduleStatus': scheduleStatus,
         'scheduleName': scheduleName,
@@ -393,12 +472,23 @@ class LightState {
         'output1Enabled': output1Enabled,
         'output2Enabled': output2Enabled,
         'stageEnabled': stageEnabled,
+        'streamEnabled': streamEnabled,
+        'ticker': ticker,
+        'contentMode': contentMode,
+        'bibleVersion': bibleVersion,
       };
 
   static LightState fromJson(Map<String, dynamic> json) {
     final rawLyrics = (json['lyrics'] as List?) ?? const [];
     final rawSetlist = (json['setlist'] as List?) ?? const [];
     final sel = json['selectedLine'];
+    final ticker = json['ticker'] is Map
+        ? Map<String, dynamic>.from(json['ticker'] as Map)
+        : null;
+    final activeId = ticker != null && ticker.containsKey('activeId')
+        ? ticker['activeId']
+        : json['tickerActiveId'];
+    final contentMode = json['contentMode']?.toString();
     return LightState(
       lyrics: rawLyrics.map(lyricEntryText).toList(growable: false),
       selectedLine: sel is num ? sel.toInt() : null,
@@ -416,6 +506,14 @@ class LightState {
       output1Enabled: json['output1Enabled'] != false,
       output2Enabled: json['output2Enabled'] != false,
       stageEnabled: json['stageEnabled'] != false,
+      streamEnabled: json['streamEnabled'] != false,
+      tickerQueue:
+          ShowState.tickerQueueFrom(ticker ?? Map<String, dynamic>.from(json)),
+      tickerActiveId: activeId?.toString(),
+      contentMode: (contentMode == null || contentMode.isEmpty)
+          ? 'song'
+          : contentMode,
+      bibleVersion: (json['bibleVersion'] ?? '').toString(),
     );
   }
 }

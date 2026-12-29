@@ -28,7 +28,14 @@ class ApiException implements Exception {
 }
 
 class ServerApi {
-  ServerApi({required this.baseUrl, required this.token, this.onTokenRefresh});
+  ServerApi({
+    required this.baseUrl,
+    required this.token,
+    this.onTokenRefresh,
+    this.onAuthFailure,
+    http.Client? client,
+  })  : _client = client ?? http.Client(),
+        _ownsClient = client == null;
 
   final String baseUrl;
   String token;
@@ -36,6 +43,25 @@ class ServerApi {
   /// Called with the fresh JWT after an automatic refresh so the pairing
   /// store can persist it.
   final void Function(String newToken)? onTokenRefresh;
+
+  /// Called when refresh fails and the request ends with `authFailure: true`,
+  /// so the session can prompt re-pairing.
+  final void Function(String message)? onAuthFailure;
+
+  final http.Client _client;
+  final bool _ownsClient;
+
+  void dispose() {
+    if (_ownsClient) _client.close();
+  }
+
+  ApiException _fail(String message,
+      {int? statusCode, bool authFailure = false}) {
+    final error = ApiException(message,
+        statusCode: statusCode, authFailure: authFailure);
+    if (authFailure) onAuthFailure?.call(message);
+    return error;
+  }
 
   Map<String, String> get _headers => {
         'Authorization': 'Bearer $token',
@@ -59,7 +85,7 @@ class ServerApi {
       if (await _tryRefresh()) {
         return _send(request, retried: true);
       }
-      throw ApiException('Pairing expired — enter the code again',
+      throw _fail('Pairing expired — enter the code again',
           statusCode: res.statusCode, authFailure: true);
     }
     dynamic body;
@@ -70,7 +96,7 @@ class ServerApi {
           statusCode: res.statusCode);
     }
     if (res.statusCode >= 400) {
-      throw ApiException(
+      throw _fail(
         (body is Map ? body['error'] : null)?.toString() ??
             'Request failed (${res.statusCode})',
         statusCode: res.statusCode,
@@ -83,7 +109,7 @@ class ServerApi {
   /// Best-effort JWT refresh. Returns true when [token] was replaced.
   Future<bool> _tryRefresh() async {
     try {
-      final res = await http
+      final res = await _client
           .post(
             Uri.parse('$baseUrl/api/auth/refresh'),
             headers: const {'Content-Type': 'application/json'},
@@ -103,14 +129,14 @@ class ServerApi {
   }
 
   Future<Map<String, dynamic>> status() async {
-    final body = await _send(() => http.get(_uri('/status'), headers: _headers));
+    final body = await _send(() => _client.get(_uri('/status'), headers: _headers));
     return Map<String, dynamic>.from(body['status'] as Map);
   }
 
   /// Tiny snapshot for phones: no setlist file contents (~2-4KB).
   Future<LightState> lightState() async {
     final body =
-        await _send(() => http.get(_uri('/state/light'), headers: _headers));
+        await _send(() => _client.get(_uri('/state/light'), headers: _headers));
     return LightState.fromJson(Map<String, dynamic>.from(body));
   }
 
@@ -118,26 +144,26 @@ class ServerApi {
   /// the reply is ~100 bytes — cheap enough to poll on Tailscale.
   Future<SyncResult> sync({String? since}) async {
     final body = await _send(
-        () => http.get(_uri('/sync', since == null ? null : {'since': since}), headers: _headers));
+        () => _client.get(_uri('/sync', since == null ? null : {'since': since}), headers: _headers));
     return SyncResult.fromJson(Map<String, dynamic>.from(body));
   }
 
   Future<int> lyricsNext() async {
     final body = await _send(
-      () => http.post(_uri('/lyrics/next'), headers: _headers),
+      () => _client.post(_uri('/lyrics/next'), headers: _headers),
     );
     return (body['selectedLine'] as num).toInt();
   }
 
   Future<int> lyricsPrev() async {
     final body = await _send(
-      () => http.post(_uri('/lyrics/prev'), headers: _headers),
+      () => _client.post(_uri('/lyrics/prev'), headers: _headers),
     );
     return (body['selectedLine'] as num).toInt();
   }
 
   Future<void> lyricsGoto(int lineIndex) => _send(
-        () => http.post(
+        () => _client.post(
           _uri('/lyrics/goto'),
           headers: _headers,
           body: jsonEncode({'lineIndex': lineIndex}),
@@ -146,7 +172,7 @@ class ServerApi {
 
   Future<bool> outputToggle({bool? on}) async {
     final body = await _send(
-      () => http.post(
+      () => _client.post(
         _uri('/output/toggle'),
         headers: _headers,
         body: jsonEncode(on == null ? {} : {'on': on}),
@@ -155,10 +181,18 @@ class ServerApi {
     return body['isOutputOn'] == true;
   }
 
+  Future<void> outputIndividual(String output, bool enabled) => _send(
+        () => _client.post(
+          _uri('/output/individual'),
+          headers: _headers,
+          body: jsonEncode({'output': output, 'enabled': enabled}),
+        ),
+      ).then((_) {});
+
   /// Sets the explicit show state (LIVE, CLEAR, BLACKOUT, LOGO).
   Future<String> setShowState(String state) async {
     final body = await _send(
-      () => http.post(
+      () => _client.post(
         _uri('/output/show-state'),
         headers: _headers,
         body: jsonEncode({'state': state}),
@@ -169,7 +203,7 @@ class ServerApi {
 
   Future<String> showState() async {
     final body = await _send(
-      () => http.get(_uri('/output/show-state'), headers: _headers),
+      () => _client.get(_uri('/output/show-state'), headers: _headers),
     );
     return (body['showState'] ?? 'LIVE').toString();
   }
@@ -177,7 +211,7 @@ class ServerApi {
   /// Queues an announcement for the given output. Omit [targetOutput] to
   /// broadcast to every output.
   Future<void> addTickerItem(String text, {String? targetOutput}) => _send(
-        () => http.post(
+        () => _client.post(
           _uri('/ticker'),
           headers: _headers,
           body: jsonEncode({
@@ -188,7 +222,7 @@ class ServerApi {
       ).then((_) {});
 
   Future<void> showTickerItem(String? id) => _send(
-        () => http.post(
+        () => _client.post(
           _uri('/ticker/show'),
           headers: _headers,
           body: jsonEncode({'id': ?id}),
@@ -196,15 +230,15 @@ class ServerApi {
       ).then((_) {});
 
   Future<void> removeTickerItem(String id) => _send(
-        () => http.delete(_uri('/ticker/$id'), headers: _headers),
+        () => _client.delete(_uri('/ticker/$id'), headers: _headers),
       ).then((_) {});
 
   Future<void> clearTicker() => _send(
-        () => http.post(_uri('/ticker/clear'), headers: _headers),
+        () => _client.post(_uri('/ticker/clear'), headers: _headers),
       ).then((_) {});
 
   Future<List<SetlistItem>> setlist() async {
-    final body = await _send(() => http.get(_uri('/setlist'), headers: _headers));
+    final body = await _send(() => _client.get(_uri('/setlist'), headers: _headers));
     final items = (body['setlist'] as List?) ?? const [];
     return items
         .whereType<Map>()
@@ -213,11 +247,15 @@ class ServerApi {
   }
 
   Future<void> setlistLoad(String fileId) => _send(
-        () => http.post(
+        () => _client.post(
           _uri('/setlist/load'),
           headers: _headers,
           body: jsonEncode({'fileId': fileId}),
         ),
+      ).then((_) {});
+
+  Future<void> setlistClear() => _send(
+        () => _client.post(_uri('/setlist/clear'), headers: _headers),
       ).then((_) {});
 
   Future<void> setlistAddText(String name, String content) {
@@ -225,12 +263,15 @@ class ServerApi {
     if (utf8.encode(content).length > 2 * 1024 * 1024) {
       throw ApiException('Song is too large (max 2MB)');
     }
+    final lower = name.toLowerCase();
+    final fileName =
+        lower.endsWith('.txt') || lower.endsWith('.lrc') ? name : '$name.txt';
     return _send(
-      () => http.post(
+      () => _client.post(
         _uri('/setlist/add'),
         headers: _headers,
         body: jsonEncode({
-          'name': '$name.txt',
+          'name': fileName,
           'content': content,
           'fileType': 'txt',
         }),
@@ -239,7 +280,7 @@ class ServerApi {
   }
 
   Future<void> setlistReorder(List<String> orderedIds) => _send(
-        () => http.post(
+        () => _client.post(
           _uri('/setlist/reorder'),
           headers: _headers,
           body: jsonEncode({'orderedIds': orderedIds}),
@@ -247,7 +288,7 @@ class ServerApi {
       ).then((_) {});
 
   Future<void> setlistRemove(String fileId) => _send(
-        () => http.delete(_uri('/setlist/$fileId'), headers: _headers),
+        () => _client.delete(_uri('/setlist/$fileId'), headers: _headers),
       ).then((_) {});
 
   /// Setlist search with the desktop's sentence-first wins.
@@ -255,7 +296,7 @@ class ServerApi {
   /// world" puts the right song first instead of OR-matching words).
   Future<SetlistSearchResult> setlistSearch(String query,
       {bool experimental = true, int limit = 20}) => _send(
-        () => http.get(
+        () => _client.get(
           _uri('/setlist/search', {
             'q': query,
             'limit': '$limit',
@@ -266,18 +307,31 @@ class ServerApi {
       ).then((body) =>
           SetlistSearchResult.fromJson(Map<String, dynamic>.from(body as Map)));
 
-  Future<void> bibleReference(String reference) => _send(
-        () => http.post(
+  Future<void> bibleSelect(String bibleId) => _send(
+        () => _client.post(
+          _uri('/bible/select'),
+          headers: _headers,
+          body: jsonEncode({'bibleId': bibleId}),
+        ),
+      ).then((_) {});
+
+  Future<void> bibleReference(String reference,
+      {String? text, String? bible}) => _send(
+        () => _client.post(
           _uri('/bible/reference'),
           headers: _headers,
-          body: jsonEncode({'reference': reference}),
+          body: jsonEncode({
+            'reference': reference,
+            'text': ?text,
+            'bible': ?bible,
+          }),
         ),
       ).then((_) {});
 
   Future<BibleSearchResponse> bibleSearchFull(String query,
       {int limit = 20, bool searchAll = false, bool experimental = true}) async {
     final body = await _send(
-      () => http.get(
+      () => _client.get(
         _uri('/bible/search', {
           'q': query,
           'limit': '$limit',
@@ -310,7 +364,7 @@ class ServerApi {
 
   Future<BibleListResponse> bibleList() async {
     final body =
-        await _send(() => http.get(_uri('/bible/list'), headers: _headers));
+        await _send(() => _client.get(_uri('/bible/list'), headers: _headers));
     return BibleListResponse.fromJson(Map<String, dynamic>.from(body as Map));
   }
 
@@ -318,14 +372,14 @@ class ServerApi {
 
   Future<ScheduleSnapshot> scheduleGet() async {
     final body =
-        await _send(() => http.get(_uri('/schedule'), headers: _headers));
+        await _send(() => _client.get(_uri('/schedule'), headers: _headers));
     return ScheduleSnapshot.fromJson(Map<String, dynamic>.from(body as Map));
   }
 
   Future<ScheduleSnapshot> scheduleControl(String action,
       {Map<String, dynamic>? extra}) async {
     final body = await _send(
-      () => http.post(
+      () => _client.post(
         _uri('/schedule/control'),
         headers: _headers,
         body: jsonEncode({'action': action, ...?extra}),
