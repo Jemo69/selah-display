@@ -169,10 +169,10 @@ class SocketService {
       _everConnected = true;
       _lastHeartbeatAck = DateTime.now();
       _heartbeatStale = false;
-      socket.emit('clientConnect', {'type': 'mobile'});
-      // Light first: <4KB snapshot so a 1KB lyric appears instantly on
-      // slow church Wi-Fi / Tailscale; full setlist content is lazy.
-      socket.emit('requestLightState');
+      // `light: true` asks the server for the <4KB light snapshot right away
+      // (older servers reply with buildStateSummary); no separate
+      // requestLightState emit needed.
+      socket.emit('clientConnect', {'type': 'mobile', 'light': true});
       socket.emit('requestSchedule');
       _publish(ConnectionStatus(phase: ConnectionPhase.connected));
       _flushQueue();

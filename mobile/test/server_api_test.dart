@@ -117,6 +117,39 @@ void main() {
       ]);
     });
 
+    test('bibleSearchFull skips the redundant bible catalog', () async {
+      final client = MockClient((request) async {
+        expect(request.method, 'GET');
+        expect(request.url.path, '/api/v1/bible/search');
+        expect(request.url.queryParameters['q'], 'John 3:16');
+        expect(request.url.queryParameters['includeBibles'], 'false');
+        return jsonResponse({
+          'success': true,
+          'results': [
+            {
+              'bibleId': 'esv',
+              'bibleName': 'ESV',
+              'book': 'John',
+              'chapter': 3,
+              'verse': 16,
+              'text': 'For God so loved the world',
+              'reference': 'John 3:16',
+            },
+          ],
+          'activeBible': {'id': 'esv', 'name': 'ESV'},
+          'experimental': true,
+        });
+      });
+      final api =
+          ServerApi(baseUrl: baseUrl, token: token, client: client);
+      addTearDown(api.dispose);
+
+      final res = await api.bibleSearchFull('John 3:16');
+      expect(res.results.single.reference, 'John 3:16');
+      expect(res.activeBibleName, 'ESV');
+      expect(res.experimental, isTrue);
+    });
+
     test('lightState parses the real server light payload', () async {
       final client = MockClient((request) async {
         expect(request.url.toString(), '$baseUrl/api/v1/state/light');
