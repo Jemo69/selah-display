@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -223,6 +224,53 @@ void main() {
     test('does not flag network/transport failures', () {
       expect(isAuthConnectError('websocket error'), isFalse);
       expect(isAuthConnectError('timeout'), isFalse);
+    });
+  });
+
+  group('native transport handshake', () {
+    // Regression for socket_io_client 3.1.6 on dart:io: passing
+    // ['polling', 'websocket'] creates a WebSocketTransport with
+    // ?transport=polling, which Engine.IO v4 immediately closes.
+    test('connects using transport=websocket on native dart:io', () async {
+      final seenTransports = <String?>[];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final sub = server.listen((req) async {
+        if (WebSocketTransformer.isUpgradeRequest(req)) {
+          final transport = req.uri.queryParameters['transport'];
+          seenTransports.add(transport);
+          final ws = await WebSocketTransformer.upgrade(req);
+          if (transport != 'websocket') {
+            await ws.close();
+            return;
+          }
+          ws.add(
+            '0{"sid":"test-sid","upgrades":[],"pingInterval":25000,'
+            '"pingTimeout":20000,"maxPayload":100000}',
+          );
+          ws.listen((frame) {
+            if (frame is String && frame.startsWith('40')) {
+              ws.add('40{"sid":"test-nsp-sid"}');
+            }
+          });
+        } else {
+          req.response.statusCode = HttpStatus.badRequest;
+          await req.response.close();
+        }
+      });
+      addTearDown(sub.cancel);
+
+      final service = SocketService();
+      addTearDown(service.dispose);
+
+      await service.connect(
+        host: server.address.address,
+        port: server.port,
+        token: 'valid-jwt',
+      );
+      expect(seenTransports, equals(['websocket']));
+      expect(service.status.isConnected, isTrue);
     });
   });
 }

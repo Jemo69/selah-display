@@ -9,6 +9,7 @@ library;
 import 'dart:async';
 import 'dart:collection';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import 'config.dart';
@@ -148,11 +149,13 @@ class SocketService {
     _publish(const ConnectionStatus(phase: ConnectionPhase.connecting));
 
     // Plain http works on LAN and Tailscale alike (100.x / MagicDNS).
-    // Polling first (passes tailnet relays), websocket upgrade when fast.
+    // socket_io_client 3.1.6 only implements WebSocket on native dart:io;
+    // listing 'polling' first stamps ?transport=polling onto the WS upgrade,
+    // which Engine.IO v4 immediately closes. Keep polling-first only on web.
     final socket = _socket = io.io(
       'http://$host:$port',
       io.OptionBuilder()
-          .setTransports(['polling', 'websocket'])
+          .setTransports(kIsWeb ? ['polling', 'websocket'] : ['websocket'])
           .setAuth({'token': token})
           .enableReconnection()
           .setReconnectionDelay(800)
