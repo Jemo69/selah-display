@@ -47,6 +47,18 @@
 - **No new runtime dependencies, and no model files.** The recognition engine is a separate, zero-dependency package that is *not* in the installer; the six invariants that guarantee this are enforced by tests that now gate every build.
 - **Not usable end to end yet.** The engine ships a contract-conformant fake engine today. The native whisper.cpp binding is not yet published, so a fresh install can configure and inspect the feature but cannot yet produce a transcript. This entry stays in `[Unreleased]` until that lands.
 
+## [7.4.0] - 2026-12-29
+
+### Added
+
+- **Temporary MCP extension host and preferences panel (#109, #110, #111):** manage temporary MCP extensions from User Preferences, expose the announcement ticker over MCP, and run the MCP extension host and control API inside the app.
+- **Mobile individual output and Bible select endpoints (#120):** REST endpoints for mobile controllers to toggle individual outputs (including Stream) and switch the active Bible translation.
+
+### Fixed
+
+- **Mobile socket connection timeout on native Android/iOS:** `socket_io_client` 3.1.6 stamps `?transport=polling` onto native WebSocket upgrades when `'polling'` is listed first, causing Engine.IO v4 to close the upgrade immediately and time out after 8s with "Paired, but could not reach `<host>:<port>`". Native builds now connect with `['websocket']` directly (keeping `['polling', 'websocket']` on web only), with a loopback Engine.IO regression test (`mobile/lib/core/socket_service.dart`, `mobile/test/socket_service_test.dart`).
+- **Mobile controller reliability (#121–#128):** repaired Bible screen loading and refresh, setlist search/delete/dialogs, discovery/QR/manual URL pairing, control dock commands and ticker composer, live schedule countdown, live connection status and recovery controls, real-time sync and ticker wire format, and REST output/Stream/Bible controls.
+
 ## [7.3.0] - 2026-12-18
 
 ### Added
