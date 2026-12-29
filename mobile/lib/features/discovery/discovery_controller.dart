@@ -6,7 +6,6 @@ import 'dart:io' show Platform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-import '../../core/config.dart';
 import '../../core/models.dart';
 import '../../core/network_utils.dart';
 import '../../state/providers.dart';
@@ -76,51 +75,54 @@ class DiscoveryNotifier extends Notifier<DiscoveryState> {
       }
       return;
     }
-    state = state.copyWith(scanning: false);
   }
 
   /// Parses `host`, `host:port`, or a full URL and verifies the host actually
-  /// runs Selah before adding it to the list.
-  Future<bool> addManualServer(String rawInput) async {
-    final trimmed = rawInput.trim();
-    if (trimmed.isEmpty) return false;
-
-    var hostPart = trimmed;
-    var port = AppConfig.defaultPort;
-    if (hostPart.contains('://')) {
-      hostPart = hostPart.split('://').last;
+  /// runs Selah before adding it to the list. Returns the added server and any
+  /// `joinCode` from the input; clears a previously captured QR join code.
+  Future<({DiscoveredServer server, String? joinCode})?> addManualServer(
+      String rawInput) async {
+    final parsed = NetworkUtils.parseServerInput(rawInput);
+    if (parsed == null) {
+      state = state.copyWith(
+        error: 'Enter a valid IP address or hostname.',
+        clearJoinCode: true,
+      );
+      return null;
     }
-    if (hostPart.contains(':')) {
-      final parts = hostPart.split(':');
-      final parsed = int.tryParse(parts.last);
-      if (parsed != null && parts.length == 2) {
-        port = parsed;
-        hostPart = parts.first;
-      }
-    }
-    final host = NetworkUtils.parseHost(hostPart, port: port);
-    if (host.isEmpty) {
-      state = state.copyWith(error: 'Enter a valid IP address or hostname.');
-      return false;
-    }
-    return _verifyAndAdd(host, port);
+    final server = await _verifyAndAdd(
+      parsed.host,
+      parsed.port,
+      joinCode: parsed.joinCode,
+    );
+    if (server == null) return null;
+    return (server: server, joinCode: parsed.joinCode);
   }
 
-  Future<bool> addQrPayload(String payload) async {
+  Future<({DiscoveredServer server, String? joinCode})?> addQrPayload(
+      String payload) async {
     final parsed = NetworkUtils.parseQrPayload(payload);
     if (parsed == null || parsed.host.isEmpty) {
-      state = state.copyWith(error: 'Invalid QR code');
-      return false;
+      state = state.copyWith(error: 'Invalid QR code', clearJoinCode: true);
+      return null;
     }
-    final ok = await _verifyAndAdd(parsed.host, parsed.port);
-    if (ok && parsed.joinCode.isNotEmpty) {
-      state = state.copyWith(joinCode: parsed.joinCode);
-    }
-    return ok;
+    final code = parsed.joinCode.isEmpty ? null : parsed.joinCode;
+    final server = await _verifyAndAdd(parsed.host, parsed.port, joinCode: code);
+    if (server == null) return null;
+    return (server: server, joinCode: code);
   }
 
-  Future<bool> _verifyAndAdd(String host, int port) async {
-    state = state.copyWith(scanning: true, error: null);
+  Future<DiscoveredServer?> _verifyAndAdd(
+    String host,
+    int port, {
+    String? joinCode,
+  }) async {
+    state = state.copyWith(
+      scanning: true,
+      error: null,
+      joinCode: joinCode,
+      clearJoinCode: joinCode == null,
+    );
     try {
       final server =
           await ref.read(discoveryServiceProvider).verifyHost(host, port);
@@ -129,7 +131,7 @@ class DiscoveryNotifier extends Notifier<DiscoveryState> {
           scanning: false,
           error: 'No Selah responded at $host:$port',
         );
-        return false;
+        return null;
       }
       final servers = [...state.servers]..remove(server);
       servers.add(server);
@@ -138,13 +140,13 @@ class DiscoveryNotifier extends Notifier<DiscoveryState> {
         scanning: false,
         error: null,
       );
-      return true;
+      return server;
     } catch (e) {
       state = state.copyWith(
         scanning: false,
         error: 'Could not verify $host:$port: $e',
       );
-      return false;
+      return null;
     }
   }
 }
@@ -156,12 +158,13 @@ extension on DiscoveryState {
     String? error,
     String? joinCode,
     bool clearError = false,
+    bool clearJoinCode = false,
   }) =>
       DiscoveryState(
         servers: servers ?? this.servers,
         scanning: scanning ?? this.scanning,
         error: clearError ? null : (error ?? this.error),
-        joinCode: joinCode ?? this.joinCode,
+        joinCode: clearJoinCode ? null : (joinCode ?? this.joinCode),
       );
 }
 

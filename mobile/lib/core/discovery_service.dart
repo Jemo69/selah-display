@@ -97,9 +97,6 @@ class DiscoveryService {
         batch.map((host) => _probe(host, port)),
       );
       found.addAll(results.whereType<DiscoveredServer>());
-      // Early exit: one solid hit on church Wi-Fi is enough; the rest of
-      // the /24 can keep scanning in the background next time.
-      if (found.isNotEmpty && DateTime.now().isAfter(deadline)) break;
     }
     return found;
   }

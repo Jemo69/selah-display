@@ -53,15 +53,14 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
     final raw = _manualController.text.trim();
     if (raw.isEmpty || _verifyingManual) return;
     setState(() => _verifyingManual = true);
-    final ok =
+    final result =
         await ref.read(discoveryProvider.notifier).addManualServer(raw);
     if (!mounted) return;
     setState(() => _verifyingManual = false);
-    if (ok) {
-      final discovery = ref.read(discoveryProvider);
-      final server = discovery.servers.last;
-      final joinCode = discovery.joinCode;
-      final qs = joinCode == null ? '' : '?joinCode=$joinCode';
+    if (result case (:final server, :final joinCode)) {
+      final qs = joinCode == null
+          ? ''
+          : '?joinCode=${Uri.encodeQueryComponent(joinCode)}';
       context.go('/pair$qs', extra: server);
       _manualController.clear();
     }
@@ -102,18 +101,16 @@ class _DiscoveryScreenState extends ConsumerState<DiscoveryScreen> {
                     );
                     return;
                   }
-                  final ok = await ref
+                  final result = await ref
                       .read(discoveryProvider.notifier)
                       .addQrPayload(raw);
                   if (!mounted) return;
-                  if (ok) {
+                  if (result case (:final server, :final joinCode)) {
                     // Same landing as manual entry: straight to pairing with
                     // the captured join code prefilled.
-                    final discovery = ref.read(discoveryProvider);
-                    final server = discovery.servers.last;
-                    final joinCode = discovery.joinCode;
-                    final qs =
-                        joinCode == null || joinCode.isEmpty ? '' : '?joinCode=$joinCode';
+                    final qs = joinCode == null
+                        ? ''
+                        : '?joinCode=${Uri.encodeQueryComponent(joinCode)}';
                     context.go('/pair$qs', extra: server);
                   } else {
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -298,7 +295,6 @@ class _QrScanScreenState extends ConsumerState<_QrScanScreen> {
     if (_handled) return;
     _handled = true;
     final raw = capture.barcodes.firstOrNull?.rawValue ?? '';
-    _controller.dispose();
     Navigator.of(context).pop(raw.isEmpty ? '' : raw);
   }
 

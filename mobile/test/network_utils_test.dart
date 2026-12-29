@@ -30,6 +30,28 @@ void main() {
       expect(result.joinCode, '123456');
     });
 
+    test('parses desktop QR URL with client and joinCode', () {
+      final result = NetworkUtils.parseQrPayload(
+          'http://192.168.1.50:4000/?client=mobile&joinCode=123456');
+      expect(result, isNotNull);
+      expect(result!.host, '192.168.1.50');
+      expect(result.port, 4000);
+      expect(result.joinCode, '123456');
+    });
+
+    test('handles trailing slash and missing port', () {
+      final slash = NetworkUtils.parseQrPayload('http://192.168.1.50:4000/');
+      expect(slash?.host, '192.168.1.50');
+      expect(slash?.port, 4000);
+      expect(slash?.joinCode, '');
+
+      final noPort = NetworkUtils.parseQrPayload(
+          'http://192.168.1.50?client=mobile&joinCode=123456');
+      expect(noPort?.host, '192.168.1.50');
+      expect(noPort?.port, 4000);
+      expect(noPort?.joinCode, '123456');
+    });
+
     test('parses JSON form', () {
       final result = NetworkUtils.parseQrPayload(
           '{"host":"192.168.1.50","port":4000,"joinCode":"654321"}');
@@ -38,7 +60,15 @@ void main() {
       expect(result.joinCode, '654321');
     });
 
-    test('returns null for garbage', () {
+    test('rejects invalid JSON, empty host, and garbage', () {
+      expect(NetworkUtils.parseQrPayload('{"host":'), isNull);
+      expect(
+          NetworkUtils.parseQrPayload(
+              '{"host":"","port":4000,"joinCode":"123456"}'),
+          isNull);
+      expect(
+          NetworkUtils.parseQrPayload('http://?client=mobile&joinCode=123456'),
+          isNull);
       expect(NetworkUtils.parseQrPayload('not a qr code'), isNull);
     });
   });
