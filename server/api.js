@@ -12,6 +12,7 @@ import {
   prevLineInternal,
   gotoLineInternal,
   loadRawTextInternal,
+  toggleIndividualOutputInternal,
   toggleOutputInternal,
   setShowStateInternal,
   getShowState,
@@ -44,6 +45,7 @@ import {
   getActiveBible,
   getAllBibles,
   getActiveBibleId,
+  setActiveBible,
 } from './bibleManager.js';
 import createServerLogger from './logger.js';
 import { todayServiceLog } from './serviceVerseLog.js';
@@ -214,6 +216,28 @@ router.post('/output/toggle', (req, res) => {
   }
 });
 
+router.post('/output/individual', (req, res) => {
+  try {
+    const permissions = req.user?.permissions;
+    if (Array.isArray(permissions)
+      && !permissions.includes('output:control')
+      && !permissions.includes('admin:full')) {
+      return res.status(403).json({ success: false, error: 'Insufficient permissions' });
+    }
+    const { output, enabled } = req.body || {};
+    if (typeof output !== 'string' || !output.trim()) {
+      return res.status(400).json({ success: false, error: 'output required' });
+    }
+    if (typeof enabled !== 'boolean') {
+      return res.status(400).json({ success: false, error: 'enabled must be a boolean' });
+    }
+    toggleIndividualOutputInternal(output, enabled);
+    res.json({ success: true, output, enabled });
+  } catch (e) {
+    res.status(400).json({ success: false, error: e.message });
+  }
+});
+
 router.post('/output/show-state', (req, res) => {
   try {
     const { state } = req.body || {};
@@ -297,25 +321,33 @@ router.post('/bible/reference', (req, res) => {
     const { reference, text, slides, bible } = req.body || {};
     if (!reference) return res.status(400).json({ success: false, error: 'reference required' });
 
+    const hasExplicitText = typeof text === 'string' && text.trim().length > 0;
+    const hasExplicitSlides = Array.isArray(slides) && slides.length > 0;
+    const requestedBible = typeof bible === 'string' && bible.trim() ? bible.trim() : '';
+
     let verseText = text || '';
     let slideTexts = [];
-    let resolvedBibleName = bible || '';
+    let resolvedBibleName = requestedBible;
 
     const activeBible = getActiveBible();
     if (activeBible) {
       const results = bibleResolve(reference, 20);
       if (results && results.length > 0) {
         const first = results[0];
-        resolvedBibleName = first.bibleName || activeBible.name || resolvedBibleName;
-        if (first.text) {
-          verseText = first.text;
-          slideTexts = results.map(r => r.text).filter(Boolean);
-          if (first.reference) {
-            // Use resolved reference if available
+        const resolvedName = first.bibleName || activeBible.name || '';
+        const matchesRequestedBible = Boolean(
+          requestedBible && resolvedName.toLowerCase() === requestedBible.toLowerCase()
+        );
+        // A mobile searchAll hit carries text from a different translation than
+        // the active Bible; never replace that text with the active one's wording.
+        if ((!hasExplicitText && !hasExplicitSlides) || matchesRequestedBible) {
+          if (!requestedBible || matchesRequestedBible) {
+            resolvedBibleName = resolvedName || resolvedBibleName;
           }
-        }
-        if (first.verses && first.verses.length > 0) {
-          // multi-verse
+          if (first.text) {
+            verseText = first.text;
+            slideTexts = results.map(r => r.text).filter(Boolean);
+          }
         }
       }
     }
@@ -387,6 +419,28 @@ router.get('/bible/search', (req, res) => {
   } catch (e) {
     log.error('Bible search error:', e.message);
     res.status(500).json({ success: false, error: e.message });
+  }
+});
+
+router.post('/bible/select', (req, res) => {
+  try {
+    const { bibleId } = req.body || {};
+    if (typeof bibleId !== 'string' || !bibleId.trim()) {
+      return res.status(400).json({ success: false, error: 'bibleId required' });
+    }
+    const selected = setActiveBible(bibleId);
+    const active = getActiveBible() || selected;
+    res.json({
+      success: true,
+      activeBibleId: getActiveBibleId(),
+      activeBible: active
+        ? { id: active.id, name: active.name, bookCount: active.books?.length || 0 }
+        : null,
+      bibles: getAllBibles(),
+    });
+  } catch (e) {
+    const status = e.message === 'Bible not found' ? 404 : 400;
+    res.status(status).json({ success: false, error: e.message });
   }
 });
 
