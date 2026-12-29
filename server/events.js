@@ -323,9 +323,10 @@ export function updateAppConfigInternal(rawPatch, { source = 'api', strict = tru
   currentAppConfigUpdatedAt = Date.now();
   const snapshot = getAppConfigSnapshot();
   if (ioInstance) {
+    // Desktop applies `payload.patch || payload.config`; sending only patch
+    // avoids duplicating the full config snapshot on every config broadcast.
     ioInstance.emit('appConfigUpdate', {
       patch: cleanPatch,
-      config: snapshot,
       source,
       updatedAt: currentAppConfigUpdatedAt,
     });
@@ -1174,6 +1175,7 @@ export default function registerSocketEvents(io, { hasPermission }) {
   };
   io.on('connection', (socket) => {
     const { clientType, deviceId, sessionId } = socket.userData;
+    let initialStateSent = false;
     log.info(`Authenticated user connected: ${clientType} (${deviceId}) - Socket: ${socket.id}`);
 
     connectedClients.set(socket.id, {
@@ -1195,7 +1197,7 @@ export default function registerSocketEvents(io, { hasPermission }) {
     });
     if (presenceEntry) broadcastOutputPresence();
 
-    socket.on('clientConnect', ({ type }) => {
+    socket.on('clientConnect', ({ type, light } = {}) => {
       if (type !== clientType) {
         log.warn(`Client ${socket.id} claimed type ${type} but authenticated as ${clientType}`);
         socket.emit('authError', 'Client type mismatch with authentication');
@@ -1204,10 +1206,14 @@ export default function registerSocketEvents(io, { hasPermission }) {
 
       log.info(`Client ${socket.id} confirmed as: ${type}`);
       const info = connectedClients.get(socket.id);
-      if (type === 'mobile' || type === 'web') {
-        socket.emit('currentState', buildStateSummary(info));
-      } else {
+      initialStateSent = true;
+      if ((type === 'mobile' || type === 'web') && light === true) {
+        socket.lightStatePreferred = true;
+        socket.emit('currentState', { ...buildLightState(info), light: true });
+      } else if (clientType === 'desktop') {
         socket.emit('currentState', buildCurrentState(info));
+      } else {
+        socket.emit('currentState', buildStateSummary(info));
       }
     });
 
@@ -1224,14 +1230,15 @@ export default function registerSocketEvents(io, { hasPermission }) {
       // from costing 100KB+ over church Wi-Fi / Tailscale.
       const wantsLight = payload && typeof payload === 'object' && (payload.light === true || payload.summary === true);
       const isController = clientInfo?.type === 'mobile' || clientInfo?.type === 'web';
+      initialStateSent = true;
       if (wantsLight || (isController && payload === undefined && socket.lightStatePreferred)) {
         socket.emit('currentState', { ...buildLightState(clientInfo), light: true });
-      } else if (isController && !socket.fullSetlistGranted) {
-        // Controllers default to the summary shape (metadata only) unless
-        // they explicitly asked for full content via requestSetlist.
-        socket.emit('currentState', buildStateSummary(clientInfo));
-      } else {
+      } else if (clientInfo?.type === 'desktop' || socket.fullSetlistGranted === true) {
+        // Full setlist contents stay on desktop or on sockets that explicitly
+        // asked for them via requestSetlist.
         socket.emit('currentState', buildCurrentState(clientInfo));
+      } else {
+        socket.emit('currentState', buildStateSummary(clientInfo));
       }
       log.info(`Current state sent to: ${socket.id} (${currentLyrics.length} lyrics, ${setlistFiles.length} setlist items)`);
     });
@@ -1246,6 +1253,7 @@ export default function registerSocketEvents(io, { hasPermission }) {
       }
       socket.lightStatePreferred = true;
       const clientInfo = connectedClients.get(socket.id);
+      initialStateSent = true;
       socket.emit('currentState', { ...buildLightState(clientInfo), light: true });
     });
 
@@ -1716,8 +1724,7 @@ export default function registerSocketEvents(io, { hasPermission }) {
         return;
       }
       socket.emit('appConfigUpdate', {
-        patch: currentAppConfig,
-        config: getAppConfigSnapshot(),
+        patch: getAppConfigSnapshot(),
         source: 'sync',
         updatedAt: currentAppConfigUpdatedAt,
       });
@@ -2200,12 +2207,12 @@ export default function registerSocketEvents(io, { hasPermission }) {
     });
 
     setTimeout(() => {
-      if (socket.connected) {
+      if (socket.connected && !initialStateSent) {
         const clientInfo = connectedClients.get(socket.id);
-        if (clientInfo?.type === 'mobile' || clientInfo?.type === 'web') {
-          socket.emit('currentState', buildStateSummary(clientInfo));
-        } else {
+        if (clientInfo?.type === 'desktop') {
           socket.emit('currentState', buildCurrentState(clientInfo));
+        } else {
+          socket.emit('currentState', buildStateSummary(clientInfo));
         }
       }
     }, 100);
