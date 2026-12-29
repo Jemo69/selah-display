@@ -8,7 +8,7 @@
 // Status is always glyph + words (never color alone); the warning pulse
 // is disabled under prefers-reduced-motion.
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import useSocket from '../hooks/useSocket';
 import { formatCountdown, formatClockTime } from '../../shared/scheduleMath.js';
 import { createLogger } from '../utils/logger.js';
@@ -36,10 +36,38 @@ export default function Time() {
   const { socket, isConnected, connectionStatus } = useSocket('time', 'stage');
   const [snapshot, setSnapshot] = useState(null);
   const [, setNowTick] = useState(0);
+  const snapshotRef = useRef(null);
+  const socketRef = useRef(socket);
+  const requestedCompactRef = useRef(false);
+  socketRef.current = socket;
+
+  const applySnapshot = (next) => {
+    snapshotRef.current = next;
+    setSnapshot(next);
+  };
 
   useEffect(() => {
     const onSnapshot = (e) => {
-      if (e?.detail && typeof e.detail === 'object') setSnapshot(e.detail);
+      const detail = e?.detail;
+      if (!detail || typeof detail !== 'object') return;
+      if (detail.compact === true) {
+        const prev = snapshotRef.current;
+        if (prev?.loaded) {
+          applySnapshot({ ...prev, ...detail, compact: false });
+          return;
+        }
+        // A compact tick without a full snapshot has no segments to render;
+        // ask once for the full state instead of clobbering the empty view.
+        if (!requestedCompactRef.current) {
+          requestedCompactRef.current = true;
+          try {
+            if (socketRef.current?.connected) socketRef.current.emit?.('requestSchedule');
+          } catch { }
+        }
+        return;
+      }
+      requestedCompactRef.current = false;
+      applySnapshot(detail);
     };
     window.addEventListener('schedule-state', onSnapshot);
     window.addEventListener('schedule-tick', onSnapshot);

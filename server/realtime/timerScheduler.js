@@ -233,7 +233,37 @@ export class TimerScheduler {
       this.emit('scheduleState', snapshot);
       return { type: 'transition', snapshot };
     }
-    return { type: 'tick', snapshot };
+    return { type: 'tick', snapshot, tick: this.getTickSnapshot(now) };
+  }
+
+  // Compact per-second delta: no segments, no schedule, no unchanged
+  // plan timestamps. Clients merge this over their last full snapshot.
+  getTickSnapshot(atEpochMs) {
+    const now = Number(atEpochMs) || this.now();
+    if (!this.hasSchedule()) {
+      return {
+        loaded: false,
+        compact: true,
+        status: 'idle',
+        itemIndex: 0,
+        remainingMs: null,
+        currentSegmentId: null,
+        nextSegmentId: null,
+        updatedAt: now,
+      };
+    }
+    const current = this.plan.segments[Math.min(this.itemIndex, this.plan.segments.length - 1)] || null;
+    const nextSeg = this.plan.segments.slice(this.itemIndex + 1).find((s) => segmentDurationMs(s) > 0) || null;
+    return {
+      loaded: true,
+      compact: true,
+      status: this.status,
+      itemIndex: this.itemIndex,
+      remainingMs: this.remainingMs(now),
+      currentSegmentId: current?.id || null,
+      nextSegmentId: nextSeg?.id || null,
+      updatedAt: now,
+    };
   }
 
   getSnapshot(atEpochMs) {
@@ -297,7 +327,7 @@ export function startScheduleTickLoop({ intervalMs = 1000 } = {}) {
   const timer = setInterval(() => {
     try {
       const result = scheduler.tick();
-      if (result?.type === 'tick') scheduler.emit('scheduleTick', result.snapshot);
+      if (result?.type === 'tick') scheduler.emit('scheduleTick', result.tick || result.snapshot);
       // transitions already emitted as scheduleState inside tick()
     } catch (error) {
       log.warn('Schedule tick failed (non-critical):', error?.message || error);
