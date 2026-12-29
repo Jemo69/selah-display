@@ -33,16 +33,25 @@ class _FakeSocket extends SocketService {
 }
 
 class _FakeApi extends ServerApi {
-  _FakeApi({this.outputError}) : super(baseUrl: 'http://localhost', token: 'test');
+  _FakeApi({this.outputError, this.individualError})
+      : super(baseUrl: 'http://localhost', token: 'test');
 
   final Object? outputError;
+  final Object? individualError;
   final List<bool?> outputToggles = [];
+  final List<(String, bool)> individualToggles = [];
 
   @override
   Future<bool> outputToggle({bool? on}) async {
     outputToggles.add(on);
     if (outputError != null) throw outputError!;
     return on ?? true;
+  }
+
+  @override
+  Future<void> outputIndividual(String output, bool enabled) async {
+    individualToggles.add((output, enabled));
+    if (individualError != null) throw individualError!;
   }
 }
 
@@ -197,8 +206,49 @@ void main() {
       );
     });
 
-    testWidgets('warns instead of queuing individual output toggles offline',
+    testWidgets('individual output switches include Stream and use REST',
         (tester) async {
+      final api = _FakeApi();
+      final socket = _FakeSocket(connected: false);
+      await _pumpControl(
+        tester,
+        _container(
+          const ShowState(isOutputOn: true, streamEnabled: true),
+          api: api,
+          socket: socket,
+        ),
+      );
+
+      expect(find.text('Output 1'), findsOneWidget);
+      expect(find.text('Output 2'), findsOneWidget);
+      expect(find.text('Stream'), findsOneWidget);
+      expect(find.text('Stage'), findsOneWidget);
+
+      await tester.tap(find.byType(Switch).at(2)); // Stream
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(api.individualToggles, [('stream', false)]);
+      expect(socket.emitted, isEmpty);
+    });
+
+    testWidgets('individual output errors surface via snackbar',
+        (tester) async {
+      final api = _FakeApi(individualError: ApiException('Denied'));
+      await _pumpControl(
+        tester,
+        _container(const ShowState(isOutputOn: true), api: api),
+      );
+
+      await tester.tap(find.byType(Switch).first);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(api.individualToggles, [('output1', false)]);
+      expect(find.text('Output toggle failed: Denied'), findsOneWidget);
+    });
+
+    testWidgets('individual output switch warns when unpaired', (tester) async {
       final socket = _FakeSocket(connected: false);
       await _pumpControl(
         tester,
@@ -210,8 +260,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
 
       expect(socket.emitted, isEmpty);
-      expect(find.text('Individual outputs need a live socket connection'),
-          findsOneWidget);
+      expect(find.text('Not paired to a server'), findsOneWidget);
     });
   });
 }
