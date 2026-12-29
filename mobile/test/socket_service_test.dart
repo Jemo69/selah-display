@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -271,6 +272,53 @@ void main() {
       );
       expect(seenTransports, equals(['websocket']));
       expect(service.status.isConnected, isTrue);
+    });
+
+    test('onConnect asks for the light snapshot once via clientConnect', () async {
+      final emitted = <List<dynamic>>[];
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+
+      final sub = server.listen((req) async {
+        if (!WebSocketTransformer.isUpgradeRequest(req)) {
+          req.response.statusCode = HttpStatus.badRequest;
+          await req.response.close();
+          return;
+        }
+        if (req.uri.queryParameters['transport'] != 'websocket') {
+          await WebSocketTransformer.upgrade(req).then((ws) => ws.close());
+          return;
+        }
+        final ws = await WebSocketTransformer.upgrade(req);
+        ws.add(
+          '0{"sid":"test-sid","upgrades":[],"pingInterval":25000,'
+          '"pingTimeout":20000,"maxPayload":100000}',
+        );
+        ws.listen((frame) {
+          if (frame is! String) return;
+          if (frame.startsWith('40')) {
+            ws.add('40{"sid":"test-nsp-sid"}');
+          } else if (frame.startsWith('42')) {
+            emitted.add(jsonDecode(frame.substring(2)) as List<dynamic>);
+          }
+        });
+      });
+      addTearDown(sub.cancel);
+
+      final service = SocketService();
+      addTearDown(service.dispose);
+
+      await service.connect(
+        host: server.address.address,
+        port: server.port,
+        token: 'valid-jwt',
+      );
+      await pumpEventQueue();
+
+      expect(emitted, [
+        ['clientConnect', {'type': 'mobile', 'light': true}],
+        ['requestSchedule'],
+      ]);
     });
   });
 }

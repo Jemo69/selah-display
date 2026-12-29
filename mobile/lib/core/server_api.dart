@@ -335,6 +335,7 @@ class ServerApi {
         _uri('/bible/search', {
           'q': query,
           'limit': '$limit',
+          'includeBibles': 'false',
           if (searchAll) 'searchAll': 'true',
           if (experimental) 'experimental': 'true',
         }),
