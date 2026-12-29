@@ -24,13 +24,19 @@ class BibleScreen extends ConsumerStatefulWidget {
 class _BibleScreenState extends ConsumerState<BibleScreen> {
   final _referenceController = TextEditingController();
   final _searchController = TextEditingController();
-  bool _busy = false;
+  bool _loadingBibles = false;
+  bool _loadingRef = false;
+  bool _searching = false;
+  bool _loadingVerseRef = false;
   bool _searchAll = false;
   bool _sentenceFirst = true;
   String? _message;
+  String? _listError;
   String? _activeBible;
   List<BibleResult> _results = [];
   List<BibleInfo> _bibles = [];
+
+  bool get _actionBusy => _loadingRef || _searching || _loadingVerseRef;
 
   @override
   void initState() {
@@ -55,29 +61,43 @@ class _BibleScreenState extends ConsumerState<BibleScreen> {
 
   Future<void> _loadBibles() async {
     final api = ref.read(serverApiProvider);
-    if (api == null) return;
+    if (api == null) {
+      if (mounted) setState(() => _listError = 'Not paired to a server');
+      return;
+    }
+    setState(() => _loadingBibles = true);
     try {
       final res = await api.bibleList();
       if (mounted) {
         setState(() {
           _bibles = res.bibles;
           _activeBible = res.activeBible?.name ?? res.bibles.firstOrNull?.name;
+          _listError = null;
         });
       }
+    } on ApiException catch (e) {
+      if (mounted) setState(() => _listError = e.message);
     } catch (_) {
-      // Bible list is nice-to-have; search/reference still work.
+      if (mounted) setState(() => _listError = 'Could not reach the server');
+    } finally {
+      if (mounted) setState(() => _loadingBibles = false);
     }
   }
 
   Future<void> _loadReference() async {
     final reference = _referenceController.text.trim();
-    if (reference.isEmpty || _busy) return;
+    if (reference.isEmpty || _actionBusy) return;
+    final api = ref.read(serverApiProvider);
+    if (api == null) {
+      _fail('Not paired to a server');
+      return;
+    }
     setState(() {
-      _busy = true;
+      _loadingRef = true;
       _message = null;
     });
     try {
-      await ref.read(serverApiProvider)?.bibleReference(reference);
+      await api.bibleReference(reference);
       if (mounted) {
         setState(() => _message = 'Loaded $reference');
       }
@@ -92,20 +112,20 @@ class _BibleScreenState extends ConsumerState<BibleScreen> {
         _fail('Could not reach the server');
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _loadingRef = false);
     }
   }
 
   Future<void> _search() async {
     final query = _searchController.text.trim();
-    if (query.isEmpty || _busy) return;
+    if (query.isEmpty || _actionBusy) return;
     final api = ref.read(serverApiProvider);
     if (api == null) {
       _fail('Not paired');
       return;
     }
     setState(() {
-      _busy = true;
+      _searching = true;
       _message = null;
     });
     try {
@@ -123,24 +143,35 @@ class _BibleScreenState extends ConsumerState<BibleScreen> {
     } catch (_) {
       if (mounted) _fail('Search failed — check connection');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _searching = false);
     }
   }
 
   Future<void> _loadVerse(BibleResult result) async {
-    if (_busy || result.text.isEmpty) return;
-    setState(() => _busy = true);
+    if (_actionBusy) return;
+    final api = ref.read(serverApiProvider);
+    if (api == null) {
+      _fail('Not paired to a server');
+      return;
+    }
+    final reference = result.reference.trim();
+    if (reference.isEmpty) {
+      _fail('Verse has no reference to load');
+      return;
+    }
+    if (result.text.isEmpty) return;
+    setState(() => _loadingVerseRef = true);
     try {
-      await ref
-          .read(serverApiProvider)
-          ?.bibleReference(result.reference.isEmpty ? result.text : result.reference);
-      if (mounted) setState(() => _message = 'Loaded ${result.reference}');
+      await api.bibleReference(reference);
+      if (mounted) setState(() => _message = 'Loaded $reference');
     } on ApiException catch (e) {
-      if (mounted) _fail(e.message);
+      if (mounted) {
+        _fail(e.authFailure ? 'Pairing expired — reconnect' : e.message);
+      }
     } catch (_) {
       if (mounted) _fail('Could not reach the server');
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) setState(() => _loadingVerseRef = false);
     }
   }
 
@@ -159,102 +190,150 @@ class _BibleScreenState extends ConsumerState<BibleScreen> {
                         fontSize: 12, color: AppTheme.textSecondary)),
               ),
             ),
+          IconButton(
+            icon: _loadingBibles
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.refresh),
+            tooltip: 'Refresh translations',
+            onPressed: _loadingBibles ? null : _loadBibles,
+          ),
         ],
       ),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _referenceController,
-                    textInputAction: TextInputAction.go,
-                    onSubmitted: (_) => _loadReference(),
-                    decoration: const InputDecoration(
-                        hintText: 'Reference — John 3:16'),
-                  ),
-                ),
-                const SizedBox(width: 12),
-                FilledButton(
-                  onPressed: _busy ? null : _loadReference,
-                  child: _busy
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Text('LOAD'),
-                ),
-              ],
-            ),
-            if (_bibles.length > 1) ...[
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
+        child: RefreshIndicator(
+          onRefresh: _loadBibles,
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(16),
+            children: [
+              Row(
                 children: [
-                  for (final b in _bibles)
-                    ChoiceChip(
-                      label: Text(b.name),
-                      selected: b.name == _activeBible,
-                      onSelected: (_) {},
+                  Expanded(
+                    child: TextField(
+                      controller: _referenceController,
+                      textInputAction: TextInputAction.go,
+                      onSubmitted: (_) => _loadReference(),
+                      decoration: const InputDecoration(
+                          hintText: 'Reference — John 3:16'),
                     ),
+                  ),
+                  const SizedBox(width: 12),
+                  FilledButton(
+                    onPressed: _actionBusy ? null : _loadReference,
+                    child: _loadingRef
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child:
+                                CircularProgressIndicator(strokeWidth: 2))
+                        : const Text('LOAD'),
+                  ),
                 ],
               ),
-            ],
-            if (_message != null) ...[
-              const SizedBox(height: 8),
-              Text(_message!, style: TextStyle(color: AppTheme.textSecondary)),
-            ],
-            const SizedBox(height: 24),
-            TextField(
-              controller: _searchController,
-              textInputAction: TextInputAction.search,
-              onSubmitted: (_) => _search(),
-              decoration: InputDecoration(
-                hintText: 'Search verses — try a whole sentence',
-                suffixIcon: IconButton(
-                  icon: _busy
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.search),
-                  onPressed: _busy ? null : _search,
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                FilterChip(
-                  label: const Text('Sentence-first'),
-                  selected: _sentenceFirst,
-                  onSelected: (v) => setState(() => _sentenceFirst = v),
-                ),
-                const SizedBox(width: 8),
-                FilterChip(
-                  label: const Text('All translations'),
-                  selected: _searchAll,
-                  onSelected: (v) => setState(() => _searchAll = v),
+              if (_listError != null) ...[
+                const SizedBox(height: 8),
+                Text(_listError!,
+                    style: const TextStyle(color: AppTheme.danger)),
+              ],
+              if (_listError == null && _bibles.isEmpty) ...[
+                const SizedBox(height: 8),
+                const Text(
+                  'No Bible translations loaded. Import one on the desktop app '
+                  '(User Preferences > Bible), then refresh.',
+                  style: TextStyle(color: AppTheme.textSecondary),
                 ),
               ],
-            ),
-            const SizedBox(height: 12),
-            for (final result in _results)
-              Card(
-                color: AppTheme.surface,
-                child: ListTile(
-                  title: Text(
-                    result.reference.isEmpty ? 'Result' : result.reference,
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+              if (_bibles.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final b in _bibles)
+                      Chip(
+                        label: Text(b.name),
+                        backgroundColor: b.name == _activeBible
+                            ? AppTheme.accentDim
+                            : AppTheme.surfaceAlt,
+                        labelStyle: TextStyle(
+                          color: b.name == _activeBible
+                              ? AppTheme.textPrimary
+                              : AppTheme.textSecondary,
+                        ),
+                        side: b.name == _activeBible
+                            ? const BorderSide(color: AppTheme.accent)
+                            : null,
+                      ),
+                  ],
+                ),
+                if (_bibles.length > 1)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 4),
+                    child: Text('Switch active translation on desktop',
+                        style: TextStyle(
+                            fontSize: 12, color: AppTheme.textSecondary)),
                   ),
-                  subtitle: Text(result.text, maxLines: 3),
-                  isThreeLine: result.text.length > 80,
-                  onTap: () => _loadVerse(result),
+              ],
+              if (_message != null) ...[
+                const SizedBox(height: 8),
+                Text(_message!,
+                    style: TextStyle(color: AppTheme.textSecondary)),
+              ],
+              const SizedBox(height: 24),
+              TextField(
+                controller: _searchController,
+                textInputAction: TextInputAction.search,
+                onSubmitted: (_) => _search(),
+                decoration: InputDecoration(
+                  hintText: 'Search verses — try a whole sentence',
+                  suffixIcon: IconButton(
+                    icon: _searching
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child:
+                                CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.search),
+                    tooltip: 'Search',
+                    onPressed: _actionBusy ? null : _search,
+                  ),
                 ),
               ),
-          ],
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  FilterChip(
+                    label: const Text('Sentence-first'),
+                    selected: _sentenceFirst,
+                    onSelected: (v) => setState(() => _sentenceFirst = v),
+                  ),
+                  const SizedBox(width: 8),
+                  FilterChip(
+                    label: const Text('All translations'),
+                    selected: _searchAll,
+                    onSelected: (v) => setState(() => _searchAll = v),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              for (final result in _results)
+                Card(
+                  color: AppTheme.surface,
+                  child: ListTile(
+                    title: Text(
+                      result.reference.isEmpty ? 'Result' : result.reference,
+                      style: const TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: Text(result.text, maxLines: 3),
+                    isThreeLine: result.text.length > 80,
+                    onTap: _actionBusy ? null : () => _loadVerse(result),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
