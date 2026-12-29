@@ -1,7 +1,8 @@
-/// Pairing screen: numeric keypad for the 6-digit join code → JWT exchange.
+/// Pairing screen: numeric keypad or pasted 6-digit join code → JWT exchange.
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -22,6 +23,7 @@ class PairingScreen extends ConsumerStatefulWidget {
 }
 
 class _PairingScreenState extends ConsumerState<PairingScreen> {
+  final _codeController = TextEditingController();
   String _code = '';
   String? _error;
   bool _submitting = false;
@@ -30,24 +32,50 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
   void initState() {
     super.initState();
     final prefill = widget.initialJoinCode;
-    if (prefill != null && prefill.length == 6) {
+    if (widget.server != null &&
+        prefill != null &&
+        RegExp(r'^\d{6}$').hasMatch(prefill)) {
       _code = prefill;
+      _codeController.text = prefill;
       WidgetsBinding.instance.addPostFrameCallback((_) => _submit());
     }
   }
 
-  void _append(String digit) {
-    if (_code.length >= 6 || _submitting) return;
+  @override
+  void dispose() {
+    _codeController.dispose();
+    super.dispose();
+  }
+
+  void _setCode(String value) {
+    if (_submitting) return;
+    final digits = value.replaceAll(RegExp(r'\D'), '');
+    final code = digits.length > 6 ? digits.substring(0, 6) : digits;
     setState(() {
-      _code += digit;
+      _code = code;
       _error = null;
     });
-    if (_code.length == 6) _submit();
+    if (_codeController.text != code) {
+      _codeController.value = TextEditingValue(
+        text: code,
+        selection: TextSelection.collapsed(offset: code.length),
+      );
+    }
+    if (code.length == 6) _submit();
+  }
+
+  Future<void> _pasteCode() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text ?? '';
+    final match = RegExp(r'\d{6}').firstMatch(text);
+    final digits = match?.group(0) ?? text.replaceAll(RegExp(r'\D'), '');
+    if (digits.isEmpty || !mounted) return;
+    _setCode(digits);
   }
 
   Future<void> _submit() async {
     final server = widget.server;
-    if (server == null) return;
+    if (server == null || _submitting || _code.length != 6 || !mounted) return;
     setState(() {
       _submitting = true;
       _error = null;
@@ -65,64 +93,138 @@ class _PairingScreenState extends ConsumerState<PairingScreen> {
       await ref.read(sessionProvider.notifier).pair(connection);
       if (mounted) context.go('/control');
     } on SocketConnectFailure catch (e) {
-      setState(() {
-        _error = e.isAuthError
-            ? 'Desktop rejected the pairing — restart the app and retry'
-            : 'Paired, but could not reach ${server.host}:${server.port}';
-        _code = '';
-        _submitting = false;
-      });
+      _error = e.isAuthError
+          ? 'Desktop rejected the pairing — restart the app and retry'
+          : 'Paired, but could not reach ${server.host}:${server.port}';
     } on ApiException catch (e) {
-      setState(() {
-        _error = e.statusCode == 423
-            ? 'Too many attempts — wait a minute and try again'
-            : 'Wrong code. Check the number on the desktop screen.';
-        _code = '';
-        _submitting = false;
-      });
+      _error = e.statusCode == 423
+          ? 'Too many attempts — wait a minute and try again'
+          : 'Wrong code. Check the number on the desktop screen.';
     } catch (e) {
-      setState(() {
-        _error = 'Could not reach ${server.host}:${server.port}';
-        _code = '';
-        _submitting = false;
-      });
+      _error = 'Could not reach ${server.host}:${server.port}';
+    } finally {
+      if (mounted) {
+        setState(() {
+          _submitting = false;
+          _code = '';
+          _codeController.clear();
+        });
+      }
     }
   }
 
+  void _goBack() => context.go('/connect');
+
   @override
   Widget build(BuildContext context) {
-    final serverName =
-        widget.server?.name ?? 'Selah';
+    final server = widget.server;
+    if (server == null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Pair with Selah')),
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.error_outline,
+                      size: 56, color: AppTheme.danger),
+                  const SizedBox(height: 16),
+                  const Text(
+                    'No Selah device selected. Go back and pick a device or scan its QR code.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 16),
+                  ),
+                  const SizedBox(height: 24),
+                  FilledButton.icon(
+                    onPressed: _goBack,
+                    icon: const Icon(Icons.arrow_back),
+                    label: const Text('Back to devices'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
 
     return Scaffold(
-      appBar: AppBar(title: Text('Pair with $serverName')),
+      appBar: AppBar(
+        title: Text('Pair with ${server.name}'),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back),
+          tooltip: 'Back to devices',
+          onPressed: _goBack,
+        ),
+      ),
       body: SafeArea(
         child: Column(
           children: [
             const Padding(
               padding: EdgeInsets.all(16),
               child: Text(
-                'Type the 6-digit code shown on the desktop',
+                'Type or paste the 6-digit code shown on the desktop',
+                textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 16),
               ),
             ),
             _CodeDots(code: _code),
-            const SizedBox(height: 8),
-            SizedBox(
-              height: 24,
-              child: _error != null
-                  ? Text(
-                      _error!,
-                      style: const TextStyle(color: AppTheme.danger),
-                    )
-                  : null,
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _codeController,
+                      enabled: !_submitting,
+                      keyboardType: TextInputType.number,
+                      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                      textAlign: TextAlign.center,
+                      decoration: const InputDecoration(
+                        hintText: 'Type or paste 6-digit code',
+                        counterText: '',
+                      ),
+                      onChanged: _setCode,
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  IconButton(
+                    icon: const Icon(Icons.paste),
+                    tooltip: 'Paste code',
+                    onPressed: _submitting ? null : _pasteCode,
+                  ),
+                ],
+              ),
             ),
+            if (_submitting)
+              const Padding(
+                padding: EdgeInsets.all(8),
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+            if (_error != null) ...[
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Text(
+                  _error!,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: AppTheme.danger),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: _goBack,
+                icon: const Icon(Icons.arrow_back),
+                label: const Text('Cancel and pick another device'),
+              ),
+            ],
             Expanded(
               child: _Keypad(
-                onDigit: _append,
+                enabled: !_submitting,
+                onDigit: (digit) => _setCode('$_code$digit'),
                 onBackspace: () {
-                  if (_code.isEmpty || _submitting) return;
-                  setState(() => _code = _code.substring(0, _code.length - 1));
+                  if (_code.isEmpty) return;
+                  _setCode(_code.substring(0, _code.length - 1));
                 },
               ),
             ),
@@ -169,7 +271,12 @@ class _CodeDots extends StatelessWidget {
 }
 
 class _Keypad extends StatelessWidget {
-  const _Keypad({required this.onDigit, required this.onBackspace});
+  const _Keypad({
+    required this.enabled,
+    required this.onDigit,
+    required this.onBackspace,
+  });
+  final bool enabled;
   final ValueChanged<String> onDigit;
   final VoidCallback onBackspace;
 
@@ -209,9 +316,11 @@ class _Keypad extends StatelessWidget {
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              onPressed: key == '⌫'
-                                  ? onBackspace
-                                  : () => onDigit(key),
+                              onPressed: enabled
+                                  ? (key == '⌫'
+                                      ? onBackspace
+                                      : () => onDigit(key))
+                                  : null,
                               child: Text(key),
                             ),
                           ),

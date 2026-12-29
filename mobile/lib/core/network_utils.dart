@@ -2,6 +2,7 @@ import 'dart:convert';
 
 class NetworkUtils {
   static final RegExp _urlHost = RegExp(r'^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//([^/:?#]+)');
+  static final RegExp _hostName = RegExp(r'^[a-zA-Z0-9.-]+$');
 
   /// Tailscale CGNAT 100.64.0.0/10 — the tailnet range phones use off-site.
   static bool isTailscaleIp(String host) {
@@ -56,7 +57,40 @@ class NetworkUtils {
     return input.trim();
   }
 
-  /// Parses a QR payload of the form `http://ip:port?joinCode=123456`
+  /// Parses a URL (`http://ip:port/?client=mobile&joinCode=123456`) or
+  /// `host[:port][/path]` into its host, port (default 4000), and optional
+  /// `joinCode` query parameter. Returns null when no valid host is present.
+  static ({String host, int port, String? joinCode})? parseServerInput(
+      String value) {
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) return null;
+    final queryStart = trimmed.indexOf('?');
+    final withoutQuery =
+        queryStart >= 0 ? trimmed.substring(0, queryStart) : trimmed;
+    final hasScheme = withoutQuery.contains('://');
+    final uri = Uri.tryParse(
+      hasScheme ? withoutQuery : 'http://$withoutQuery',
+    );
+    final host = _normalizeHost(
+      uri != null && uri.host.isNotEmpty ? uri.host : withoutQuery,
+    );
+    if (!_hostName.hasMatch(host)) return null;
+    if (!hasScheme && !host.contains('.')) return null;
+    // Uri.port reports the scheme's default (80/443) when no port is given;
+    // Selah listens on 4000 unless a port is explicit.
+    final port = uri != null && uri.hasPort ? uri.port : 4000;
+    final params = queryStart >= 0
+        ? Uri.splitQueryString(
+            trimmed.substring(queryStart + 1).split('#').first,
+          )
+        : const <String, String>{};
+    final code = params['joinCode']?.trim() ?? '';
+    return (host: host, port: port, joinCode: code.isEmpty ? null : code);
+  }
+
+  static String _normalizeHost(Object? value) => parseHost(value?.toString() ?? '');
+
+  /// Parses a QR payload of the form `http://ip:port/?client=mobile&joinCode=123456`
   /// or JSON `{host, port, joinCode}`. Host may be an IP, a Tailscale
   /// 100.x address, or a MagicDNS name.
   static ({String host, int port, String joinCode})? parseQrPayload(String payload) {
@@ -64,27 +98,29 @@ class NetworkUtils {
     if (trimmed.startsWith('{')) {
       try {
         final decoded = jsonDecode(trimmed);
-        if (decoded is Map<String, dynamic>) {
+        if (decoded is Map) {
+          final host = _normalizeHost(decoded['host']);
+          if (!_hostName.hasMatch(host)) return null;
+          final port = int.tryParse(decoded['port']?.toString() ?? '') ?? 4000;
+          if (port <= 0 || port > 65535) return null;
           return (
-            host: decoded['host']?.toString() ?? '',
-            port: int.tryParse(decoded['port']?.toString() ?? '') ?? 4000,
-            joinCode: decoded['joinCode']?.toString() ?? '',
+            host: host,
+            port: port,
+            joinCode: decoded['joinCode']?.toString().trim() ?? '',
           );
         }
       } catch (_) {
         return null;
       }
+      return null;
     }
-    final uri = Uri.tryParse(trimmed);
-    if (uri != null && uri.host.isNotEmpty) {
-      final code = uri.queryParameters['joinCode'] ?? '';
-      return (
-        host: uri.host,
-        port: uri.port > 0 ? uri.port : 4000,
-        joinCode: code,
-      );
-    }
-    return null;
+    final parsed = parseServerInput(trimmed);
+    if (parsed == null) return null;
+    return (
+      host: parsed.host,
+      port: parsed.port,
+      joinCode: parsed.joinCode ?? '',
+    );
   }
 
   /// /24 host list for subnet sweeps. Tailscale IPs share 100.64/10, not a
