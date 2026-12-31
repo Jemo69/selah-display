@@ -9,7 +9,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  CalendarClock, Play, Pause, Square, SkipForward, SkipBack,
+  Play, Pause, Square, SkipForward, SkipBack,
   Pencil, AlarmClock, X, Radio,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -50,17 +50,18 @@ function liveRemaining(snapshot) {
   return Math.max(0, base - age);
 }
 
-export default function SchedulePanel({ darkMode = true }) {
+// Open state is owned by the control-panel toolbar (the Schedule button that
+// sits beside Setlist); the panel itself only renders when asked to.
+export default function SchedulePanel({ darkMode = true, open = false, onOpenChange }) {
   const { enabled } = useSchedulerEnabled();
   const control = useControlSocket();
   const { showToast } = useToast();
-  const [open, setOpen] = useState(false);
   const [view, setView] = useState(null); // null | 'creator' | 'reconcile'
   const [draft, setDraft] = useState(defaultDraft);
   const [snapshot, setSnapshot] = useState(null);
   const [, setNowTick] = useState(0);
-  const openRef = useRef(open);
-  openRef.current = open;
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
   const controlRef = useRef(control);
   controlRef.current = control;
   const snapshotRef = useRef(null);
@@ -70,6 +71,8 @@ export default function SchedulePanel({ darkMode = true }) {
     snapshotRef.current = next;
     setSnapshot(next);
   };
+
+  const close = useCallback(() => onOpenChangeRef.current?.(false), []);
 
   useEffect(() => {
     const onState = (e) => {
@@ -101,7 +104,7 @@ export default function SchedulePanel({ darkMode = true }) {
       if (parsed?.schedule) {
         setDraft(parsed.schedule);
         setView('creator');
-        if (!openRef.current) setOpen(true);
+        onOpenChangeRef.current?.(true);
       }
     };
     window.addEventListener('schedule-state', onState);
@@ -165,31 +168,12 @@ export default function SchedulePanel({ darkMode = true }) {
   const card = darkMode ? 'bg-gray-900 border-gray-800 text-white' : 'bg-white border-gray-200 text-gray-900';
   const muted = darkMode ? 'text-gray-400' : 'text-gray-600';
 
+  // Anchored under the toolbar Schedule button (top-left), never at the
+  // bottom of the screen where the old floating pill used to live.
   return (
     <>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        aria-label={open ? 'Close service schedule panel' : 'Open service schedule panel'}
-        title="Service schedule (beta)"
-        className={`fixed bottom-5 right-5 z-[1400] inline-flex items-center gap-2 rounded-full border px-4 py-2.5 text-sm font-bold shadow-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-          darkMode ? 'bg-gray-950 border-gray-700 text-white hover:bg-gray-800' : 'bg-white border-gray-300 text-gray-900 hover:bg-gray-50'
-        }`}
-      >
-        <CalendarClock className="w-4 h-4" aria-hidden />
-        Schedule
-        {snapshot?.loaded ? (
-          <span className={`text-[10px] font-bold uppercase tracking-widest ${muted}`}>
-            {meta.glyph} {meta.label}
-          </span>
-        ) : (
-          <span className={`text-[10px] font-bold uppercase tracking-widest ${muted}`}>○ Beta</span>
-        )}
-      </button>
-
       {open ? (
-        <section aria-label="Service schedule panel" className={`fixed bottom-20 right-5 z-[1400] w-[330px] max-w-[calc(100vw-2.5rem)] rounded-2xl border shadow-2xl p-4 ${card}`}>
+        <section id="service-schedule-panel" aria-label="Service schedule panel" className={`fixed left-3 top-[200px] z-[1400] w-[300px] max-w-[calc(100vw-1.5rem)] rounded-2xl border shadow-2xl p-4 ${card}`}>
           <div className="flex items-start justify-between gap-2">
             <div>
               <h2 className="text-sm font-bold">Service run-sheet</h2>
@@ -197,7 +181,7 @@ export default function SchedulePanel({ darkMode = true }) {
                 {snapshot?.loaded ? `"${snapshot.schedule?.name}"` : 'No run-sheet on the clock yet.'}
               </p>
             </div>
-            <Button variant="ghost" size="icon" onClick={() => setOpen(false)} aria-label="Close service schedule panel" className="h-7 w-7">
+            <Button variant="ghost" size="icon" onClick={close} aria-label="Close service schedule panel" className="h-7 w-7">
               <X className="w-4 h-4" />
             </Button>
           </div>
