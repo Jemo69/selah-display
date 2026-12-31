@@ -144,18 +144,22 @@ test('LAN opt-in is explicit: flag/env values, not a host string', () => {
   assert.equal(LAN_OPT_IN_FLAG, '--allow-lan');
   assert.equal(LAN_OPT_IN_ENV, 'LD_SPEECH_ALLOW_LAN');
 
+  const bus = createMessageBus();
+  const engine = createFakeEngine({ bus });
   // Default gate is untouched: no opt-in means non-loopback throws.
-  assert.throws(() => createSpeechEngineServer({ token: TOKEN, host: '192.168.1.5' }), /loopback/i);
+  assert.throws(() => createSpeechEngineServer({ token: TOKEN, host: '192.168.1.5', bus, engine }), /loopback/i);
   assert.throws(() => assertLoopbackBindHost('10.0.0.7'), /loopback/i);
 });
 
 test('opt-in without a token is refused, at both the server and the entry point', async () => {
+  const bus = createMessageBus();
+  const engine = createFakeEngine({ bus });
   assert.throws(
-    () => createSpeechEngineServer({ token: undefined, host: '0.0.0.0', allowLan: true }),
+    () => createSpeechEngineServer({ token: undefined, host: '0.0.0.0', allowLan: true, bus, engine }),
     /token/i
   );
 
-  const flag = await launchEngine(['--host=0.0.0.0', LAN_OPT_IN_FLAG], {
+  const flag = await launchEngine(['--engine=fake', '--host=0.0.0.0', LAN_OPT_IN_FLAG], {
     LD_SPEECH_TOKEN: '',
     LD_SPEECH_ALLOW_LAN: '',
   });
@@ -163,7 +167,7 @@ test('opt-in without a token is refused, at both the server and the entry point'
   assert.match(flag.stderr, /allow-lan requires LD_SPEECH_TOKEN/i);
   assert.doesNotMatch(flag.stderr, new RegExp(TOKEN), 'a token must never be printed');
 
-  const env = await launchEngine(['--host=0.0.0.0'], {
+  const env = await launchEngine(['--engine=fake', '--host=0.0.0.0'], {
     [LAN_OPT_IN_ENV]: '1',
     LD_SPEECH_TOKEN: '',
   });
@@ -215,7 +219,7 @@ test('explicit allow-lan + token binds a non-loopback address and accepts tokene
 test('the LAN opt-in widens WS Origin/peer gates; default still refuses both', async () => {
   const bus = createMessageBus();
   const engine = createFakeEngine({ bus });
-  const handle = createSpeechEngineServer({ token: TOKEN, host: '127.0.0.1' });
+  const handle = createSpeechEngineServer({ token: TOKEN, host: '127.0.0.1', bus, engine });
   const address = await handle.listen(0, '127.0.0.1');
   openHandles.push({ handle });
 
@@ -231,7 +235,7 @@ test('the LAN opt-in widens WS Origin/peer gates; default still refuses both', a
   // attach the LAN-mode transport to a second server for the accept case.
   const lanBus = createMessageBus();
   const lanEngine = createFakeEngine({ bus: lanBus });
-  const lanHandle = createSpeechEngineServer({ token: TOKEN, host: '127.0.0.1', allowLan: true });
+  const lanHandle = createSpeechEngineServer({ token: TOKEN, host: '127.0.0.1', allowLan: true, bus: lanBus, engine: lanEngine });
   const lanAddress = await lanHandle.listen(0, '127.0.0.1');
   openHandles.push({ handle: lanHandle });
   const lanStream = attachWebSocketTransport(lanHandle.server, {

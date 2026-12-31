@@ -29,9 +29,13 @@ export function redactText(text) {
   // EMAIL — unambiguous.
   out = out.replace(/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, '[email removed]');
 
-  // PHONE — requires separators, because a bare run of digits is usually a
-  // verse number, a year, or a count.
-  out = out.replace(/(?:\+?\d{1,2}[\s.-]?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g, '[phone removed]');
+  // PHONE — requires a leading word boundary AND at least one real separator
+  // between the groups. A bare run of digits is usually a verse number, a
+  // year, or a count, so `5551234567` must not be mangled.
+  out = out.replace(
+    /(?<!\d)(?:\+?\d{1,2}[\s.-])?(?:\(\d{3}\)[\s.-]?|\d{3}[\s.-])\d{3}[\s.-]\d{4}\b/g,
+    '[phone removed]'
+  );
 
   // SSN — distinctive shape, worth matching outright.
   out = out.replace(/\b\d{3}-\d{2}-\d{4}\b/g, '[id removed]');

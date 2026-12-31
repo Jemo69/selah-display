@@ -11,6 +11,13 @@ NVIDIA driver, or Vulkan device on the machine that produced this change, so no
 claim is made about real-time transcription on hardware. The honest default
 remains the CPU build with the existing on-machine benchmark gate.
 
+For volunteers, this local engine path covers Windows and Linux only; macOS
+has no pinned whisper.cpp CLI and uses cloud transcription until a signed
+local build exists (see [Set up Sermon Assist](sermon-assist-setup.md)). The
+engine binaries below all have published SHA-256 pins. All 30 model rows in
+`shared/speech/models.catalog.json` now carry published SHA-256 pins as well
+(`digestsPinned: true`), verified against upstream Hugging Face LFS metadata.
+
 ## Decision
 
 A serious model (`large-v3`, `large-v3-turbo`) is the catalog default, but the
@@ -140,12 +147,12 @@ stubs; they do not prove a GPU ran anything.
 ## Verification performed
 
 - `node --test speech-engine/` — engine unit tests.
-- `npx vitest run tests/speech/speechGpuProbe.test.js tests/speech/speechGpuSelection.test.js
+- `bunx vitest run tests/speech/speechGpuProbe.test.js tests/speech/speechGpuSelection.test.js
   tests/speech/modelGuidance.test.js tests/speech/speechEngineInstaller.test.js
   tests/speech/benchmark.test.js tests/speech/speechDownloader.test.js` — probe
   matrix, checksum pins, fallback/unsupported paths, existing installer tests.
 - `node --check` on every changed `.js` file.
-- `npm run build` — production Vite build.
+- `bun run build` — production Vite build.
 
 `tests/speech/invariants.test.js` uses `git ls-files` / `git check-ignore` and
 therefore fails in this jj-only workspace (no `.git` directory) before and after

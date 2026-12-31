@@ -16,7 +16,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -32,9 +32,14 @@ import {
 } from '../drivers/osdevice.js';
 import { validateMessage } from '../../shared/speech/protocol.js';
 
-/** One 100 ms frame of 16 kHz mono Int16 silence. */
+/**
+ * One 100 ms frame of 16 kHz mono Int16 speech (above SILENCE_RMS_FLOOR).
+ * Silence is dropped by the driver's shared gate before any PowerShell spawn.
+ */
 function frame(samples = 1600) {
-  return Buffer.alloc(samples * 2);
+  const pcm = Buffer.alloc(samples * 2);
+  for (let i = 0; i + 1 < pcm.length; i += 2) pcm.writeInt16LE((i % 4 === 0 ? 1200 : -1200), i);
+  return pcm;
 }
 
 /**
@@ -74,7 +79,15 @@ test('platformSupport: only win32 is supported, with reasons that name the alter
   assert.equal(win.supported, true);
   assert.equal(win.backend, 'winspeech');
 
-  for (const platform of ['darwin', 'linux', 'freebsd']) {
+  const mac = platformSupport('darwin');
+  assert.equal(mac.supported, false);
+  assert.equal(mac.backend, null);
+  assert.match(mac.reason, /cloud/i);
+  assert.match(mac.reason, /network/i);
+  assert.match(mac.reason, /practice/i);
+  assert.doesNotMatch(mac.reason, /whisper\.cpp/);
+
+  for (const platform of ['linux', 'freebsd']) {
     const support = platformSupport(platform);
     assert.equal(support.supported, false);
     assert.equal(support.backend, null);
@@ -168,12 +181,14 @@ test('recognizeScript quotes paths and cultures, and honors a requested language
 });
 
 test('parseRecognition accepts one JSON line, clamps confidence, rejects the rest', () => {
-  assert.deepEqual(parseRecognition('{"text":"hello","confidence":0.9}'), {
-    text: 'hello',
-    confidence: 0.9,
-  });
+  const parsed = parseRecognition('{"text":"hello","confidence":0.9}');
+  assert.equal(parsed.text, 'hello');
+  assert.equal(parsed.confidence, 0.9);
   assert.deepEqual(parseRecognition('{"text":"hi","confidence":9}').confidence, 1);
-  assert.deepEqual(parseRecognition('{"text":"hi"}').confidence, 0.5);
+  // FAIL CLOSED: no confidence -> null, never an invented 0.5 that would
+  // bypass OSDEVICE_MIN_CONFIDENCE.
+  assert.equal(parseRecognition('{"text":"hi"}').confidence, null);
+  assert.equal(parseRecognition('{"text":"hi","confidence":"0.9"}').confidence, null);
   assert.equal(parseRecognition('not json'), null);
   assert.equal(parseRecognition('{"text":"   "}'), null);
   assert.equal(parseRecognition(''), null);
@@ -270,7 +285,7 @@ test('timestamps advance across utterances on one session', async () => {
   const engine = createOsDeviceEngine({
     bus: null,
     platform: 'win32',
-    spawnImpl: installFakePowershell(captured, { stdout: '{"text":"amen"}' }),
+    spawnImpl: installFakePowershell(captured, { stdout: '{"text":"amen","confidence":0.81}' }),
     spawnSyncImpl: () => windowsProbeOk(),
   });
 
@@ -289,7 +304,7 @@ test('stderr output never crashes the driver and never reaches the transcript', 
     bus: null,
     platform: 'win32',
     spawnImpl: installFakePowershell(captured, {
-      stdout: '{"text":"amen"}',
+      stdout: '{"text":"amen","confidence":0.81}',
       stderr: 'Read-Host: verbose noise from the shell',
     }),
     spawnSyncImpl: () => ({ status: 0, stdout: '', stderr: '' }),
@@ -343,6 +358,35 @@ test('no scratch directory survives failure or timeout', async () => {
   assert.deepEqual(leftovers().filter((n) => !before.has(n)), [], 'timeout cleans up');
 });
 
+test('close() kills a live recognizer before removing its scratch WAV', async () => {
+  const events = [];
+  const spawnImpl = (bin, argv) => {
+    const child = installFakePowershell([], { hang: true })(bin, argv);
+    const scriptPath = argv[argv.indexOf('-File') + 1];
+    child.kill = () => {
+      // On Windows, removing segment.wav while the recognizer still has it
+      // open hits a sharing violation and silently leaves sermon audio behind.
+      events.push(existsSync(path.join(path.dirname(scriptPath), 'segment.wav'))
+        ? 'kill-before-cleanup'
+        : 'kill-after-cleanup');
+      process.nextTick(() => child.emit('close', null));
+    };
+    return child;
+  };
+  const engine = createOsDeviceEngine({
+    bus: null,
+    platform: 'win32',
+    spawnImpl,
+    spawnSyncImpl: () => windowsProbeOk(),
+    timeoutMs: 10_000,
+  });
+  const pending = engine.transcribe({ frames: [frame()] });
+  await new Promise((resolve) => setImmediate(resolve));
+  engine.close();
+  assert.deepEqual(events, ['kill-before-cleanup']);
+  await pending;
+});
+
 test('empty recognition and decoder failure are errors, never silence', async () => {
   const empty = createOsDeviceEngine({
     bus: null,
@@ -386,11 +430,61 @@ test('no scratch directory survives a transcription', async () => {
   const engine = createOsDeviceEngine({
     bus: null,
     platform: 'win32',
-    spawnImpl: installFakePowershell([], { stdout: '{"text":"amen"}' }),
+    spawnImpl: installFakePowershell([], { stdout: '{"text":"amen","confidence":0.81}' }),
     spawnSyncImpl: () => windowsProbeOk(),
   });
   await engine.transcribe({ frames: [frame()] });
   const { readdirSync } = await import('node:fs');
   const leftovers = readdirSync(tmpdir()).filter((n) => n.startsWith('ld-osspeech-') && !before.has(n));
   assert.deepEqual(leftovers, []);
+});
+
+test('a locked scratch dir is retried on child close instead of being abandoned', async () => {
+  let locked = true;
+  let calls = 0;
+  const rmSyncImpl = (target, options) => {
+    calls += 1;
+    if (locked) {
+      const error = new Error('EBUSY: resource busy or locked');
+      error.code = 'EBUSY';
+      throw error;
+    }
+    rmSync(target, options);
+  };
+
+  let finishChild;
+  let scratchDir;
+  const spawnImpl = (bin, argv) => {
+    scratchDir = path.dirname(argv[argv.indexOf('-File') + 1]);
+    const child = installFakePowershell([], { hang: true })(bin, argv);
+    child.kill = () => { /* close is emitted explicitly when the file unlocks */ };
+    finishChild = () => {
+      child.stdout.emit('data', Buffer.from('{"text":"amen","confidence":0.9}'));
+      child.emit('close', 0);
+    };
+    return child;
+  };
+
+  const engine = createOsDeviceEngine({
+    bus: null,
+    platform: 'win32',
+    spawnImpl,
+    spawnSyncImpl: windowsProbeOk,
+    rmSyncImpl,
+    timeoutMs: 10_000,
+  });
+  const pending = engine.transcribe({ frames: [frame()] });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Engine close() hits the sharing violation first; cleanup must stay armed.
+  engine.close();
+  assert.equal(calls, 1, 'first rmSync failed on the locked file');
+  assert.ok(scratchDir && existsSync(scratchDir), 'locked scratch directory is still on disk');
+
+  locked = false;
+  finishChild();
+  const result = await pending;
+  assert.ok(result.messages.some((m) => m.t === 'final'), 'transcript still lands');
+  assert.equal(calls, 2, 'child close retried the removal');
+  assert.equal(existsSync(scratchDir), false, 'retry removed the scratch dir');
 });

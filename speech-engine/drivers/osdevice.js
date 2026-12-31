@@ -38,6 +38,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { framesToWav } from './whispercpp.js';
+import { wavIsSilent } from '../silence.js';
+import { createBoundedQueue, unknownSessionError } from './taskQueue.js';
 
 /** Sentinel returned when no OS speech backend will run here. */
 export const OSDEVICE_UNAVAILABLE = 'unavailable';
@@ -88,7 +90,8 @@ export function platformSupport(platform = process.platform) {
     return {
       supported: false,
       backend: null,
-      reason: 'macOS dictation has no unattended CLI surface — use whisper.cpp (Tiny English is 78 MB) instead.',
+      reason:
+        'macOS dictation has no unattended CLI surface — use cloud transcription, a network engine, or Practice mode instead.',
     };
   }
   return {
@@ -169,11 +172,17 @@ export const PROBE_ARGS = Object.freeze([
  * @returns {string} the .ps1 source
  */
 export function recognizeScript({ wavPath, language = 'auto' } = {}) {
-  const culture = typeof language === 'string' && language && language !== 'auto'
-    ? `$culture = New-Object System.Globalization.CultureInfo('${language.replace(/'/g, "''")}'); ` +
-      `try { $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine -ArgumentList $culture } ` +
-      `catch { $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine };`
-    : `$rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine;`;
+  const requested = typeof language === 'string' && language && language !== 'auto'
+    ? language.replace(/'/g, "''")
+    : 'auto';
+  const culture = requested !== 'auto'
+    ? `$culture = New-Object System.Globalization.CultureInfo('${requested}'); ` +
+      `try { $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine -ArgumentList $culture; ` +
+      `$usedCulture = $rec.RecognizerInfo.Culture.Name } ` +
+      `catch { $rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine; ` +
+      `$usedCulture = $rec.RecognizerInfo.Culture.Name };`
+    : `$rec = New-Object System.Speech.Recognition.SpeechRecognitionEngine; ` +
+      `$usedCulture = $rec.RecognizerInfo.Culture.Name;`;
   return [
     `try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; } catch { };`,
     `$ErrorActionPreference = 'Stop';`,
@@ -196,7 +205,8 @@ export function recognizeScript({ wavPath, language = 'auto' } = {}) {
     `$rec.Dispose();`,
     `if ($texts.Count -eq 0) { exit 0 }`,
     `$min = [Math]::Round(($confs | Measure-Object -Minimum).Minimum, 3);`,
-    `$out = @{ text = ($texts -join ' '); confidence = $min };`,
+    `$out = @{ text = ($texts -join ' '); confidence = $min; culture = $usedCulture; ` +
+      `requestedCulture = '${requested}'; fallback = ($usedCulture -ne '${requested}') };`,
     `Write-Output ($out | ConvertTo-Json -Compress);`,
     `} catch {`,
     `[Console]::Error.WriteLine("ERROR:$($_.Exception.Message)");`,
@@ -208,8 +218,15 @@ export function recognizeScript({ wavPath, language = 'auto' } = {}) {
 /**
  * Parse one PowerShell recognition answer into contract text.
  *
+ * FAIL CLOSED on confidence: a recognizer that omits it must never be assigned
+ * a plausible 0.5 — that silently bypasses OSDEVICE_MIN_CONFIDENCE (0.25) and
+ * puts low-confidence guesses on the rail.
+ *
  * @param {string|Buffer} stdout
- * @returns {{ text: string, confidence: number }|null} null when unparseable or empty
+ * @returns {{ text: string, confidence: number|null, culture: string|null,
+ *             requestedCulture: string|null, fallback: boolean }|null}
+ *   null when unparseable or empty; confidence:null when the recognizer
+ *   reported text without a usable confidence.
  */
 export function parseRecognition(stdout) {
   let parsed;
@@ -220,9 +237,21 @@ export function parseRecognition(stdout) {
   }
   const text = typeof parsed?.text === 'string' ? parsed.text.trim() : '';
   if (!text) return null;
-  let confidence = Number(parsed?.confidence);
-  if (!Number.isFinite(confidence)) confidence = 0.5;
-  return { text, confidence: Math.min(1, Math.max(0, confidence)) };
+  const raw = parsed?.confidence;
+  const confidence = typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.min(1, Math.max(0, raw))
+    : null;
+  const culture = typeof parsed?.culture === 'string' && parsed.culture ? parsed.culture : null;
+  const requestedCulture = typeof parsed?.requestedCulture === 'string' && parsed.requestedCulture
+    ? parsed.requestedCulture
+    : null;
+  return {
+    text,
+    confidence,
+    culture,
+    requestedCulture,
+    fallback: Boolean(parsed?.fallback) && Boolean(culture),
+  };
 }
 
 /**
@@ -233,6 +262,7 @@ export function parseRecognition(stdout) {
  * @param {NodeJS.Platform} [options.platform]
  * @param {Function} [options.spawnImpl] injectable child-process spawner (tests script it)
  * @param {Function} [options.spawnSyncImpl] injectable probe spawner (tests script it)
+ * @param {Function} [options.rmSyncImpl] injectable remover (tests script a locked file)
  * @param {string} [options.language] BCP-47 tag or 'auto'
  * @returns {object} an engine implementing the v1 contract
  */
@@ -241,6 +271,7 @@ export function createOsDeviceEngine({
   platform = process.platform,
   spawnImpl = spawn,
   spawnSyncImpl = spawnSync,
+  rmSyncImpl = rmSync,
   language = 'auto',
   timeoutMs = RECOGNIZE_TIMEOUT_MS,
 } = {}) {
@@ -255,7 +286,9 @@ export function createOsDeviceEngine({
   /** Per-session clock, so segment timestamps advance across utterances. */
   const elapsed = new Map();
   const activeChildren = new Set();
-  let queue = Promise.resolve();
+  /** Scratch dirs still holding audio — cleaned on close() AND process exit. */
+  const activeScratch = new Set();
+  const queue = createBoundedQueue({ maxPending: 4 });
   let isClosed = false;
 
   function recognizeWav(wav, sessionLanguage) {
@@ -271,15 +304,24 @@ export function createOsDeviceEngine({
       }
 
       let cleaned = false;
+      const onExit = () => cleanup();
       const cleanup = () => {
-        if (cleaned) return;
-        cleaned = true;
+        if (cleaned) return true;
         try {
-          rmSync(scratch, { recursive: true, force: true });
+          rmSyncImpl(scratch, { recursive: true, force: true });
         } catch {
-          // Best effort: the OS reclaims temp; a leftover must never fail transcription.
+          // On Windows a recognizer still holding segment.wav raises a sharing
+          // violation. Stay in activeScratch so the child's 'close' event (or
+          // engine.close()) retries once the file unlocks; never fail transcribe.
+          return false;
         }
+        cleaned = true;
+        activeScratch.delete(cleanup);
+        process.removeListener('exit', onExit);
+        return true;
       };
+      activeScratch.add(cleanup);
+      process.once('exit', onExit);
 
       const wavPath = path.join(scratch, 'segment.wav');
       const scriptPath = path.join(scratch, 'recognize.ps1');
@@ -376,6 +418,7 @@ export function createOsDeviceEngine({
         sessionId,
         model: OSDEVICE_MODEL,
         sampleRate: SAMPLE_RATE,
+        backend: 'osdevice',
         wordTimestamps: false,
       }],
     };
@@ -414,10 +457,14 @@ export function createOsDeviceEngine({
 
     close() {
       isClosed = true;
+      queue.close();
+      // Kill first, then remove scratch: on Windows a recognizer still holding
+      // segment.wav makes rmSync fail silently and leaves sermon audio in temp.
       for (const child of activeChildren) {
         try { child.kill('SIGKILL'); } catch { /* already gone */ }
       }
       activeChildren.clear();
+      for (const cleanup of [...activeScratch]) cleanup();
       sessions.clear();
       elapsed.clear();
     },
@@ -435,19 +482,25 @@ export function createOsDeviceEngine({
           }],
         });
       }
+      if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+        return Promise.reject(unknownSessionError(body.sessionId));
+      }
+
+      const overload = () => ({
+        sessionId: body?.sessionId || '',
+        messages: [{
+          t: 'error',
+          sessionId: body?.sessionId || '',
+          code: 'queue-overloaded',
+          message: 'The speech engine is behind; an older buffered segment was dropped.',
+          fatal: false,
+        }],
+      });
 
       const task = async () => {
-        if (isClosed) {
-          return {
-            sessionId: body?.sessionId || '',
-            messages: [{
-              t: 'error',
-              sessionId: body?.sessionId || '',
-              code: 'engine-closed',
-              message: 'Speech engine has closed.',
-              fatal: false,
-            }],
-          };
+        if (isClosed) return overload();
+        if (body.sessionId !== undefined && body.sessionId !== null && !sessions.has(body.sessionId)) {
+          throw unknownSessionError(body.sessionId);
         }
 
         const frames = Array.isArray(body.frames) ? body.frames : [];
@@ -457,7 +510,7 @@ export function createOsDeviceEngine({
 
         let sessionId = body.sessionId;
         const created = [];
-        if (!sessionId || !sessions.has(sessionId)) {
+        if (!sessionId) {
           const opened = createSessionInternal({});
           sessionId = opened.session.sessionId;
           created.push(...opened.messages);
@@ -467,6 +520,13 @@ export function createOsDeviceEngine({
 
         const wav = framesToWav(frames);
         const audioDurationMs = Math.round(((wav.length - 44) / (SAMPLE_RATE * 2)) * 1000);
+
+        // Silence never stages a WAV or spawns PowerShell: same shared floor
+        // as the WS VAD and every other driver.
+        if (wavIsSilent(wav)) {
+          if (sessions.has(sessionId)) elapsed.set(sessionId, offsetMs + audioDurationMs);
+          return { sessionId, messages: created };
+        }
 
         try {
           const stdout = await recognizeWav(wav, session?.language);
@@ -485,6 +545,26 @@ export function createOsDeviceEngine({
                   sessionId,
                   code: 'no-transcript',
                   message: 'The OS speech engine decoded this segment but produced no transcript.',
+                  fatal: false,
+                },
+              ],
+            };
+          }
+
+          if (recognition.confidence === null) {
+            if (sessions.has(sessionId)) {
+              elapsed.set(sessionId, offsetMs + audioDurationMs);
+            }
+            return {
+              sessionId,
+              messages: [
+                ...created,
+                {
+                  t: 'error',
+                  sessionId,
+                  code: 'confidence-missing',
+                  message:
+                    'The OS recognizer returned a transcript without a confidence score, so it was not shown.',
                   fatal: false,
                 },
               ],
@@ -530,6 +610,10 @@ export function createOsDeviceEngine({
                 // only the t* names; the two drivers emit one shape).
                 startMs: offsetMs,
                 endMs: offsetMs + audioDurationMs,
+                // Report the culture actually used, not the one we asked for.
+                ...(recognition.culture ? { culture: recognition.culture } : {}),
+                ...(recognition.requestedCulture ? { requestedCulture: recognition.requestedCulture } : {}),
+                ...(recognition.fallback ? { cultureFallback: true } : {}),
               },
             ],
           };
@@ -568,9 +652,7 @@ export function createOsDeviceEngine({
         }
       };
 
-      const chained = queue.then(task, task);
-      queue = chained.catch(() => {});
-      return chained;
+      return queue.enqueue(task).then((result) => (result === null ? overload() : result));
     },
   };
 }

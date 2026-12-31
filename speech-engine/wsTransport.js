@@ -40,6 +40,8 @@
  *      and a query parameter on the WebSocket upgrade" — the token travels as
  *      `?token=<secret>` on the upgrade URL and is checked (timing-safe)
  *      BEFORE the 101 is written and before any frame is read.
+ *   An optional `?lang=<BCP-47>` selects the engine session's language; an
+ *   invalid value is refused with 400 before the handshake completes.
  *   Rejection responses are a bare status + JSON error code: the request line
  *   and query string are never echoed, because the token lives there. The
  *   token is never logged anywhere in this package.
@@ -67,22 +69,61 @@ import {
   ALLOWED_ORIGINS,
   isAllowedOrigin,
   FRAME_MS,
+  BYTES_PER_FRAME,
   SILENCE_FINALIZE_MS,
   HARD_SEGMENT_CAP_MS,
-  isLoopbackHost,
 } from '../shared/speech/protocol.js';
 import {
   tokenMatches,
   assertBindHost,
   assertLoopbackBindHost,
   isLanAllowedOrigin,
+  isLoopbackPeer,
+  isPeerAllowed,
+  isExactAllowedOrigin,
+  createAuthRateLimiter,
 } from './server.js';
+import { SILENCE_RMS_FLOOR, rmsOfPcm } from './silence.js';
+
+// Re-exported so existing callers/tests of wsTransport's peer gates keep working;
+// server.js owns the single implementation used by both REST and WS.
+export { isLoopbackPeer, isPeerAllowed };
 
 /** Upgrade path for the audio stream. Mirrored by the renderer client. */
 export const WS_PATH = '/v1/stream';
 
 /** Query parameter carrying the per-launch token on the upgrade (plan 7.1). */
 export const WS_TOKEN_PARAM = 'token';
+
+/** Optional query parameter selecting the session language (BCP-47 / 'auto'). */
+export const WS_LANG_PARAM = 'lang';
+
+/**
+ * Validate a requested session language. Only ASCII BCP-47-shaped tags and
+ * 'auto' are accepted — the value reaches a driver's CLI arguments or a cloud
+ * prompt, so shell-unsafe or arbitrary text must never pass the upgrade gate.
+ */
+export function isValidSessionLanguage(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 35) return false;
+  return /^(?:auto|[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*)$/.test(value);
+}
+
+/**
+ * Normalize a validated BCP-47 tag while KEEPING the full culture.
+ *
+ * osdevice's PowerShell recognizer needs the full tag (`fr-CA`, `de-DE`);
+ * reducing to the primary subtag here would flatten its culture globally.
+ * Each driver that only accepts a primary subtag (whisper.cpp `-l`, OpenAI's
+ * `language` field) reduces it at its own boundary. 'auto' stays a sentinel;
+ * absence (null) means the caller did not specify a language.
+ *
+ * @param {string|null} value validated tag, or null when absent
+ * @returns {string|null}
+ */
+export function normalizeSessionLanguage(value) {
+  if (value === null || value === undefined) return null;
+  return value.toLowerCase() === 'auto' ? 'auto' : value;
+}
 
 /** RFC 6455 magic GUID, for `Sec-WebSocket-Accept` = base64(sha1(key+GUID)). */
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -98,36 +139,20 @@ const MAX_PAYLOAD_BYTES = 64 * 1024;
 const CLOSE_HANDSHAKE_DRAIN_MS = 500;
 
 /**
- * RMS (0..1 of full scale) at or above which a frame counts as speech. A
- * transport-side heuristic for the canned engine's benefit — deliberately NOT
- * a protocol constant (shared/speech/protocol.js owns the wire numbers).
+ * Speech/silence floor shared with the drivers' silence gate (silence.js) so
+ * the transport and the drivers agree on what counts as speech.
  */
-const VAD_RMS_FLOOR = 0.01;
+const VAD_RMS_FLOOR = SILENCE_RMS_FLOOR;
 
 const OPCODE = Object.freeze({ CONTINUATION: 0x0, TEXT: 0x1, BINARY: 0x2, CLOSE: 0x8, PING: 0x9, PONG: 0xa });
-const CLOSE_CODE = Object.freeze({ NORMAL: 1000, GOING_AWAY: 1001, PROTOCOL: 1002, UNSUPPORTED: 1003, TOO_BIG: 1009 });
-
-/**
- * Is `address` a loopback peer? Tolerates IPv4-mapped spellings
- * (`::ffff:127.0.0.1`) before delegating to the protocol's own gate.
- *
- * @param {unknown} address
- * @returns {boolean}
- */
-export function isLoopbackPeer(address) {
-  if (typeof address !== 'string') return false;
-  const normalized = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address;
-  return isLoopbackHost(normalized);
-}
-
-/**
- * Is this peer allowed by the current posture? Exported so the LAN opt-in can
- * be tested without a second physical machine (a real LAN peer cannot be
- * faked through a loopback socket, but this gate can be faked exactly).
- */
-export function isPeerAllowed(address, allowLan = false) {
-  return allowLan === true || isLoopbackPeer(address);
-}
+const CLOSE_CODE = Object.freeze({
+  NORMAL: 1000,
+  GOING_AWAY: 1001,
+  PROTOCOL: 1002,
+  UNSUPPORTED: 1003,
+  TOO_BIG: 1009,
+  INTERNAL: 1011,
+});
 
 /**
  * Encode ONE server->client frame (servers never mask). Text frames carry
@@ -174,6 +199,14 @@ export function unmaskPayload(payload, mask) {
 /** Timing-safe reject: status + error code, never the URL or query string. */
 function rejectUpgrade(socket, status, code) {
   if (socket.destroyed || socket.writableEnded) return;
+  // The HTTP parser owns upgrade sockets; a peer that resets (ECONNRESET)
+  // right after our rejection would otherwise emit an uncaught 'error' and
+  // kill the whole engine. Swallow only this socket's expected errors, and
+  // detach the listener once it closes.
+  const swallowError = () => {};
+  const clearErrorListener = () => socket.removeListener('error', swallowError);
+  socket.on('error', swallowError);
+  socket.once('close', clearErrorListener);
   const body = JSON.stringify({ error: code });
   socket.end(
     `HTTP/1.1 ${status} ${code}\r\n` +
@@ -192,18 +225,6 @@ function rejectUpgrade(socket, status, code) {
   drain.unref?.();
 }
 
-/** RMS of an Int16-LE payload, normalized to 0..1. Never logged. */
-function rmsOf(payload) {
-  const samples = payload.length >> 1;
-  if (samples === 0) return 0;
-  let sum = 0;
-  for (let offset = 0; offset + 1 < payload.length; offset += 2) {
-    const value = payload.readInt16LE(offset) / 32768;
-    sum += value * value;
-  }
-  return Math.sqrt(sum / samples);
-}
-
 /**
  * Attach the WebSocket upgrade surface to an ALREADY BOUND engine server
  * (same host, same port as the REST surface — one engine, one socket).
@@ -213,11 +234,13 @@ function rmsOf(payload) {
  * @param {string} options.token per-launch secret required as `?token=`
  * @param {{emit:Function, subscribe:Function}} options.bus single emission point
  * @param {object} options.engine engine implementation (fake today)
- * @param {readonly string[]} [options.allowedOrigins=ALLOWED_ORIGINS]
+ * @param {readonly string[]} [options.allowedOrigins] when given, an exact
+ *   allowlist; otherwise defaults to protocol.js's loopback-wide check.
  * @param {boolean} [options.allowLan=false] trusted-LAN opt-in: allow LAN
  *   origins/peers. Requires an explicit token — there is no TLS.
+ * @param {object} [options.authLimiter] rate limiter shared with REST
  * @param {string} [options.path=WS_PATH] upgrade path
- * @returns {{path: string, connectionCount: () => number, close: () => void}}
+ * @returns {{path: string, connectionCount: () => number, close: () => Promise<void>}}
  * @throws {Error} when the token/bus/engine are missing or the BIND host
  *   option (if given) is not loopback — same chokepoint as server.js.
  */
@@ -226,8 +249,9 @@ export function attachWebSocketTransport(server, options = {}) {
     token,
     bus,
     engine,
-    allowedOrigins = ALLOWED_ORIGINS,
+    allowedOrigins,
     allowLan = false,
+    authLimiter = createAuthRateLimiter(),
     path = WS_PATH,
     host = null,
   } = options;
@@ -254,6 +278,21 @@ export function attachWebSocketTransport(server, options = {}) {
 
   /** Live connections, so close() can tear every one down. */
   const connections = new Set();
+
+  /** Serialize finalizations so close() can await every in-flight engine call. */
+  const queueFinalize = (connection, reason) => {
+    // Start the next finalize ONLY once the previous one has settled — creating
+    // the finalize promise eagerly would overlap two engine.transcribe calls.
+    const run = () => Promise.resolve().then(() => connection.finalize?.(reason)).catch(() => {});
+    const chained = connection.pendingFinalize
+      ? connection.pendingFinalize.then(run)
+      : run();
+    connection.pendingFinalize = chained;
+    chained.finally(() => {
+      if (connection.pendingFinalize === chained) connection.pendingFinalize = null;
+    });
+    return chained;
+  };
 
   const onUpgrade = (req, socket, head) => {
     handleUpgrade(req, socket, head);
@@ -285,7 +324,9 @@ export function attachWebSocketTransport(server, options = {}) {
     const origin = req.headers.origin;
     const originAllowed = allowLan
       ? isLanAllowedOrigin(origin)
-      : isAllowedOrigin(origin, allowedOrigins);
+      : (allowedOrigins !== undefined
+          ? isExactAllowedOrigin(origin, allowedOrigins)
+          : isAllowedOrigin(origin, ALLOWED_ORIGINS));
     if (!originAllowed) {
       rejectUpgrade(socket, 403, 'origin-not-allowed');
       return;
@@ -298,35 +339,44 @@ export function attachWebSocketTransport(server, options = {}) {
       return;
     }
 
-    // 4. Path gate.
-    let pathname = req.url || '/';
+    // 4. Parse the request target once: path, token, and optional language.
+    let url;
     try {
-      pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+      url = new URL(req.url || '/', 'http://127.0.0.1');
     } catch {
       rejectUpgrade(socket, 400, 'bad-request-target');
       return;
     }
-    if (pathname !== path) {
+    if (url.pathname !== path) {
       rejectUpgrade(socket, 404, 'not-found');
       return;
     }
+    const requestedLanguage = url.searchParams.get(WS_LANG_PARAM);
+    if (requestedLanguage !== null && !isValidSessionLanguage(requestedLanguage)) {
+      rejectUpgrade(socket, 400, 'invalid-language');
+      return;
+    }
+    const language = normalizeSessionLanguage(requestedLanguage);
 
     // 5. Token gate (plan 7.1: a QUERY PARAMETER on the upgrade), before the
-    //    101, before any frame is read. Timing-safe compare.
-    let provided = null;
-    try {
-      provided = new URL(req.url || '/', 'http://127.0.0.1').searchParams.get(WS_TOKEN_PARAM);
-    } catch {
-      provided = null;
+    //    101, before any frame is read. Timing-safe compare + failed-auth
+    //    rate limiting shared with REST.
+    const peer = req.socket?.remoteAddress;
+    if (authLimiter.isBlocked(peer)) {
+      rejectUpgrade(socket, 429, 'too-many-failed-auth');
+      return;
     }
+    const provided = url.searchParams.get(WS_TOKEN_PARAM);
     if (provided === null || provided === '') {
       rejectUpgrade(socket, 401, 'missing-token');
       return;
     }
     if (!tokenMatches(provided, token)) {
+      authLimiter.recordFailure(peer);
       rejectUpgrade(socket, 403, 'invalid-token');
       return;
     }
+    authLimiter.reset(peer);
 
     // 6. Accept the upgrade.
     const accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
@@ -338,10 +388,10 @@ export function attachWebSocketTransport(server, options = {}) {
         '\r\n'
     );
     socket.setNoDelay?.(true);
-    openConnection(socket, head);
+    openConnection(socket, head, language);
   }
 
-  function openConnection(socket, head) {
+  function openConnection(socket, head, language = null) {
     /** Per-connection state: one engine session + one open segment. */
     const connection = {
       socket,
@@ -354,6 +404,9 @@ export function attachWebSocketTransport(server, options = {}) {
       segment: [],
       segmentMs: 0,
       silenceMs: 0,
+      segmentHasSpeech: false,
+      pendingFinalize: null,
+      closingPromise: null,
       vad: null,
       framesIn: 0,
       bytesIn: 0,
@@ -362,66 +415,109 @@ export function attachWebSocketTransport(server, options = {}) {
 
     // Outbound: this connection is a BUS SUBSCRIBER — the seam bus.js
     // documents. Nothing is written to a socket without going through the bus.
+    // Route by sessionId so two live connections never cross-hear one another;
+    // bus-wide messages with no sessionId (e.g. stats, progress) still pass.
     connection.unsubscribe = bus.subscribe((message) => {
       if (connection.closed || socket.destroyed) return;
+      const msgSession = message?.sessionId;
+      // Bus-wide messages (stats, progress, fatal startup errors) carry no
+      // sessionId and still reach every connection.
+      if (msgSession != null && msgSession !== connection.sessionId) return;
       socket.write(encodeServerFrame(OPCODE.TEXT, Buffer.from(JSON.stringify(message), 'utf8')));
     });
 
     // One engine session per connection; `ready` rides out on the bus like
-    // every other downstream message.
+    // every other downstream message. A create failure is fatal: continuing
+    // with no session would either resurrect unknown sessions or stream audio
+    // into a broken engine.
     if (typeof engine.createSession === 'function') {
       try {
-        const created = engine.createSession({});
+        const created = engine.createSession(language ? { language } : {});
         connection.sessionId = created.session.sessionId;
         for (const message of created.messages) bus.emit(message);
       } catch {
         connection.sessionId = null;
+        try {
+          bus.emit({
+            t: 'error',
+            code: 'session-create-failed',
+            message: 'The speech engine could not open a session.',
+            fatal: true,
+          });
+        } catch { /* best effort */ }
+        closeConnection(connection, CLOSE_CODE.INTERNAL, null, 'session-create-failed');
+        return;
       }
     }
 
+    const emitIngestError = (code, reason, error) => {
+      try {
+        bus.emit({
+          t: 'error',
+          code,
+          message: `speech-engine could not consume the buffered segment (${reason}: ${error?.code || 'error'})`,
+          fatal: false,
+        });
+      } catch { /* a malformed error must not break teardown */ }
+    };
+
     /** Hand the open segment to the engine; engine output rides the bus. */
     connection.finalize = (reason) => {
-      if (connection.segment.length === 0) return;
+      if (connection.segment.length === 0) return Promise.resolve();
       const frames = connection.segment;
+      const hadSpeech = connection.segmentHasSpeech;
       connection.segment = [];
       connection.segmentMs = 0;
       connection.silenceMs = 0;
+      connection.segmentHasSpeech = false;
+      // Silence-only segments never reach any engine (local or billed cloud).
+      if (!hadSpeech) return Promise.resolve();
+
+      const emitResult = (resolved) => {
+        for (const message of resolved?.messages || []) {
+          try { bus.emit(message); } catch { /* never abort teardown on one bad message */ }
+        }
+      };
       try {
         const body = connection.sessionId ? { sessionId: connection.sessionId, frames } : { frames };
         const result = engine.transcribe(body);
         if (result && typeof result.then === 'function') {
-          result.then((resolved) => {
-            for (const message of resolved?.messages || []) bus.emit(message);
-          }).catch((error) => {
-            bus.emit({
-              t: 'error',
-              code: 'engine-ingest-failed',
-              message: `speech-engine could not consume the buffered segment (${reason}: ${error?.code || 'error'})`,
-              fatal: false,
-            });
+          return Promise.resolve(result).then(emitResult, (error) => {
+            emitIngestError(
+              error?.code === 'unknown-session' ? 'unknown-session' : 'engine-ingest-failed',
+              reason,
+              error
+            );
           });
-        } else {
-          for (const message of result?.messages || []) bus.emit(message);
         }
+        emitResult(result);
       } catch (error) {
         // Code only — the failure message may not carry audio or text.
-        bus.emit({
-          t: 'error',
-          code: 'engine-ingest-failed',
-          message: `speech-engine could not consume the buffered segment (${reason}: ${error?.code || 'error'})`,
-          fatal: false,
-        });
+        emitIngestError(
+          error?.code === 'unknown-session' ? 'unknown-session' : 'engine-ingest-failed',
+          reason,
+          error
+        );
       }
+      return Promise.resolve();
     };
 
     /** Route ONE inbound binary frame into the engine's endpointing logic. */
     const ingest = (payload) => {
       connection.framesIn += 1;
       connection.bytesIn += payload.length;
+      // One binary frame = one 3200-byte (100 ms) PCM frame. Any other size
+      // means a broken/malicious peer; treating it as FRAME_MS would drift the
+      // endpointing clock and mix sample rates into the WAV.
+      if (payload.length !== BYTES_PER_FRAME) {
+        closeConnection(connection, CLOSE_CODE.UNSUPPORTED, null, 'unexpected-frame-size');
+        return;
+      }
       connection.segment.push(payload);
       connection.segmentMs += FRAME_MS;
 
-      const state = rmsOf(payload) >= VAD_RMS_FLOOR ? 'speech' : 'silence';
+      const state = rmsOfPcm(payload) >= VAD_RMS_FLOOR ? 'speech' : 'silence';
+      if (state === 'speech') connection.segmentHasSpeech = true;
       if (connection.vad !== state) {
         connection.vad = state;
         if (connection.sessionId) bus.emit({ t: 'vad', sessionId: connection.sessionId, state });
@@ -430,19 +526,21 @@ export function attachWebSocketTransport(server, options = {}) {
       else connection.silenceMs = 0;
 
       if (connection.silenceMs >= SILENCE_FINALIZE_MS || connection.segmentMs >= HARD_SEGMENT_CAP_MS) {
-        connection.finalize('endpoint');
+        queueFinalize(connection, 'endpoint');
       }
     };
 
     /** Handle ONE fully unmasked frame. */
     const onFrame = (fin, opcode, payload) => {
-      if (connection.closed) return;
+      if (connection.closed || connection.closing) return;
       switch (opcode) {
         case OPCODE.CLOSE:
           closeConnection(connection, CLOSE_CODE.NORMAL, payload);
           return;
         case OPCODE.PING:
-          if (!socket.destroyed) socket.write(encodeServerFrame(OPCODE.PONG, payload));
+          // RFC 6455 5.5: control frames are at most 125 bytes. Never echo a
+          // larger payload, which would itself be an invalid control frame.
+          if (!socket.destroyed) socket.write(encodeServerFrame(OPCODE.PONG, payload.subarray(0, 125)));
           return;
         case OPCODE.PONG:
           return;
@@ -466,7 +564,7 @@ export function attachWebSocketTransport(server, options = {}) {
 
     /** Incremental parser: consume as many complete frames as are buffered. */
     const drain = () => {
-      while (!connection.closed) {
+      while (!connection.closed && !connection.closing) {
         const buffer = connection.pending;
         if (buffer.length < 2) return;
 
@@ -517,16 +615,19 @@ export function attachWebSocketTransport(server, options = {}) {
     };
 
     const onData = (chunk) => {
-      if (connection.closed) return;
+      if (connection.closed || connection.closing) return;
       connection.pending = connection.pending.length
         ? Buffer.concat([connection.pending, chunk])
         : chunk;
-      // Hard backstop: a peer that never completes a frame cannot buffer forever.
-      if (connection.pending.length > MAX_PAYLOAD_BYTES + 16) {
-        closeConnection(connection, CLOSE_CODE.TOO_BIG, null, 'payload-too-large');
-        return;
-      }
+      // Parse/drain FIRST: several valid 3200-byte frames arriving in one TCP
+      // chunk easily total >64 KiB, and rejecting on the combined buffer size
+      // would drop legitimate audio. drain() enforces the cap on each frame's
+      // declared length; only an incomplete frame still over the cap after
+      // draining is refused as a backstop against unbounded buffering.
       drain();
+      if (!connection.closed && !connection.closing && connection.pending.length > MAX_PAYLOAD_BYTES + 16) {
+        closeConnection(connection, CLOSE_CODE.TOO_BIG, null, 'payload-too-large');
+      }
     };
 
     const onEnd = () => closeConnection(connection, CLOSE_CODE.NORMAL, null, 'peer-closed');
@@ -545,15 +646,24 @@ export function attachWebSocketTransport(server, options = {}) {
   }
 
   function closeConnection(connection, code, payload = null, reason = 'closed') {
-    if (connection.closed || connection.closing) return;
+    if (connection.closingPromise) return connection.closingPromise;
+    if (connection.closed) return Promise.resolve();
     connection.closing = true;
+    // Repeated close calls (socket 'end'/'error'/'close' arriving while
+    // stream.close() is shutting down) must await the SAME teardown instead
+    // of returning immediately while finalize is still in flight.
+    connection.closingPromise = finalizeConnection(connection, code, payload, reason);
+    return connection.closingPromise;
+  }
 
-    // Finalize FIRST — while `closed` is still false — so this connection's
-    // own bus subscriber can still write the tail of a sentence that ended as
-    // the operator pressed stop; the close frame follows those frames on the
-    // wire. `closing` is the re-entrancy guard for that window.
+  async function finalizeConnection(connection, code, payload, reason) {
+    // Finalize AND AWAIT every in-flight finalize() BEFORE unsubscribing or
+    // calling engine.closeSession(). Otherwise an async driver's tail
+    // transcription lands after the session was closed, silently resurrecting
+    // an unknown session (or losing the last words).
     try {
-      connection.finalize?.(reason);
+      await queueFinalize(connection, reason);
+      if (connection.pendingFinalize) await connection.pendingFinalize;
     } catch {
       // A broken engine must not keep the socket alive.
     }
@@ -621,16 +731,14 @@ export function attachWebSocketTransport(server, options = {}) {
   return {
     path,
     connectionCount: () => connections.size,
-    /** Detach the upgrade listener and tear down every live connection. */
-    close() {
+    /** Detach the upgrade listener and await every connection's finalization. */
+    async close() {
       server.removeListener('upgrade', onUpgrade);
-      for (const connection of [...connections]) {
-        try {
-          closeConnection(connection, CLOSE_CODE.GOING_AWAY, null, 'server-shutdown');
-        } catch {
-          // best effort
-        }
-      }
+      await Promise.allSettled(
+        [...connections].map((connection) =>
+          closeConnection(connection, CLOSE_CODE.GOING_AWAY, null, 'server-shutdown')
+        )
+      );
     },
   };
 }

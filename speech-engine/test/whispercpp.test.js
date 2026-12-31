@@ -34,6 +34,13 @@ function frame(samples = 1600) {
   return Buffer.alloc(samples * 2);
 }
 
+/** One 100 ms frame above the shared silence gate, so the driver runs the CLI. */
+function loudFrame(samples = 1600) {
+  const buf = Buffer.alloc(samples * 2);
+  for (let i = 0; i + 1 < buf.length; i += 2) buf.writeInt16LE(i % 4 === 0 ? 1200 : -1200, i);
+  return buf;
+}
+
 /**
  * A fake whisper.cpp: a shell script that prints canned stdout and exits with
  * a chosen code. Exercises the real spawn/stdin/stdout path.
@@ -262,7 +269,7 @@ test('a decoder failure is reported as an error, never as silence or success', a
   writeFileSync(path.join(modelsDir, 'base.bin'), 'weights');
 
   const engine = createWhisperEngine({ bus: null, binDir, modelsDir, modelId: 'base' });
-  const result = await engine.transcribe({ frames: [frame()] });
+  const result = await engine.transcribe({ frames: [loudFrame()] });
 
   const error = result.messages.find((message) => message.t === 'error');
   assert.ok(error, 'a non-zero exit must surface as an error message');
@@ -284,7 +291,7 @@ test('a missing binary at run time is reported, not crashed on', async () => {
   // updater replaces the directory mid-session.
   writeFileSync(cli, '');
 
-  const result = await engine.transcribe({ frames: [frame()] });
+  const result = await engine.transcribe({ frames: [loudFrame()] });
   const error = result.messages.find((message) => message.t === 'error');
   assert.ok(error);
   assert.equal(error.fatal, false);
@@ -301,10 +308,10 @@ test('a session clock advances so the second utterance keeps real timestamps', a
   const { session } = engine.createSession({});
 
   process.env.WHISPER_FAKE_STDOUT = '[00:00:00.000 --> 00:00:03.000]   first';
-  await engine.transcribe({ sessionId: session.sessionId, frames: [frame()] });
+  await engine.transcribe({ sessionId: session.sessionId, frames: [loudFrame()] });
 
   process.env.WHISPER_FAKE_STDOUT = '[00:00:00.000 --> 00:00:02.000]   second';
-  const second = await engine.transcribe({ sessionId: session.sessionId, frames: [frame()] });
+  const second = await engine.transcribe({ sessionId: session.sessionId, frames: [loudFrame()] });
 
   const last = second.messages[second.messages.length - 1];
   // If the clock did not advance, this would be 0 and the rail would show two
@@ -329,7 +336,7 @@ test('no transcript text is written to stderr by the driver', async () => {
 
   try {
     const engine = createWhisperEngine({ bus: null, binDir, modelsDir, modelId: 'base' });
-    const result = await engine.transcribe({ frames: [frame()] });
+    const result = await engine.transcribe({ frames: [loudFrame()] });
     // No bracket timestamps in the fake's output, so no segments — which the
     // driver reports as an error rather than as silence.
     assert.ok(result.messages.some((message) => message.t === 'error'));
@@ -379,7 +386,7 @@ test('the CLI is invoked so the transcript stays on stdout and audio off disk', 
   writeFileSync(path.join(modelsDir, 'base.bin'), 'weights');
 
   const engine = createWhisperEngine({ bus: null, binDir, modelsDir, modelId: 'base' });
-  await engine.transcribe({ frames: [frame()] });
+  await engine.transcribe({ frames: [loudFrame()] });
 
   const argv = readFileSync(argvFile, 'utf8').trim().split('\n');
   const valueOf = (flag) => argv[argv.indexOf(flag) + 1];
@@ -410,7 +417,7 @@ test('a failing decoder is reported as an error with the same invocation', async
   writeFileSync(path.join(modelsDir, 'base.bin'), 'weights');
 
   const engine = createWhisperEngine({ bus: null, binDir, modelsDir, modelId: 'base' });
-  const result = await engine.transcribe({ frames: [frame()] });
+  const result = await engine.transcribe({ frames: [loudFrame()] });
 
   // A failing decode is reported as an error and never as silence, and the
   // failure path runs the same invocation (not a degraded fallback).
