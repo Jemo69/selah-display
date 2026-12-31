@@ -494,6 +494,7 @@ the desktop control panel. It is off by default.
 
    Other change types are `{"kind":"overlay","html":"<svg>…</svg>"}` and
    `{"kind":"stream_font_size","fontSize":44}` for the stream lower third.
+   Automatic sizing can still shrink the text below the requested size.
    For arbitrary HTML, the check confirms that the sandboxed frame loaded.
    The operator reviews the design and content in the preview.
 3. Ask the operator to open the named portal and approve the preview.

@@ -62,7 +62,10 @@ export default function LiveChangesPanel() {
   const dialog = useRef(null);
 
   useEffect(() => {
-    if (!socket || !isConnected) return;
+    if (!socket || !isConnected) {
+      setEntries([]);
+      return;
+    }
     const reportFailure = ({ id, name, reason }) => toast.current({ title: name, message: reason, variant: 'warn', dedupeKey: id });
     socket.on('liveChangeList', setEntries);
     socket.on('liveChangeEnded', reportFailure);

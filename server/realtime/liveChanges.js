@@ -78,6 +78,15 @@ export function createLiveChanges(readTarget) {
     record.timer.unref?.();
   }
 
+  function awaitConfirmation(record) {
+    record.state = 'applying';
+    record.confirmation = undefined;
+    record.confirmTimer = setTimeout(() => {
+      finish(record, 'failed', 'The target did not confirm the change. Selah removed it.');
+    }, CONFIRM_MS);
+    record.confirmTimer.unref?.();
+  }
+
   function requireRecord(id) {
     const record = records.get(id);
     if (!record) throw new Error('Unknown live change ID.');
@@ -114,7 +123,8 @@ export function createLiveChanges(readTarget) {
       if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) {
         throw new Error('minutes must be an integer between 1 and 60.');
       }
-      if (patch.kind === 'stream_font_size' && (!snapshot.line || !snapshot.settings.streamBandEnabled)) {
+      const lineText = typeof snapshot.line === 'string' ? snapshot.line : snapshot.line?.displayText;
+      if (patch.kind === 'stream_font_size' && (!lineText?.trim() || !snapshot.settings.streamBandEnabled)) {
         throw new Error('Load a line on the stream with the lower third enabled before previewing a font change.');
       }
       const pending = [...records.values()].filter((r) => ['preview', 'verified', 'approved'].includes(r.state));
@@ -153,15 +163,11 @@ export function createLiveChanges(readTarget) {
       const targets = clients(record.target);
       if (!targets.length) throw new Error('No live renderer is connected for this output.');
       if (active(record.target)) throw new Error('Undo the active live change on this output first.');
-      record.state = 'applying';
       record.endsAt = patch.kind === 'countdown' ? Date.now() + patch.seconds * 1000 : undefined;
       record.awaiting = new Set(targets.map(([socket]) => socket));
       record.acknowledged = new Set();
       expire(record, record.minutes * 60_000);
-      record.confirmTimer = setTimeout(() => {
-        finish(record, 'failed', 'The target did not confirm the change. Selah removed it.');
-      }, CONFIRM_MS);
-      record.confirmTimer.unref?.();
+      awaitConfirmation(record);
       for (const [socket] of targets) socket.emit('liveChangeUpdate', payload(record));
       publish();
       return status(record);
@@ -188,8 +194,15 @@ export function createLiveChanges(readTarget) {
         const view = renderers.get(socket);
         renderers.delete(socket);
         const record = view && active(view.target);
-        if (record?.state === 'applying' && (record.awaiting.has(socket) || record.acknowledged.has(socket))) {
+        if (!record) return;
+        if (record.state === 'applying' && (record.awaiting.has(socket) || record.acknowledged.has(socket))) {
           finish(record, 'failed', 'A target renderer disconnected before confirming.');
+        } else if (record.state === 'confirmed' && record.acknowledged.delete(socket)) {
+          if (!record.acknowledged.size) finish(record, 'failed', 'The target renderer disconnected.');
+          else {
+            record.confirmation.renderers = record.acknowledged.size;
+            publish();
+          }
         }
       };
       socket.on('liveChangeRenderer', (view) => {
@@ -202,7 +215,13 @@ export function createLiveChanges(readTarget) {
         if (previous && previous.target !== view.target) return;
         renderers.set(socket, { target: view.target, width: view.width, height: view.height });
         const record = active(view.target);
-        if (record?.state === 'applying' && !previous) record.awaiting.add(socket);
+        if (record && !previous) {
+          record.awaiting.add(socket);
+          if (record.state === 'confirmed') {
+            awaitConfirmation(record);
+            publish();
+          }
+        }
         socket.emit('liveChangeUpdate', payload(record) ?? null);
       });
       socket.on('liveChangeRendererLeave', (target) => {
@@ -222,8 +241,6 @@ export function createLiveChanges(readTarget) {
           clearTimeout(record.confirmTimer);
           record.state = 'confirmed';
           record.confirmation = { at: Date.now(), renderers: record.acknowledged.size };
-          delete record.acknowledged;
-          delete record.awaiting;
           publish();
         }
       });

@@ -11,7 +11,7 @@ export function checkLiveChange(patch, verifyFontSize = true) {
   }
   const text = document.querySelector('[data-live-change-text]');
   if (!text?.textContent?.trim() || text.dataset.fitPending === 'true') return false;
-  if (verifyFontSize && Math.abs(parseFloat(getComputedStyle(text).fontSize) - patch.fontSize) > 0.5) return false;
+  if (verifyFontSize && !(parseFloat(getComputedStyle(text).fontSize) <= patch.fontSize + 0.5)) return false;
   const outer = text.parentElement.getBoundingClientRect();
   const range = document.createRange();
   range.selectNodeContents(text.parentElement);

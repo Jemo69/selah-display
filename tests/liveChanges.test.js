@@ -85,6 +85,25 @@ describe('temporary live display changes', () => {
     expect(changes.status(id).state).toBe('failed');
   });
 
+  it('rechecks an already confirmed portal on a new renderer', () => {
+    const id = propose();
+    approval(id);
+    changes.apply(id);
+    stream.emit('liveChangeRendered', { id, ok: true });
+    expect(changes.status(id).confirmation.renderers).toBe(1);
+
+    const late = connect(changes, 'output1', 'stream');
+    late.emit('liveChangeRenderer', view('stream'));
+    expect(changes.status(id).state).toBe('applying');
+    late.emit('liveChangeRendered', { id, ok: true });
+    expect(changes.status(id).confirmation.renderers).toBe(2);
+
+    const rejected = connect(changes, 'output1', 'stream');
+    rejected.emit('liveChangeRenderer', view('stream'));
+    rejected.emit('liveChangeRendered', { id, ok: false });
+    expect(changes.status(id).state).toBe('failed');
+  });
+
   it('sets a lease long enough to display a countdown', () => {
     const patch = { kind: 'countdown', label: 'Service starts in', seconds: 1800 };
     expect(() => changes.preview({ target: 'stream', goal: 'Show countdown', change: patch, minutes: 15 })).toThrow('last at least');

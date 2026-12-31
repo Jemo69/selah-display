@@ -46,9 +46,13 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output', preview,
   const activeChange = useLiveChange(socket, outputKey, !preview && !isPreviewMode && window === window.top, isLive);
   const liveChange = preview ? (isLive ? previewChange : null) : activeChange;
   const baseSettings = preview ? { ...defaultOutput1Settings, ...preview.settings } : settings;
-  const outputSettings = liveChange?.patch.kind === 'stream_font_size'
-    ? { ...baseSettings, fontSize: liveChange.patch.fontSize, streamBandAutoFit: false, maxLinesEnabled: false }
-    : baseSettings;
+  const requestedFontSize = liveChange?.patch.kind === 'stream_font_size' ? liveChange.patch.fontSize : null;
+  const outputSettings = requestedFontSize === null ? baseSettings : {
+    ...baseSettings,
+    fontSize: requestedFontSize,
+    minFontSize: Math.min(baseSettings.minFontSize ?? 20, requestedFontSize),
+    maxFontSize: Math.min(baseSettings.maxFontSize ?? requestedFontSize, requestedFontSize),
+  };
   const updateOutputSettings = preview ? undefined : updateSettings;
   const { settings: performanceSettings } = usePerformanceSettings();
 
@@ -1043,8 +1047,7 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output', preview,
     });
     const bandTextStyle = {
       fontFamily: fontStyle,
-      fontSize: liveChange?.patch.kind === 'stream_font_size' ? `${fontSize}px`
-        : `${isNoteMode ? noteBaseFontSize : adjustedFontSize ?? fontSize}px`,
+      fontSize: `${isNoteMode ? noteBaseFontSize : adjustedFontSize ?? fontSize}px`,
       fontWeight: bold ? 'bold' : 'normal',
       fontStyle: italic ? 'italic' : 'normal',
       textDecoration: underline ? 'underline' : 'none',
