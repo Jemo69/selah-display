@@ -88,7 +88,7 @@ export const MCP_TOOLS = [
     change: {
       oneOf: [
         { type: 'object', properties: { kind: { const: 'overlay' }, html: { type: 'string', maxLength: 64000 } }, required: ['kind', 'html'] },
-        { type: 'object', properties: { kind: { const: 'countdown' }, label: { type: 'string', maxLength: 100 }, seconds: { type: 'integer', minimum: 5, maximum: 3600 } }, required: ['kind', 'label', 'seconds'] },
+        { type: 'object', properties: { kind: { const: 'countdown' }, label: { type: 'string', maxLength: 100 }, seconds: { type: 'integer', minimum: 5, maximum: 3600 }, size: { type: 'integer', minimum: 32, maximum: 240, description: 'Digit font size in pixels, 32–240 (default 48). The label scales with it.' } }, required: ['kind', 'label', 'seconds'] },
         { type: 'object', properties: { kind: { const: 'stream_font_size' }, fontSize: { type: 'integer', minimum: 12, maximum: 200 } }, required: ['kind', 'fontSize'] },
       ],
     },
