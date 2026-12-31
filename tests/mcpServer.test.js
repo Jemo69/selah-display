@@ -635,3 +635,59 @@ describe('app update over MCP', () => {
     expect(noConfirm.result.content[0].text).toMatch(/confirm: true/);
   });
 });
+
+describe('weak-model guidance over MCP', () => {
+  beforeEach(() => {
+    resetAppConfigSectionInternal('all');
+  });
+
+  it('teaches the live-change recipe in instructions and tool descriptions', async () => {
+    const init = await handleMcpMessage({
+      jsonrpc: '2.0', id: 30, method: 'initialize',
+      params: { protocolVersion: '2025-03-26' },
+    });
+    expect(init.result.instructions).toMatch(/get_live_change_context/);
+    expect(init.result.instructions).toMatch(/apply_live_change/);
+    expect(init.result.instructions).toMatch(/rollback_live_change/);
+    expect(init.result.instructions).toMatch(/expire 5 minutes after staging/);
+
+    const tools = (await handleMcpMessage({ jsonrpc: '2.0', id: 31, method: 'tools/list' })).result.tools;
+    const preview = tools.find((tool) => tool.name === 'preview_live_change');
+    expect(preview.inputSchema.properties.goal.description).toMatch(/240/);
+    expect(preview.description).toMatch(/5 minutes/);
+    expect(preview.inputSchema.properties.change.description).toMatch(/countdown/);
+    expect(preview.inputSchema.properties.target.description).toMatch(/case-insensitive/);
+    expect(preview.inputSchema.properties.minutes.description).toMatch(/expires 5 minutes after staging/);
+    const apply = tools.find((tool) => tool.name === 'apply_live_change');
+    expect(apply.description).toMatch(/get_live_change_status/);
+  });
+
+  it('runs a live change from sloppy arguments end to end over tools/call', async () => {
+    updateAppConfigInternal({ experimental: { liveChangesEnabled: true } });
+    const call = (name, args, id) => handleMcpMessage({
+      jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args },
+    }).then((response) => response.result);
+
+    const ctx = await call('get_live_change_context', { target: 'Stream' }, 40);
+    expect(ctx.isError).toBe(false);
+    expect(ctx.structuredContent.target).toBe('stream');
+
+    const preview = await call('preview_live_change', {
+      target: 'Stream',
+      goal: 'Countdown to the start of service. '.repeat(30),
+      change: { kind: 'Countdown', label: '  Starts soon  ', seconds: '60' },
+      minutes: '5',
+    }, 41);
+    expect(preview.isError).toBe(false);
+    expect(preview.structuredContent).toMatchObject({ target: 'stream', kind: 'countdown', state: 'preview' });
+    expect(preview.structuredContent.goal.length).toBeLessThanOrEqual(240);
+
+    const early = await call('apply_live_change', { id: preview.structuredContent.id }, 42);
+    expect(early.isError).toBe(true);
+    expect(early.content[0].text).toMatch(/get_live_change_status/);
+
+    const missingTarget = await call('get_live_change_context', {}, 43);
+    expect(missingTarget.isError).toBe(true);
+    expect(missingTarget.content[0].text).toMatch(/stream, output1, output2, stage/);
+  });
+});
