@@ -98,6 +98,7 @@ export const MCP_TOOLS = [
   liveChangeTool('get_live_change_status', 'Read preview checks, approval, renderer confirmation, or rollback reason.', { id: liveChangeId }, ['id']),
   liveChangeTool('rollback_live_change', 'Remove a live change or discard its preview.', { id: liveChangeId }, ['id']),
   liveChangeTool('toggle_live_change', 'Hide a confirmed change from the outputs or show it again without rolling it back. Hiding keeps it active so it can be shown again later.', { id: liveChangeId }, ['id']),
+  liveChangeTool('approve_live_change', 'Approve a verified preview so apply_live_change can run. Requires experimental.mcpSelfApprove to be enabled; otherwise approve in the Selah operator UI.', { id: liveChangeId }, ['id']),
   {
     name: 'get_app_config',
     title: 'Get Selah Configuration',
@@ -566,7 +567,7 @@ function resolveUpdatePayload(args = {}) {
 }
 
 const LIVE_CHANGE_TOOLS = new Set([
-  'get_live_change_context', 'preview_live_change', 'apply_live_change', 'get_live_change_status', 'rollback_live_change', 'toggle_live_change',
+  'get_live_change_context', 'preview_live_change', 'apply_live_change', 'get_live_change_status', 'rollback_live_change', 'toggle_live_change', 'approve_live_change',
 ]);
 
 export async function executeMcpTool(name, args = {}, context = {}) {
@@ -588,6 +589,12 @@ export async function executeMcpTool(name, args = {}, context = {}) {
     case 'get_live_change_status': return liveChanges.status(args.id);
     case 'rollback_live_change': return liveChanges.rollback(args.id);
     case 'toggle_live_change': return liveChanges.toggle(args.id);
+    case 'approve_live_change': {
+      if (!getAppConfigSnapshot().experimental.mcpSelfApprove) {
+        throw new Error('MCP self-approve is off. An operator must set experimental.mcpSelfApprove to true with update_app_config before agents may approve over MCP.');
+      }
+      return liveChanges.approve(args.id);
+    }
     case 'get_app_config': {
       const section = args?.section || 'all';
       const config = getAppConfigSnapshot();

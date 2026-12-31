@@ -228,4 +228,12 @@ describe('temporary live display changes', () => {
       change: { kind: 'overlay', html: '<div>x</div>' },
     })).toThrow(/between 1 and 720/);
   });
+
+  it('approves a verified preview programmatically and refuses unverified ones', () => {
+    const id = propose();
+    expect(() => changes.approve(id)).toThrow(/verified/);
+    operator.emit('liveChangePreviewResult', { id, before: false, after: true, clear: true, blackout: true });
+    expect(changes.approve(id).state).toBe('approved');
+    expect(changes.status(id).state).toBe('approved');
+  });
 });
