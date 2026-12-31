@@ -1,39 +1,71 @@
 import { randomUUID } from 'node:crypto';
+import { isValidOutputKey } from '../../shared/appConfig.js';
 
 const REVIEW_MS = 5 * 60_000;
 const CONFIRM_MS = 8_000;
+const TARGET_HINT = 'target is required: stream, output1, output2, stage, or custom_<slug>.';
+
+/** Accept numbers sent as strings ("180") or floats; weak models send both. */
+function coerceInt(value) {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.round(value);
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed)) return Math.round(parsed);
+  }
+  return null;
+}
+
+/** Accept "Stream", " OUTPUT1 ", "output 1" as the canonical output key. */
+function normalizeTarget(target) {
+  if (typeof target !== 'string') return target;
+  const raw = target.trim();
+  if (isValidOutputKey(raw)) return raw;
+  const compact = raw.toLowerCase().replace(/[\s-]+/g, '');
+  return isValidOutputKey(compact) ? compact : raw;
+}
 
 function parseChange(target, patch) {
-  switch (patch?.kind) {
+  let kind = typeof patch?.kind === 'string'
+    ? patch.kind.trim().toLowerCase().replace(/[\s-]+/g, '_')
+    : patch?.kind;
+  if (kind === 'fontsize' || kind === 'font_size') kind = 'stream_font_size';
+  switch (kind) {
     case 'overlay':
       if (typeof patch.html === 'string' && patch.html.trim() && patch.html.length <= 64_000) {
-        return { kind: patch.kind, html: patch.html };
+        return { kind: 'overlay', html: patch.html };
       }
       throw new Error('Supply non-empty overlay HTML of at most 64000 characters.');
     case 'countdown': {
-      const size = patch.size ?? 48;
-      const label = typeof patch.label === 'string' ? patch.label.trim() : '';
-      let seconds = patch.seconds;
+      const label = typeof patch.label === 'string' ? patch.label.trim().slice(0, 100) : '';
+      let seconds = null;
       if (patch.endsAt !== undefined) {
-        if (!Number.isFinite(patch.endsAt)) {
-          throw new Error('endsAt must be an epoch timestamp in milliseconds.');
-        }
+        const endsAt = coerceInt(patch.endsAt);
+        if (endsAt === null) throw new Error('endsAt must be an epoch timestamp in milliseconds.');
         // The server clock converts the absolute target to a duration, so
         // client/server clock drift cannot skew the countdown.
-        seconds = Math.ceil((patch.endsAt - Date.now()) / 1000);
+        seconds = Math.ceil((endsAt - Date.now()) / 1000);
+      } else {
+        seconds = coerceInt(patch.seconds);
       }
-      if (label && label.length <= 100
-        && Number.isInteger(seconds) && seconds >= 5 && seconds <= 43200
-        && Number.isInteger(size) && size >= 32 && size <= 240) {
-        return { kind: patch.kind, label, seconds, size };
+      let size = 48;
+      if (patch.size !== undefined) {
+        size = coerceInt(patch.size);
+        if (size === null) throw new Error('size must be a number between 32 and 240.');
+      }
+      if (label && seconds !== null && seconds >= 5 && seconds <= 43200
+        && size >= 32 && size <= 240) {
+        return { kind: 'countdown', label, seconds, size };
       }
       throw new Error('Supply a countdown label up to 100 characters, seconds or endsAt between 5 and 43200, and an optional size between 32 and 240.');
     }
-    case 'stream_font_size':
-      if (target === 'stream' && Number.isInteger(patch.fontSize) && patch.fontSize >= 12 && patch.fontSize <= 200) {
-        return { kind: patch.kind, fontSize: patch.fontSize };
+    case 'stream_font_size': {
+      if (target !== 'stream') throw new Error('stream_font_size applies to the "stream" output only.');
+      const fontSize = coerceInt(patch.fontSize);
+      if (fontSize === null || fontSize < 12 || fontSize > 200) {
+        throw new Error('Supply a stream font size between 12 and 200.');
       }
-      throw new Error('Supply a stream font size between 12 and 200.');
+      return { kind: 'stream_font_size', fontSize };
+    }
     default:
       throw new Error('Choose overlay, countdown, or stream_font_size.');
   }
@@ -108,32 +140,42 @@ export function createLiveChanges(readTarget) {
 
   return {
     context(target) {
-      const snapshot = readTarget(target);
+      const key = normalizeTarget(target);
+      if (!key) throw new Error(TARGET_HINT);
+      const snapshot = readTarget(key);
       return {
-        target, name: snapshot.name, enabled: snapshot.enabled, showState: snapshot.showState,
-        connectedRenderers: clients(target).map(([, { width, height }]) => ({ width, height })),
+        target: key, name: snapshot.name, enabled: snapshot.enabled, showState: snapshot.showState,
+        connectedRenderers: clients(key).map(([, { width, height }]) => ({ width, height })),
         currentLine: snapshot.line ?? null,
-        ...(target === 'stream' && { fontSize: snapshot.settings.fontSize, streamBandEnabled: snapshot.settings.streamBandEnabled }),
-        supportedChanges: ['overlay', 'countdown', ...(target === 'stream' ? ['stream_font_size'] : [])],
-        activeChange: active(target)?.id ?? null,
-        portals: [...records.values()].filter((r) => r.target === target).slice(-8)
+        ...(key === 'stream' && { fontSize: snapshot.settings.fontSize, streamBandEnabled: snapshot.settings.streamBandEnabled }),
+        supportedChanges: ['overlay', 'countdown', ...(key === 'stream' ? ['stream_font_size'] : [])],
+        activeChange: active(key)?.id ?? null,
+        portals: [...records.values()].filter((r) => r.target === key).slice(-8)
           .map(({ id, name, state, expiresAt }) => ({ id, name, state, expiresAt })),
       };
     },
 
     preview({ target, name, goal, change, minutes } = {}) {
-      const snapshot = readTarget(target);
-      const patch = parseChange(target, change);
-      if (typeof goal !== 'string' || !goal.trim() || goal.length > 240) {
+      const key = normalizeTarget(target);
+      if (!key) throw new Error(TARGET_HINT);
+      const snapshot = readTarget(key);
+      const patch = parseChange(key, change);
+      const goalText = typeof goal === 'string' && goal.trim() ? goal.trim().slice(0, 240) : '';
+      if (!goalText) {
         throw new Error('Describe the desired result in up to 240 characters.');
       }
-      if (name !== undefined && (typeof name !== 'string' || !name.trim() || name.length > 80)) {
-        throw new Error('The portal name must be 1–80 characters.');
-      }
+      const portalName = name === undefined || name === null || !String(name).trim()
+        ? goalText.slice(0, 80)
+        : String(name).trim().slice(0, 80);
       const countdownMinutes = patch.kind === 'countdown' ? Math.ceil(patch.seconds / 60) : 0;
-      minutes ??= Math.max(15, countdownMinutes);
-      if (minutes < countdownMinutes) throw new Error('The portal must last at least as long as the countdown.');
-      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 720) {
+      let lifetime = Math.max(15, countdownMinutes);
+      if (minutes !== undefined && minutes !== null) {
+        const requested = coerceInt(minutes);
+        if (requested === null) throw new Error('minutes must be an integer between 1 and 720.');
+        lifetime = requested;
+      }
+      if (lifetime < countdownMinutes) throw new Error('The portal must last at least as long as the countdown.');
+      if (!Number.isInteger(lifetime) || lifetime < 1 || lifetime > 720) {
         throw new Error('minutes must be an integer between 1 and 720.');
       }
       const lineText = typeof snapshot.line === 'string' ? snapshot.line : snapshot.line?.displayText;
@@ -143,8 +185,8 @@ export function createLiveChanges(readTarget) {
       const pending = [...records.values()].filter((r) => ['preview', 'verified', 'approved'].includes(r.state));
       if (pending.length >= 8) throw new Error('Clear an existing live change preview first.');
       const record = {
-        id: randomUUID(), name: name?.trim() || goal.trim().slice(0, 80), target, goal: goal.trim(), patch, snapshot, minutes, state: 'preview',
-        viewport: clients(target)[0]?.[1] ?? { width: 1280, height: 720 },
+        id: randomUUID(), name: portalName, target: key, goal: goalText, patch, snapshot, minutes: lifetime, state: 'preview',
+        viewport: clients(key)[0]?.[1] ?? { width: 1280, height: 720 },
       };
       // Keep recent terminal statuses available without letting payloads accumulate.
       if (records.size >= 40) {
@@ -161,7 +203,13 @@ export function createLiveChanges(readTarget) {
     apply(id) {
       const record = requireRecord(id);
       if (['applying', 'confirmed'].includes(record.state)) return status(record);
-      if (record.state !== 'approved') throw new Error('The exact preview must pass its checks and be approved in Selah.');
+      if (record.state !== 'approved') {
+        throw new Error(
+          `Preview ${record.id} is not approved yet (state "${record.state}"). ` +
+          'Ask the desktop operator to approve it in Selah, then poll get_live_change_status ' +
+          'until state is "approved" before calling apply_live_change.',
+        );
+      }
       const current = readTarget(record.target);
       if (current.showState !== 'LIVE' || !current.enabled || !current.isOutputOn) {
         throw new Error('The target must already be enabled and LIVE.');

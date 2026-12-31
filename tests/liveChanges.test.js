@@ -236,4 +236,38 @@ describe('temporary live display changes', () => {
     expect(changes.approve(id).state).toBe('approved');
     expect(changes.status(id).state).toBe('approved');
   });
+
+  it('drives a full change from sloppy weak-model input to confirmed', () => {
+    const id = changes.preview({
+      target: ' Stream ',
+      name: '  Weak model portal  ',
+      goal: 'Count down to service start. '.repeat(20),
+      change: { kind: 'Countdown', label: '  Service starts soon  ', seconds: '180' },
+      minutes: '15',
+    }).id;
+    const snap = changes.status(id);
+    expect(snap).toMatchObject({ target: 'stream', kind: 'countdown', state: 'preview' });
+    expect(snap.goal.length).toBeLessThanOrEqual(240);
+    expect(snap.name).toBe('Weak model portal');
+
+    approval(id);
+    const seen = vi.fn();
+    stream.on('liveChangeUpdate', seen);
+    expect(changes.apply(id).state).toBe('applying');
+    expect(seen.mock.calls[0][0].patch).toMatchObject({
+      kind: 'countdown', label: 'Service starts soon', seconds: 180,
+    });
+    stream.emit('liveChangeRendered', { id, ok: true });
+    expect(changes.status(id).state).toBe('confirmed');
+    expect(changes.rollback(id).state).toBe('rolled_back');
+  });
+
+  it('rejects a missing target with a list of valid keys and guides early apply', () => {
+    expect(() => changes.context()).toThrow(/stream, output1, output2, stage/);
+    expect(() => changes.preview({ goal: 'x', change: { kind: 'overlay', html: '<b>x</b>' } }))
+      .toThrow(/stream, output1, output2, stage/);
+    const id = propose();
+    expect(() => changes.apply(id)).toThrow(/get_live_change_status/);
+    expect(changes.context('OUTPUT1').target).toBe('output1');
+  });
 });
