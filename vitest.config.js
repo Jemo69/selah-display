@@ -13,7 +13,7 @@ const include = [
   'shared/**/*.{test,spec}.{js,jsx,ts,tsx}',
 ];
 
-// These 13 .test.js files on master render React components or use
+// These 15 .test.js files on master render React components or use
 // window/document or jsdom's Storage prototype. Every other .test.js file runs
 // in Node without paying jsdom startup cost; all .jsx tests need jsdom.
 const jsdomOnlyTests = [
@@ -25,11 +25,13 @@ const jsdomOnlyTests = [
   'src/hooks/__tests__/useAudioDevices.test.js',
   'src/hooks/__tests__/usePanicStop.test.js',
   'src/hooks/__tests__/useSpeechRuntime.test.js',
+  'src/speech/__tests__/engineTransport.refusal.test.js',
   'src/utils/__tests__/fileNavigatorEvents.test.js',
   'src/utils/__tests__/persistentStorage.test.js',
   'src/utils/__tests__/renderClock.test.js',
   'tests/speech/engineTransport.test.js',
   'tests/speech/invariants.test.js',
+  'tests/timerSchedulerCompactTick.test.js',
 ];
 
 const jsdomInclude = [
