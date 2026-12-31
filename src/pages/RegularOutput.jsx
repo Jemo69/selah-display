@@ -47,7 +47,7 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output', preview,
   const liveChange = preview ? (isLive ? previewChange : null) : activeChange;
   const baseSettings = preview ? { ...defaultOutput1Settings, ...preview.settings } : settings;
   const outputSettings = liveChange?.patch.kind === 'stream_font_size'
-    ? { ...baseSettings, fontSize: liveChange.patch.fontSize }
+    ? { ...baseSettings, fontSize: liveChange.patch.fontSize, streamBandAutoFit: false, maxLinesEnabled: false }
     : baseSettings;
   const updateOutputSettings = preview ? undefined : updateSettings;
   const { settings: performanceSettings } = usePerformanceSettings();
@@ -1043,7 +1043,8 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output', preview,
     });
     const bandTextStyle = {
       fontFamily: fontStyle,
-      fontSize: isNoteMode ? `${noteBaseFontSize}px` : `${adjustedFontSize ?? fontSize}px`,
+      fontSize: liveChange?.patch.kind === 'stream_font_size' ? `${fontSize}px`
+        : `${isNoteMode ? noteBaseFontSize : adjustedFontSize ?? fontSize}px`,
       fontWeight: bold ? 'bold' : 'normal',
       fontStyle: italic ? 'italic' : 'normal',
       textDecoration: underline ? 'underline' : 'none',

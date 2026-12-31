@@ -40,7 +40,8 @@ export function createLiveChanges(readTarget) {
   const active = (target) => [...records.values()].find((r) =>
     r.target === target && (r.state === 'applying' || r.state === 'confirmed'));
   const payload = (record) => record && ({
-    id: record.id, patch: record.patch, endsAt: record.endsAt, expiresAt: record.expiresAt,
+    id: record.id, target: record.target, patch: record.patch, endsAt: record.endsAt,
+    expiresAt: record.expiresAt, serverTime: Date.now(),
   });
 
   function publish() {
@@ -55,11 +56,17 @@ export function createLiveChanges(readTarget) {
   function finish(record, state, reason) {
     const wasActive = active(record.target) === record;
     clearTimeout(record.timer);
+    clearTimeout(record.confirmTimer);
     record.state = state;
     record.reason = reason;
     record.snapshot = null;
+    delete record.acknowledged;
+    delete record.awaiting;
     if (wasActive) {
       for (const [socket] of clients(record.target)) socket.emit('liveChangeUpdate', null);
+    }
+    if (['failed', 'stale'].includes(state)) {
+      for (const socket of operators) socket.emit('liveChangeEnded', { id: record.id, name: record.name, reason });
     }
     publish();
   }
@@ -87,10 +94,12 @@ export function createLiveChanges(readTarget) {
         ...(target === 'stream' && { fontSize: snapshot.settings.fontSize, streamBandEnabled: snapshot.settings.streamBandEnabled }),
         supportedChanges: ['overlay', 'countdown', ...(target === 'stream' ? ['stream_font_size'] : [])],
         activeChange: active(target)?.id ?? null,
+        portals: [...records.values()].filter((r) => r.target === target).slice(-8)
+          .map(({ id, name, state, expiresAt }) => ({ id, name, state, expiresAt })),
       };
     },
 
-    preview({ target, name, goal, change, minutes = 15 } = {}) {
+    preview({ target, name, goal, change, minutes } = {}) {
       const snapshot = readTarget(target);
       const patch = parseChange(target, change);
       if (typeof goal !== 'string' || !goal.trim() || goal.length > 240) {
@@ -99,6 +108,9 @@ export function createLiveChanges(readTarget) {
       if (name !== undefined && (typeof name !== 'string' || !name.trim() || name.length > 80)) {
         throw new Error('The portal name must be 1–80 characters.');
       }
+      const countdownMinutes = patch.kind === 'countdown' ? Math.ceil(patch.seconds / 60) : 0;
+      minutes ??= Math.max(15, countdownMinutes);
+      if (minutes < countdownMinutes) throw new Error('The portal must last at least as long as the countdown.');
       if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) {
         throw new Error('minutes must be an integer between 1 and 60.');
       }
@@ -144,11 +156,12 @@ export function createLiveChanges(readTarget) {
       record.state = 'applying';
       record.endsAt = patch.kind === 'countdown' ? Date.now() + patch.seconds * 1000 : undefined;
       record.awaiting = new Set(targets.map(([socket]) => socket));
+      record.acknowledged = new Set();
       expire(record, record.minutes * 60_000);
-      const timer = setTimeout(() => {
-        if (record.state === 'applying') finish(record, 'failed', 'The target did not confirm the change. Selah removed it.');
+      record.confirmTimer = setTimeout(() => {
+        finish(record, 'failed', 'The target did not confirm the change. Selah removed it.');
       }, CONFIRM_MS);
-      timer.unref?.();
+      record.confirmTimer.unref?.();
       for (const [socket] of targets) socket.emit('liveChangeUpdate', payload(record));
       publish();
       return status(record);
@@ -170,14 +183,30 @@ export function createLiveChanges(readTarget) {
       }
     },
 
-    register(socket, { canRead, isOperator }) {
+    register(socket, { canRead, isOperator, rendererTarget }) {
+      const unregisterRenderer = () => {
+        const view = renderers.get(socket);
+        renderers.delete(socket);
+        const record = view && active(view.target);
+        if (record?.state === 'applying' && (record.awaiting.has(socket) || record.acknowledged.has(socket))) {
+          finish(record, 'failed', 'A target renderer disconnected before confirming.');
+        }
+      };
       socket.on('liveChangeRenderer', (view) => {
         if (!canRead || !['output1', 'output2', 'stage'].includes(socket.userData.clientType)) return;
-        if (!Number.isInteger(view?.width) || !Number.isInteger(view.height)
+        if (!view || rendererTarget() !== view.target) return;
+        if (!Number.isInteger(view.width) || !Number.isInteger(view.height)
           || view.width < 160 || view.height < 90 || view.width > 8192 || view.height > 4320) return;
         try { readTarget(view.target); } catch { return; }
+        const previous = renderers.get(socket);
+        if (previous && previous.target !== view.target) return;
         renderers.set(socket, { target: view.target, width: view.width, height: view.height });
-        socket.emit('liveChangeUpdate', payload(active(view.target)) ?? null);
+        const record = active(view.target);
+        if (record?.state === 'applying' && !previous) record.awaiting.add(socket);
+        socket.emit('liveChangeUpdate', payload(record) ?? null);
+      });
+      socket.on('liveChangeRendererLeave', (target) => {
+        if (renderers.get(socket)?.target === target) unregisterRenderer();
       });
       socket.on('liveChangeRendered', (message) => {
         const { id, ok } = message || {};
@@ -188,9 +217,13 @@ export function createLiveChanges(readTarget) {
           return;
         }
         record.awaiting.delete(socket);
+        record.acknowledged.add(socket);
         if (!record.awaiting.size) {
+          clearTimeout(record.confirmTimer);
           record.state = 'confirmed';
-          record.confirmation = { at: Date.now(), renderers: clients(record.target).length };
+          record.confirmation = { at: Date.now(), renderers: record.acknowledged.size };
+          delete record.acknowledged;
+          delete record.awaiting;
           publish();
         }
       });
@@ -199,6 +232,7 @@ export function createLiveChanges(readTarget) {
           operators.add(socket);
           publish();
         });
+        socket.on('liveChangeUnsubscribe', () => operators.delete(socket));
         socket.on('liveChangePreviewResult', (message) => {
           const { id, before, after, clear, blackout } = message || {};
           const record = records.get(id);
@@ -221,12 +255,7 @@ export function createLiveChanges(readTarget) {
       }
       socket.on('disconnect', () => {
         operators.delete(socket);
-        const view = renderers.get(socket);
-        renderers.delete(socket);
-        const record = view && active(view.target);
-        if (record?.state === 'applying' && record.awaiting.has(socket)) {
-          finish(record, 'failed', 'A target renderer disconnected before confirming.');
-        }
+        unregisterRenderer();
       });
     },
   };

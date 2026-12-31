@@ -92,7 +92,7 @@ export const MCP_TOOLS = [
         { type: 'object', properties: { kind: { const: 'stream_font_size' }, fontSize: { type: 'integer', minimum: 12, maximum: 200 } }, required: ['kind', 'fontSize'] },
       ],
     },
-    minutes: { type: 'integer', minimum: 1, maximum: 60, default: 15 },
+    minutes: { type: 'integer', minimum: 1, maximum: 60, description: 'Lifetime, typically 15 minutes. Must cover the countdown.' },
   }, ['target', 'goal', 'change']),
   liveChangeTool('apply_live_change', 'Apply a checked and approved preview to its LIVE output. Wait for status confirmed before reporting success.', { id: liveChangeId }, ['id']),
   liveChangeTool('get_live_change_status', 'Read preview checks, approval, renderer confirmation, or rollback reason.', { id: liveChangeId }, ['id']),

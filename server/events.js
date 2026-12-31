@@ -414,6 +414,10 @@ export const liveChanges = createLiveChanges((target) => {
   if (!isValidOutputKey(target)) throw new Error('Supply a valid output key.');
   const output = getOutputSettingsSnapshot(target);
   const defaults = { output1: defaultOutput1Settings, output2: defaultOutput2Settings, stream: defaultStreamSettings };
+  const slides = currentBibleParallel?.slides;
+  const companion = slides?.length
+    ? { ...currentBibleParallel, slides: [slides[Math.min(currentSelectedLine ?? 0, slides.length - 1)]] }
+    : currentBibleParallel;
   return {
     ...output,
     settings: stripRuntimeSettings({ ...defaults[target], ...output.settings }),
@@ -421,7 +425,7 @@ export const liveChanges = createLiveChanges((target) => {
     fileName: currentLyricsFileName || '',
     mode: currentContentMode,
     version: currentBibleVersion,
-    parallel: currentBibleParallel,
+    parallel: companion,
   };
 });
 
@@ -1198,6 +1202,7 @@ export default function registerSocketEvents(io, { hasPermission }) {
     liveChanges.register(socket, {
       canRead: hasPermission(socket, 'lyrics:read'),
       isOperator: clientType === 'desktop' && hasPermission(socket, 'admin:full'),
+      rendererTarget: () => outputPresence.list().find((entry) => entry.id === socket.id)?.outputKey,
     });
     let initialStateSent = false;
     log.info(`Authenticated user connected: ${clientType} (${deviceId}) - Socket: ${socket.id}`);

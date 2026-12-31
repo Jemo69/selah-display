@@ -501,9 +501,11 @@ the desktop control panel. It is off by default.
 4. Call `apply_live_change` with that ID. Report success only after
    `get_live_change_status` returns `confirmed`.
 5. Call `rollback_live_change` with the ID or use **Undo** in the control panel.
-   The ID works after reconnecting to MCP. Changes expire after 15 minutes by
-   default, or a caller can specify 1–60 minutes. Turning off the experiment
-   or restarting Selah clears active changes.
+   The ID works after reconnecting to MCP. Use the target context to recover
+   recent portal IDs by name. Unapplied previews expire after five minutes.
+   Applied changes expire after 15 minutes by default,
+   or when a longer countdown ends. A caller can specify 1–60 minutes.
+   Turning off the experiment or restarting Selah clears active changes.
 
 
 ## Background Media

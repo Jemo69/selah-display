@@ -2,10 +2,10 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLiveChanges } from '../server/realtime/liveChanges.js';
 
-function connect(changes, clientType) {
+function connect(changes, clientType, target) {
   const socket = new EventEmitter();
   socket.userData = { clientType };
-  changes.register(socket, { canRead: true, isOperator: clientType === 'desktop' });
+  changes.register(socket, { canRead: true, isOperator: clientType === 'desktop', rendererTarget: () => target });
   return socket;
 }
 
@@ -25,8 +25,8 @@ describe('temporary live display changes', () => {
     };
     changes = createLiveChanges(() => structuredClone(display));
     operator = connect(changes, 'desktop');
-    stream = connect(changes, 'output1');
-    otherOutput = connect(changes, 'output1');
+    stream = connect(changes, 'output1', 'stream');
+    otherOutput = connect(changes, 'output1', 'output1');
     operator.emit('liveChangeSubscribe');
     stream.emit('liveChangeRenderer', view('stream'));
     otherOutput.emit('liveChangeRenderer', view('output1'));
@@ -64,6 +64,37 @@ describe('temporary live display changes', () => {
     expect(changes.rollback(id).state).toBe('rolled_back');
     expect(primary).toHaveBeenLastCalledWith(null);
     expect(changes.context('stream').fontSize).toBe(96);
+  });
+
+  it('ignores a registration for another output and unregisters on leave', () => {
+    otherOutput.emit('liveChangeRenderer', view('stream'));
+    expect(changes.context('stream').connectedRenderers).toHaveLength(1);
+    stream.emit('liveChangeRendererLeave', 'stream');
+    expect(changes.context('stream').connectedRenderers).toHaveLength(0);
+  });
+
+  it('waits for a renderer that joins during apply and rolls back if it fails', () => {
+    const id = propose();
+    approval(id);
+    changes.apply(id);
+    const late = connect(changes, 'output1', 'stream');
+    late.emit('liveChangeRenderer', view('stream'));
+    stream.emit('liveChangeRendered', { id, ok: true });
+    expect(changes.status(id).state).toBe('applying');
+    late.emit('liveChangeRendered', { id, ok: false });
+    expect(changes.status(id).state).toBe('failed');
+  });
+
+  it('sets a lease long enough to display a countdown', () => {
+    const patch = { kind: 'countdown', label: 'Service starts in', seconds: 1800 };
+    expect(() => changes.preview({ target: 'stream', goal: 'Show countdown', change: patch, minutes: 15 })).toThrow('last at least');
+    const id = propose(patch);
+    const receive = vi.fn();
+    stream.on('liveChangeUpdate', receive);
+    approval(id);
+    changes.apply(id);
+    const [{ endsAt, expiresAt }] = receive.mock.calls[0];
+    expect(expiresAt).toBeGreaterThanOrEqual(endsAt);
   });
 
   it('rejects a stale font preview without updating the renderer', () => {

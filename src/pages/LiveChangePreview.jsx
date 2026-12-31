@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import RegularOutput from './RegularOutput';
 import StageOutput from './StageOutput';
-import { checkLiveChange } from '../hooks/useLiveChange';
+import { checkLiveChange, waitForLiveChangeCheck } from '../hooks/useLiveChange';
 
 export default function LiveChangePreview() {
   const [request, setRequest] = useState(null);
@@ -34,13 +34,11 @@ export default function LiveChangePreview() {
         }, 50);
       });
     };
-    timer = setTimeout(async () => {
-      await document.fonts?.ready;
-      // The preview frame may have closed while a font was loading.
-      if (cancelled) return;
-      reply.ok = patch.kind === 'stream_font_size'
-        ? checkLiveChange(patch.kind)
-        : candidate ? checkLiveChange(patch.kind) : !document.querySelector('[data-live-change-ready]');
+    const check = () => patch.kind === 'stream_font_size' || candidate
+      ? checkLiveChange(patch, candidate)
+      : !document.querySelector('[data-live-change-ready]');
+    const stopChecking = waitForLiveChangeCheck(check, (ok) => {
+      reply.ok = ok;
       reply.text = document.querySelector('[data-live-change-text]')?.textContent;
       const send = () => {
         setShowState('LIVE');
@@ -48,10 +46,9 @@ export default function LiveChangePreview() {
       };
       if (candidate) inspectHidden('CLEAR', () => inspectHidden('BLACKOUT', send));
       else send();
-    }, 900);
-    let cancelled = false;
+    });
     return () => {
-      cancelled = true;
+      stopChecking();
       clearTimeout(timer);
       cancelAnimationFrame(frame);
     };

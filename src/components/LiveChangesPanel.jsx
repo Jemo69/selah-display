@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
+import useToast from '../hooks/useToast';
 import { useControlSocket } from '../context/ControlSocketProvider';
-import { buildPreviewFrameSrc } from '../utils/previewMultiview';
 
 function PreviewPair({ entry, onResult }) {
   const before = useRef(null);
   const after = useRef(null);
   const { width, height } = entry.viewport;
   const scale = Math.min(1, 405 / width, 260 / height);
-  const src = buildPreviewFrameSrc('live-change-preview');
+  const src = import.meta.env.MODE === 'development' ? '/live-change-preview' : '#/live-change-preview';
 
   useEffect(() => {
     const views = [before.current?.contentWindow, after.current?.contentWindow];
@@ -54,15 +54,24 @@ function PreviewPair({ entry, onResult }) {
 
 export default function LiveChangesPanel() {
   const { socket, isConnected } = useControlSocket();
+  const { showToast } = useToast();
+  const toast = useRef(showToast);
+  useEffect(() => { toast.current = showToast; }, [showToast]);
   const [entries, setEntries] = useState([]);
   const [id, setId] = useState(null);
   const dialog = useRef(null);
 
   useEffect(() => {
     if (!socket || !isConnected) return;
+    const reportFailure = ({ id, name, reason }) => toast.current({ title: name, message: reason, variant: 'warn', dedupeKey: id });
     socket.on('liveChangeList', setEntries);
+    socket.on('liveChangeEnded', reportFailure);
     socket.emit('liveChangeSubscribe');
-    return () => socket.off('liveChangeList', setEntries);
+    return () => {
+      socket.off('liveChangeList', setEntries);
+      socket.off('liveChangeEnded', reportFailure);
+      if (socket.connected) socket.emit('liveChangeUnsubscribe');
+    };
   }, [socket, isConnected]);
 
   const reportPreview = React.useCallback((result) => socket?.emit('liveChangePreviewResult', result), [socket]);
