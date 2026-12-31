@@ -10,6 +10,11 @@ on:
   # installers on every merge. No base filter, so stacked PRs whose base is
   # another branch build installers too.
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-on-push-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   # Phase 10: "Add the invariant tests to .github/workflows/build-on-push.yml so
@@ -53,6 +58,12 @@ jobs:
       - name: Speech feature suite
         run: npx vitest run tests/speech/
 
+      # Everything else in Vitest — Bible, lyrics, UI, IPC security, MCP, and
+      # packaging tests — gates every push. Exclude tests/speech/** so it is
+      # not executed twice.
+      - name: Remaining Vitest suite (Bible, lyrics, UI, IPC, MCP, packaging)
+        run: npx vitest run --exclude '**/node_modules/**' --exclude '**/dist/**' --exclude 'tests/speech/**'
+
       # speech-engine/ is its own package with its own tests, own runner, and
       # zero dependencies — it is deliberately outside the app's vitest run.
       - name: Engine contract conformance
@@ -60,7 +71,7 @@ jobs:
 
   build-windows:
     needs: test
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: windows-2022
     steps:
       - name: Checkout code
@@ -124,7 +135,7 @@ jobs:
 
   build-macos:
     needs: test
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - name: Checkout code
@@ -182,7 +193,7 @@ jobs:
 
   build-linux:
     needs: test
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
