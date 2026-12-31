@@ -420,7 +420,10 @@ describe('GET /api/logs/stream (SSE)', () => {
     expect(all()).toContain('"level":"WARN"');
     const drainedEvent = chunks.find((c) => c.includes('last line before rotation'));
     expect(drainedEvent).toContain('"source":"main"');
-    expect(all()).toContain('new generation');
+    // The replacement can land on a later poll tick than the drained tail
+    // (the tailer polls at 500ms, and a tick may observe the append before
+    // the rename), so wait for it instead of asserting on the same instant.
+    await waitFor(() => all().includes('new generation'));
     req.emit('close');
   });
 
