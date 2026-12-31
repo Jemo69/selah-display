@@ -88,11 +88,11 @@ export const MCP_TOOLS = [
     change: {
       oneOf: [
         { type: 'object', properties: { kind: { const: 'overlay' }, html: { type: 'string', maxLength: 64000 } }, required: ['kind', 'html'] },
-        { type: 'object', properties: { kind: { const: 'countdown' }, label: { type: 'string', maxLength: 100 }, seconds: { type: 'integer', minimum: 5, maximum: 3600 }, size: { type: 'integer', minimum: 32, maximum: 240, description: 'Digit font size in pixels, 32–240 (default 48). The label scales with it.' } }, required: ['kind', 'label', 'seconds'] },
+        { type: 'object', properties: { kind: { const: 'countdown' }, label: { type: 'string', maxLength: 100 }, seconds: { type: 'integer', minimum: 5, maximum: 43200, description: 'Countdown length in seconds (5–43200). Provide either seconds or endsAt.' }, endsAt: { type: 'number', description: 'Absolute end time in server-clock epoch milliseconds (alternative to seconds). The server converts it to a duration, so client clock drift cannot skew the countdown.' }, size: { type: 'integer', minimum: 32, maximum: 240, description: 'Digit font size in pixels, 32–240 (default 48). The label scales with it.' } }, required: ['kind', 'label'] },
         { type: 'object', properties: { kind: { const: 'stream_font_size' }, fontSize: { type: 'integer', minimum: 12, maximum: 200 } }, required: ['kind', 'fontSize'] },
       ],
     },
-    minutes: { type: 'integer', minimum: 1, maximum: 60, description: 'Lifetime, typically 15 minutes. Must cover the countdown.' },
+    minutes: { type: 'integer', minimum: 1, maximum: 720, description: 'Minutes the portal stays live after apply (1–720, default 15, or enough to cover the countdown).' },
   }, ['target', 'goal', 'change']),
   liveChangeTool('apply_live_change', 'Apply a checked and approved preview to its LIVE output. Wait for status confirmed before reporting success.', { id: liveChangeId }, ['id']),
   liveChangeTool('get_live_change_status', 'Read preview checks, approval, renderer confirmation, or rollback reason.', { id: liveChangeId }, ['id']),
@@ -346,6 +346,16 @@ export const MCP_TOOLS = [
       },
       additionalProperties: false,
     },
+  },
+  {
+    name: 'get_server_time',
+    title: 'Get Server Time',
+    description:
+      'Report the display server clock: epochMs, ISO timestamp, timezone, and UTC offset. ' +
+      'Use this clock when stamping absolute times (countdown targets, overlay text, schedules); ' +
+      'client clocks can drift from the server.',
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
     name: 'get_status',
@@ -686,6 +696,16 @@ export async function executeMcpTool(name, args = {}, context = {}) {
     case 'set_mode_templates': {
       const modeTemplates = updateModeTemplatesConfigInternal(args || {});
       return { modeTemplates };
+    }
+
+    case 'get_server_time': {
+      const now = new Date();
+      return {
+        epochMs: now.getTime(),
+        iso: now.toISOString(),
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        utcOffsetMinutes: -now.getTimezoneOffset(),
+      };
     }
 
     case 'get_status': {
