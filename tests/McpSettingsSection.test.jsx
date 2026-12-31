@@ -58,6 +58,30 @@ afterEach(() => {
 });
 
 describe('McpSettingsSection: MCP auth token surface', () => {
+
+  it('copies the admin key only when requested and reports failures', async () => {
+    const getAdminKey = vi.fn().mockResolvedValueOnce('admin-secret').mockResolvedValueOnce(null);
+    window.electronAPI = { getAdminKey };
+    render(<McpSettingsSection darkMode={false} />);
+    expect(getAdminKey).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Copy admin key'));
+    await waitFor(() => expect(mockWriteText).toHaveBeenCalledWith('admin-secret'));
+    fireEvent.click(screen.getByText('Copy admin key'));
+    await waitFor(() => expect(mockShowToast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Could not copy admin key' })));
+  });
+  it('copies agent setup instructions without including the token', async () => {
+    render(<McpSettingsSection darkMode={false} />);
+    fireEvent.change(screen.getByTestId('mcp-auth-token-input'), { target: { value: 'private-token' } });
+    fireEvent.click(screen.getByText('Copy setup instructions'));
+    await waitFor(() => expect(mockWriteText).toHaveBeenCalled());
+    const instructions = mockWriteText.mock.calls.at(-1)[0];
+    expect(instructions).toContain('merge the selah entry');
+    expect(instructions).toContain('expired token alone cannot authorize');
+    expect(instructions).toContain('Same computer:');
+    expect(instructions).toContain('Another computer:');
+    expect(instructions).toContain('reachable network IP or hostname');
+    expect(instructions).not.toContain('private-token');
+  });
   it('fetches on demand, then shows, reveals, copies, and clears the token', async () => {
     render(<McpSettingsSection darkMode={false} />);
 

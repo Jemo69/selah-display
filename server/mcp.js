@@ -13,8 +13,8 @@
  */
 import readline from 'node:readline';
 
-const baseUrl = (process.env.SELAH_URL || 'http://127.0.0.1:4000').replace(/\/+$/, '');
-const mcpUrl = (process.env.SELAH_MCP_URL || `${baseUrl}/mcp`).trim();
+const mcpUrl = (process.env.SELAH_MCP_URL || `${(process.env.SELAH_URL || 'http://127.0.0.1:4000').replace(/\/+$/, '')}/mcp`).trim();
+const baseUrl = (process.env.SELAH_URL || new URL(mcpUrl).origin).replace(/\/+$/, '');
 const adminKey = process.env.SELAH_ADMIN_KEY || '';
 let bearerToken = process.env.SELAH_API_TOKEN || '';
 let sessionId = null;
@@ -26,6 +26,9 @@ function writeLine(payload) {
 async function ensureRemoteTokenIfNeeded() {
   if (bearerToken) return bearerToken;
   if (!adminKey) return null;
+  if (new URL(baseUrl).origin !== new URL(mcpUrl).origin) {
+    throw new Error('SELAH_URL and SELAH_MCP_URL must have the same origin when using an admin key');
+  }
   const authUrl = `${baseUrl}/api/auth/token`;
   const res = await fetch(authUrl, {
     method: 'POST',
@@ -41,6 +44,7 @@ async function ensureRemoteTokenIfNeeded() {
   }
   const data = await res.json();
   bearerToken = data.token || '';
+  if (!bearerToken) throw new Error('Selah auth response did not contain a token');
   return bearerToken;
 }
 
@@ -54,11 +58,17 @@ async function forwardToSelah(message) {
   const token = await ensureRemoteTokenIfNeeded();
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(mcpUrl, {
+  let res = await fetch(mcpUrl, {
     method: 'POST',
     headers,
     body: JSON.stringify(message),
   });
+  if (res.status === 401 && adminKey) {
+    await res.body?.cancel();
+    bearerToken = '';
+    headers.Authorization = `Bearer ${await ensureRemoteTokenIfNeeded()}`;
+    res = await fetch(mcpUrl, { method: 'POST', headers, body: JSON.stringify(message) });
+  }
 
   const nextSessionId = res.headers.get('mcp-session-id');
   if (nextSessionId) sessionId = nextSessionId;
