@@ -35,8 +35,8 @@ export function createLiveChanges(readTarget) {
   const renderers = new Map();
 
   function status(record) {
-    const { id, name, target, goal, patch, state, reason, preview, expiresAt, confirmation } = record;
-    return { id, name, target, goal, kind: patch.kind, state, reason, preview, expiresAt, confirmation };
+    const { id, name, target, goal, patch, state, reason, preview, expiresAt, confirmation, hidden } = record;
+    return { id, name, target, goal, kind: patch.kind, state, reason, preview, expiresAt, confirmation, hidden };
   }
 
   const clients = (target) => [...renderers].filter(([, view]) => view.target === target);
@@ -44,7 +44,7 @@ export function createLiveChanges(readTarget) {
     r.target === target && (r.state === 'applying' || r.state === 'confirmed'));
   const payload = (record) => record && ({
     id: record.id, target: record.target, patch: record.patch, endsAt: record.endsAt,
-    expiresAt: record.expiresAt, serverTime: Date.now(),
+    expiresAt: record.expiresAt, serverTime: Date.now(), hidden: record.hidden === true,
   });
 
   function publish() {
@@ -180,6 +180,15 @@ export function createLiveChanges(readTarget) {
       return status(requireRecord(id));
     },
 
+    toggle(id) {
+      const record = requireRecord(id);
+      if (record.state !== 'confirmed') throw new Error('Only a confirmed live change can be hidden or shown.');
+      record.hidden = record.hidden !== true;
+      for (const [socket] of clients(record.target)) socket.emit('liveChangeUpdate', payload(record));
+      publish();
+      return status(record);
+    },
+
     rollback(id) {
       const record = requireRecord(id);
       if (record.snapshot !== null) finish(record, 'rolled_back', 'The change was removed.');
@@ -271,6 +280,12 @@ export function createLiveChanges(readTarget) {
         socket.on('liveChangeUndo', (message) => {
           const { id } = message || {};
           if (operators.has(socket) && records.has(id)) this.rollback(id);
+        });
+        socket.on('liveChangeToggle', (message) => {
+          const { id } = message || {};
+          const record = records.get(id);
+          if (!operators.has(socket) || record?.state !== 'confirmed') return;
+          this.toggle(id);
         });
       }
       socket.on('disconnect', () => {

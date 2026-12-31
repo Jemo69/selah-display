@@ -96,6 +96,13 @@ export default function LiveChangesPanel() {
             <button type="button" className="rounded px-2 py-1 hover:bg-neutral-700"
               onClick={() => socket.emit('liveChangeUndo', { id: entry.id })}>Undo</button>
           )}
+          {entry.state === 'confirmed' && (
+            <button type="button" className="rounded px-2 py-1 hover:bg-neutral-700"
+              title={entry.hidden === true ? 'Show it on the outputs again' : 'Hide it from the outputs'}
+              onClick={() => socket.emit('liveChangeToggle', { id: entry.id })}>
+              {entry.hidden === true ? 'Show' : 'Hide'}
+            </button>
+          )}
         </div>
       ))}
       <dialog ref={dialog} onClose={() => setId(null)}

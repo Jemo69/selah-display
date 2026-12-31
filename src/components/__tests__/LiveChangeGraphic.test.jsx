@@ -24,4 +24,9 @@ describe('LiveChangeGraphic countdown sizing', () => {
     expect(label.style.fontSize).toBe('50px');
     expect(screen.getByText(/^\d+:\d\d$/).textContent).toMatch(/^\d+:\d\d$/);
   });
+
+  it('renders nothing while the change is hidden', () => {
+    const { container } = render(<LiveChangeGraphic change={{ ...countdown({ size: 48 }), hidden: true }} />);
+    expect(container.firstChild).toBeNull();
+  });
 });

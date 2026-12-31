@@ -532,3 +532,29 @@ describe('HTTP /mcp transport and stdio bridge (server/mcp.js)', () => {
     expect(getAppConfigSnapshot().interface.darkMode).toBe(true);
   });
 });
+
+describe('live change visibility over MCP', () => {
+  beforeEach(() => {
+    resetAppConfigSectionInternal('all');
+  });
+
+  it('exposes toggle_live_change behind the Live Changes flag', async () => {
+    const tools = (await handleMcpMessage({ jsonrpc: '2.0', id: 50, method: 'tools/list' })).result.tools;
+    expect(tools.map((tool) => tool.name)).toContain('toggle_live_change');
+
+    const off = await handleMcpMessage({
+      jsonrpc: '2.0', id: 51, method: 'tools/call',
+      params: { name: 'toggle_live_change', arguments: { id: 'nope' } },
+    });
+    expect(off.result.isError).toBe(true);
+    expect(off.result.content[0].text).toMatch(/Experimental Features/);
+
+    updateAppConfigInternal({ experimental: { liveChangesEnabled: true } });
+    const unknown = await handleMcpMessage({
+      jsonrpc: '2.0', id: 52, method: 'tools/call',
+      params: { name: 'toggle_live_change', arguments: { id: 'nope' } },
+    });
+    expect(unknown.result.isError).toBe(true);
+    expect(unknown.result.content[0].text).toMatch(/Unknown live change ID/);
+  });
+});
