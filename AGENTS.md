@@ -63,3 +63,23 @@ Measured on this repo, `--pool=threads --maxWorkers=8` took 4m03s and failed
 2 tests while the default took 1m50s and passed, and one historical run with
 `--maxWorkers=1` took 15 minutes. To run a few files, pass them after `--`:
 `bun run test -- tests/presentation.test.js`.
+
+## Repo map
+
+- `src/` — React renderer: `components/`, `pages/`, `context/` (Zustand stores), `hooks/`, `speech/`, `utils/`, `workers/`.
+- `main/` — Electron main process: `ipc.js`, `speechIpc.js`, `speechEngine.js`, `speechDownloader.js`, `fileNavigator.js`.
+- `preload.js` — `contextBridge` exposing `window.electronAPI`.
+- `server/` — unpacked Express + Socket.IO backend; `events.js` is the main event hub.
+- `shared/` — cross-boundary logic: Bible parsing/aliases (`bible/`), speech protocol (`speech/`), search (`fileNavigatorSearch.js`, `bible/sentenceSearch.js`).
+- `speech-engine/` — zero-dependency standalone engine package with its own `package.json` and `node --test` runner (`test/`).
+- `tests/` — Vitest suites, including `tests/speech/invariants.test.js` and `tests/packaging.test.js`.
+- Navigate large files with targeted reads/greps instead of whole-file reads: `src/components/LyricDisplayApp.jsx`, `src/components/UserPreferencesModal.jsx`, `main/speechIpc.js`, `server/events.js`, `src/components/NewSongCanvas.jsx`, `main/speechEngine.js`, `shared/bible/index.js`.
+- Skip when searching: `.workspace/`, `shots/`, `mobile/`, `build/`, `dist/`, `out/`, `typescript-port/`, `_minus_/`, `lyricdisplay-ndi/`.
+
+## Fast verification & invariants
+
+- Targeted Vitest: `bunx vitest run <path>` — much faster than full `bun run test`.
+- Speech invariants: `bunx vitest run tests/speech/invariants.test.js` — enforces zero new root deps, no weights in git or the installer, and off/cold by default.
+- Packaging boundary: `bunx vitest run tests/packaging.test.js` — `server/` and `shared/` must NEVER import from `../main` (unpacked server vs asar main).
+- Lyrics race tests: `bun run test:lyrics-race` (`tests/searchTwoFolder.test.js`, `tests/searchLyricsV3.test.js`).
+- Engine conformance: `node --test speech-engine/` (zero-dependency engine suite).
