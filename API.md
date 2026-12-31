@@ -474,6 +474,41 @@ Selah can also act as an MCP host and connect out to other MCP servers, either a
   - Failures are `{ success: false, error }` with `400`, `403` or `404`.
 - Local stdio extensions receive a minimal environment. Selah's own secrets are never inherited. Remote URLs must be `http`/`https` and cannot point at link-local or cloud metadata addresses.
 
+### Experimental Live Changes
+
+Enable **Live Changes** in **User Preferences → Experimental Features** on
+the desktop control panel. It is off by default.
+
+1. Call `get_live_change_context` with a target such as `stream`.
+2. Call `preview_live_change` with the target, optional portal name, goal,
+   and change. For example:
+
+   ```json
+   {
+     "target": "output1",
+     "name": "Service countdown",
+     "goal": "Show a three-minute countdown on the lobby screen",
+     "change": { "kind": "countdown", "label": "Service starts in", "seconds": 180 }
+   }
+   ```
+
+   Other change types are `{"kind":"overlay","html":"<svg>…</svg>"}` and
+   `{"kind":"stream_font_size","fontSize":44}` for the stream lower third.
+   Automatic sizing can still shrink the text below the requested size.
+   For arbitrary HTML, the check confirms that the sandboxed frame loaded.
+   The operator reviews the design and content in the preview.
+3. Ask the operator to open the named portal and approve the preview.
+   `get_live_change_status` with its ID reports the checks and approval.
+4. Call `apply_live_change` with that ID. Report success only after
+   `get_live_change_status` returns `confirmed`.
+5. Call `rollback_live_change` with the ID or use **Undo** in the control panel.
+   The ID works after reconnecting to MCP. Use the target context to recover
+   recent portal IDs by name. Unapplied previews expire after five minutes.
+   Countdown portals close when their timer reaches zero. Other applied changes
+   expire after 15 minutes by default. A caller can specify 1–60 minutes.
+   Turning off the experiment or restarting Selah clears active changes.
+
+
 ## Background Media
 
 ### POST /api/media/backgrounds

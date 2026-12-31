@@ -1,7 +1,9 @@
+import LiveChangeGraphic from '../components/LiveChangeGraphic';
+import { isPreviewOutput, useLiveChange } from '../hooks/useLiveChange';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLyricsState, useOutputState, useOutputSettingsByKey, usePerformanceSettings, useFreeNotesEnabled, useShowControlState, useTickerState } from '../hooks/useStoreSelectors';
-import useLyricsStore from '../context/LyricsStore';
+import useLyricsStore, { defaultOutput1Settings } from '../context/LyricsStore';
 import TickerOverlay from '../components/outputs/TickerOverlay';
 import { resolveTickerForOutput } from '../../shared/showControl.js';
 import useSocket from '../hooks/useSocket';
@@ -28,29 +30,43 @@ import {
   getStreamBandReferenceFontSize,
 } from '../utils/streamBand.js';
 
-const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
+const RegularOutput = ({ outputKey = 'output1', displayName = 'Output', preview, previewChange, previewState = 'LIVE' }) => {
   logger.info('RegularOutput mounted', { outputKey, displayName });
-  const { socket, isConnected, connectionStatus, isAuthenticated, emitStyleUpdate, emitOutputMetrics } = useSocket(outputKey, 'output1');
-  const { lyrics, selectedLine, lyricsFileName, bibleVersion, songMetadata, setLyrics, setLyricsFileName, selectLine } = useLyricsState();
+  const { socket, isConnected, connectionStatus, isAuthenticated, emitStyleUpdate, emitOutputMetrics } = useSocket(outputKey, 'output1', !preview);
+  const storedLyrics = useLyricsState();
+  const { lyrics, selectedLine, lyricsFileName, bibleVersion, songMetadata, setLyrics, setLyricsFileName, selectLine } = preview
+    ? { ...storedLyrics, lyrics: [preview.line], selectedLine: 0, lyricsFileName: preview.fileName, bibleVersion: preview.version, songMetadata: null }
+    : storedLyrics;
   const { isOutputOn, setIsOutputOn } = useOutputState();
   const { showState } = useShowControlState();
   const { tickerQueue, tickerActiveId } = useTickerState();
-  const { settings: outputSettings, updateSettings: updateOutputSettings, enabled: outputEnabled } = useOutputSettingsByKey(outputKey);
+  const { settings, updateSettings, enabled: outputEnabled } = useOutputSettingsByKey(outputKey);
+  const isPreviewMode = isPreviewOutput();
+  const isLive = preview ? previewState === 'LIVE' : isOutputOn && outputEnabled && showState === 'LIVE';
+  const activeChange = useLiveChange(socket, outputKey, !preview && !isPreviewMode && window === window.top, isLive);
+  const liveChange = preview ? (isLive ? previewChange : null) : activeChange;
+  const baseSettings = preview ? { ...defaultOutput1Settings, ...preview.settings } : settings;
+  const requestedFontSize = liveChange?.patch.kind === 'stream_font_size' ? liveChange.patch.fontSize : null;
+  const outputSettings = requestedFontSize === null ? baseSettings : {
+    ...baseSettings,
+    fontSize: requestedFontSize,
+    minFontSize: Math.min(baseSettings.minFontSize ?? 20, requestedFontSize),
+    maxFontSize: Math.min(baseSettings.maxFontSize ?? requestedFontSize, requestedFontSize),
+  };
+  const updateOutputSettings = preview ? undefined : updateSettings;
   const { settings: performanceSettings } = usePerformanceSettings();
 
   useEffect(() => {
     ensureFontLoaded(outputSettings.fontStyle).catch(() => { });
   }, [outputSettings.fontStyle]);
 
-  const isPreviewMode = new URLSearchParams(window.location.search).get('preview') === 'true';
-
   const stateRequestTimeoutRef = useRef(null);
   const pendingStateRequestRef = useRef(false);
 
-  const [contentMode, setContentMode] = useState('song');
+  const [contentMode, setContentMode] = useState(preview?.mode || 'song');
   // Linked-translation companion for dual-translation parallel display.
   // Null = single-translation; every other path ignores it.
-  const [parallelBible, setParallelBible] = useState(null);
+  const [parallelBible, setParallelBible] = useState(() => sanitizeParallelPayload(preview?.parallel));
   const [adjustedFontSize, setAdjustedFontSize] = useState(null);
   const [bandFittedSignature, setBandFittedSignature] = useState('');
   const [bandResizeVersion, setBandResizeVersion] = useState(0);
@@ -542,10 +558,10 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
   const effectiveLyricsPosition = positionJustifyMap[lyricsPosition] ? lyricsPosition : 'lower';
   const justifyContent = positionJustifyMap[effectiveLyricsPosition] || 'flex-end';
 
-  const isOutputActive = isPreviewMode || Boolean(isOutputOn && outputEnabled);
+  const isOutputActive = Boolean(preview) || isPreviewMode || Boolean(isOutputOn && outputEnabled);
   // Explicit show-control machine (feature #18). Lyrics render only in LIVE;
   // CLEAR keeps the background, BLACKOUT is full black, LOGO is the house slide.
-  const activeShowState = String(showState || 'LIVE').toUpperCase();
+  const activeShowState = String((preview ? previewState : showState) || 'LIVE').toUpperCase();
   const isBlackout = !isPreviewMode && activeShowState === 'BLACKOUT';
   const isLogoSlide = !isPreviewMode && activeShowState === 'LOGO';
   const isCleared = !isPreviewMode && activeShowState === 'CLEAR';
@@ -779,7 +795,7 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
       setBandFittedSignature(bandFitSignature);
       if (autosizerActiveRef.current) {
         autosizerActiveRef.current = false;
-        updateOutputSettings({ autosizerActive: false });
+        updateOutputSettings?.({ autosizerActive: false });
       }
 
       if (emitOutputMetrics && isConnected && isAuthenticated) {
@@ -846,7 +862,7 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
 
       if (autosizerActiveRef.current !== autosizerActive) {
         autosizerActiveRef.current = autosizerActive;
-        updateOutputSettings({ autosizerActive });
+        updateOutputSettings?.({ autosizerActive });
       }
 
       if (maxLinesEnabled && emitOutputMetrics && isConnected && isAuthenticated) {
@@ -1031,7 +1047,7 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
     });
     const bandTextStyle = {
       fontFamily: fontStyle,
-      fontSize: isNoteMode ? `${noteBaseFontSize}px` : `${adjustedFontSize ?? fontSize}px`,
+      fontSize: `${isNoteMode ? noteBaseFontSize : adjustedFontSize ?? fontSize}px`,
       fontWeight: bold ? 'bold' : 'normal',
       fontStyle: italic ? 'italic' : 'normal',
       textDecoration: underline ? 'underline' : 'none',
@@ -1088,7 +1104,7 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
                   overflow: 'hidden',
                 }}
               >
-                <div ref={textContainerRef} style={bandTextStyle}>
+                <div ref={textContainerRef} data-live-change-text={true} data-fit-pending={fitPending} style={bandTextStyle}>
                   {renderContent()}
                 </div>
                 {bibleReferenceDisplay && (
@@ -1122,8 +1138,12 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
     );
   };
 
+  const overlay = isOutputActive && activeShowState === 'LIVE' && (
+    <LiveChangeGraphic key={liveChange?.id} change={liveChange} />
+  );
+
   if (streamBandActive) {
-    return renderStreamBand();
+    return <>{renderStreamBand()}{overlay}</>;
   }
 
   return (
@@ -1134,6 +1154,7 @@ const RegularOutput = ({ outputKey = 'output1', displayName = 'Output' }) => {
         backgroundColor: fullScreenBackgroundColorValue,
       }}
     >
+      {overlay}
       {renderMotionBackground()}
       {isBlackout && (
         <div data-testid="show-blackout" className="absolute inset-0 z-40 bg-black" aria-label="Blackout" />

@@ -85,6 +85,7 @@ export function extractAppConfigFromStores() {
     experimental: {
       freeNotesEnabled: Boolean(lyrics.freeNotesEnabled),
       schedulerEnabled: Boolean(lyrics.schedulerEnabled),
+      liveChangesEnabled: Boolean(lyrics.liveChangesEnabled),
       bibleVerseEditorEnabled: Boolean(lyrics.bibleVerseEditorEnabled),
       bibleTextScopeEnabled: Boolean(lyrics.bibleTextScopeEnabled),
     },
@@ -187,6 +188,7 @@ export function applyAppConfigPatchToStores(rawPatch) {
     if (patch.experimental) {
       const e = patch.experimental;
       if ('freeNotesEnabled' in e) lyrics.setFreeNotesEnabled?.(e.freeNotesEnabled);
+      if ('liveChangesEnabled' in e) useLyricsStore.setState({ liveChangesEnabled: e.liveChangesEnabled });
       if ('schedulerEnabled' in e) lyrics.setSchedulerEnabled?.(e.schedulerEnabled);
       if ('bibleVerseEditorEnabled' in e) lyrics.setBibleVerseEditorEnabled?.(e.bibleVerseEditorEnabled);
       if ('bibleTextScopeEnabled' in e) lyrics.setBibleTextScopeEnabled?.(e.bibleTextScopeEnabled);

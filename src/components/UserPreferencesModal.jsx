@@ -1201,6 +1201,7 @@ const ModeTemplatesSection = ({ darkMode }) => {
 };
 
 const ExperimentalSection = ({ darkMode }) => {
+  const liveChangesEnabled = useLyricsStore((state) => state.liveChangesEnabled);
   const { enabled: freeNotesEnabled, setEnabled: setFreeNotesEnabled } = useFreeNotesEnabled();
   const { enabled: schedulerEnabled, setEnabled: setSchedulerEnabled } = useSchedulerEnabled();
   const { enabled: bibleVerseEditorEnabled, setEnabled: setBibleVerseEditorEnabled } = useBibleVerseEditorEnabled();
@@ -1608,6 +1609,14 @@ const ExperimentalSection = ({ darkMode }) => {
             </div>
           </div>
         )}
+      </div>
+
+      <div className={`flex items-start justify-between gap-4 rounded-xl border p-5 ${darkMode ? 'border-gray-800 bg-gray-900/50' : 'border-gray-200 bg-white'}`}>
+        <div>
+          <p className="text-sm font-semibold">Live Changes</p>
+          <p className="mt-1 text-xs opacity-75">Preview, approve, and undo temporary graphics and display fixes proposed over MCP.</p>
+        </div>
+        <Switch checked={liveChangesEnabled} onCheckedChange={(enabled) => useLyricsStore.setState({ liveChangesEnabled: enabled })} aria-label="Toggle Live Changes" />
       </div>
 
       {/* Service Scheduler (run-sheet clock) */}

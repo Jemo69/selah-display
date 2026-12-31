@@ -11,7 +11,7 @@ const log = createLogger('Socket');
 
 const LONG_BACKOFF_WARNING_MS = 4000;
 
-const useSocket = (role = 'output', authRole = null) => {
+const useSocket = (role = 'output', authRole = null, enabled = true) => {
   const socketRef = useRef(null);
   const reconnectTimeoutRef = useRef(null);
   const heartbeatIntervalRef = useRef(null);
@@ -208,12 +208,13 @@ const useSocket = (role = 'output', authRole = null) => {
 
       await cleanupSocket();
 
+      const purpose = role === 'output' ? 'output1' : role;
       const socketOptions = {
         transports: ['polling', 'websocket'],
         timeout: 15000,
         reconnection: false,
         forceNew: true,
-        auth: { token },
+        auth: { token, purpose },
       };
 
       socketRef.current = io(socketUrl, socketOptions);
@@ -237,7 +238,7 @@ const useSocket = (role = 'output', authRole = null) => {
           handleAuthError,
           // Feature #03: the output surface this socket renders (output key,
           // including custom_* ids). The server heartbeat registry tracks it.
-          purpose: role === 'output' ? 'output1' : role,
+          purpose,
         });
       }
 
@@ -339,6 +340,7 @@ const useSocket = (role = 'output', authRole = null) => {
   }, [clearBackoffWarning]);
 
   useEffect(() => {
+    if (!enabled) return;
     const staggerDelay = role === 'control' ? 0 : role === 'output1' ? 150 : 300;
 
     const startConnection = setTimeout(() => {
@@ -362,7 +364,7 @@ const useSocket = (role = 'output', authRole = null) => {
         logDebug(`Socket cleanup completed for ${clientId}`);
       });
     };
-  }, [connectSocket, stopHeartbeat, clientId, role, cleanupSocket]);
+  }, [connectSocket, stopHeartbeat, clientId, role, cleanupSocket, enabled]);
 
   const createEmitFunction = useCallback((eventName) => {
     return (...args) => {

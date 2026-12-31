@@ -23,9 +23,13 @@ import {
 import createServerLogger from './logger.js';
 import { logServiceVerse } from './serviceVerseLog.js';
 import { scheduler, startScheduleTickLoop } from './realtime/timerScheduler.js';
+import { createLiveChanges } from './realtime/liveChanges.js';
 import { outputPresence } from './realtime/outputPresence.js';
 import {
   CLEARABLE_KEYS,
+  defaultOutput1Settings,
+  defaultOutput2Settings,
+  defaultStreamSettings,
   stripRuntimeSettings,
   resolveTemplateForOutput,
   resolveTemplateById,
@@ -320,6 +324,7 @@ export function updateAppConfigInternal(rawPatch, { source = 'api', strict = tru
     };
   }
   currentAppConfig = mergeAppConfig(currentAppConfig, cleanPatch);
+  if (cleanPatch.experimental?.liveChangesEnabled === false) liveChanges.disable();
   currentAppConfigUpdatedAt = Date.now();
   const snapshot = getAppConfigSnapshot();
   if (ioInstance) {
@@ -404,6 +409,25 @@ export function getOutputSettingsSnapshot(outputKey = 'all') {
     ...mapEntry(match),
   };
 }
+
+export const liveChanges = createLiveChanges((target) => {
+  if (!isValidOutputKey(target)) throw new Error('Supply a valid output key.');
+  const output = getOutputSettingsSnapshot(target);
+  const defaults = { output1: defaultOutput1Settings, output2: defaultOutput2Settings, stream: defaultStreamSettings };
+  const slides = currentBibleParallel?.slides;
+  const companion = slides?.length
+    ? { ...currentBibleParallel, slides: [slides[Math.min(currentSelectedLine ?? 0, slides.length - 1)]] }
+    : currentBibleParallel;
+  return {
+    ...output,
+    settings: stripRuntimeSettings({ ...defaults[target], ...output.settings }),
+    line: currentLyrics[currentSelectedLine] ?? null,
+    fileName: currentLyricsFileName || '',
+    mode: currentContentMode,
+    version: currentBibleVersion,
+    parallel: companion,
+  };
+});
 
 export function updateOutputSettingsInternal(outputKey, rawSettings) {
   if (!isValidOutputKey(outputKey)) {
@@ -1175,6 +1199,11 @@ export default function registerSocketEvents(io, { hasPermission }) {
   };
   io.on('connection', (socket) => {
     const { clientType, deviceId, sessionId } = socket.userData;
+    liveChanges.register(socket, {
+      canRead: hasPermission(socket, 'lyrics:read'),
+      isOperator: clientType === 'desktop' && hasPermission(socket, 'admin:full'),
+      rendererTarget: () => outputPresence.list().find((entry) => entry.id === socket.id)?.outputKey,
+    });
     let initialStateSent = false;
     log.info(`Authenticated user connected: ${clientType} (${deviceId}) - Socket: ${socket.id}`);
 
@@ -1714,6 +1743,7 @@ export default function registerSocketEvents(io, { hasPermission }) {
       const cleanPatch = sanitizeAppConfigPatch(incoming, currentAppConfig, { strict: false });
       if (Object.keys(cleanPatch).length === 0) return;
       currentAppConfig = mergeAppConfig(currentAppConfig, cleanPatch);
+      if (cleanPatch.experimental?.liveChangesEnabled === false) liveChanges.disable();
       currentAppConfigUpdatedAt = Date.now();
       notifySessionStateChanged();
     });

@@ -1,3 +1,5 @@
+import LiveChangeGraphic from '../components/LiveChangeGraphic';
+import { isPreviewOutput, useLiveChange } from '../hooks/useLiveChange';
 import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { motion } from 'framer-motion';
 import { useLyricsState, useOutputState, useOutputSettingsByKey, useSetlistState, usePerformanceSettings, useFreeNotesEnabled, useShowControlState, useTickerState } from '../hooks/useStoreSelectors';
@@ -15,7 +17,7 @@ import { resolveBackendUrl } from '../utils/network';
 const logger = createLogger('StageOutput');
 import { calculateOptimalFontSize } from '../utils/maxLinesCalculator';
 import { ChevronRight } from 'lucide-react';
-import useLyricsStore from '../context/LyricsStore';
+import useLyricsStore, { defaultStageSettings } from '../context/LyricsStore';
 import { ensureFontLoaded } from '../utils/fontLoader';
 import MarkdownNoteRenderer from '../components/FreeNote/MarkdownNoteRenderer';
 import ChordChartView from '../components/Stage/ChordChartView';
@@ -38,18 +40,26 @@ if (typeof document !== 'undefined') {
     document.head.appendChild(style);
 }
 
-const StageOutput = ({ outputKey = 'stage', displayName = 'Stage' }) => {
+const StageOutput = ({ outputKey = 'stage', displayName = 'Stage', preview, previewChange, previewState = 'LIVE' }) => {
     logger.info('StageOutput mounted', { outputKey, displayName });
-    const [contentMode, setContentMode] = useState('song');
+    const [contentMode, setContentMode] = useState(preview?.mode || 'song');
     // Linked-translation companion for dual-translation parallel display.
     // Null = single-translation; every other path ignores it.
-    const [parallelBible, setParallelBible] = useState(null);
-    const { socket, isConnected, connectionStatus, isAuthenticated } = useSocket(outputKey, 'stage');
-    const { lyrics, selectedLine, lyricsFileName, bibleVersion, setLyrics, selectLine, chordChart, setChordChart } = useLyricsState();
+    const [parallelBible, setParallelBible] = useState(() => sanitizeParallelPayload(preview?.parallel));
+    const { socket, isConnected, connectionStatus, isAuthenticated } = useSocket(outputKey, 'stage', !preview);
+    const storedLyrics = useLyricsState();
+    const { lyrics, selectedLine, lyricsFileName, bibleVersion, setLyrics, selectLine, chordChart, setChordChart } = preview
+        ? { ...storedLyrics, lyrics: [preview.line], selectedLine: 0, lyricsFileName: preview.fileName, bibleVersion: preview.version, chordChart: null }
+        : storedLyrics;
     const { isOutputOn, setIsOutputOn } = useOutputState();
     const { showState } = useShowControlState();
     const { tickerQueue, tickerActiveId } = useTickerState();
-    const { settings: stageSettings, enabled: stageEnabled } = useOutputSettingsByKey(outputKey);
+    const { settings, enabled: stageEnabled } = useOutputSettingsByKey(outputKey);
+    const stageSettings = preview ? { ...defaultStageSettings, ...preview.settings } : settings;
+    const previewMode = isPreviewOutput();
+    const activeChange = useLiveChange(socket, outputKey, !preview && !previewMode && window === window.top,
+        isOutputOn && stageEnabled && showState === 'LIVE');
+    const liveChange = preview ? previewChange : activeChange;
     const { setlistFiles } = useSetlistState();
     const { settings: performanceSettings } = usePerformanceSettings();
 
@@ -610,7 +620,7 @@ const StageOutput = ({ outputKey = 'stage', displayName = 'Stage' }) => {
     // Explicit show-control machine (feature #18): stage mirrors the room —
     // CLEAR hides lines but keeps the stage readable chrome, BLACKOUT is full
     // black, LOGO is the house slide.
-    const activeShowState = String(showState || 'LIVE').toUpperCase();
+    const activeShowState = String((preview ? previewState : showState) || 'LIVE').toUpperCase();
     const isStageBlackout = activeShowState === 'BLACKOUT';
     const isStageLogo = activeShowState === 'LOGO';
     const isStageCleared = activeShowState === 'CLEAR';
@@ -627,7 +637,7 @@ const StageOutput = ({ outputKey = 'stage', displayName = 'Stage' }) => {
     const bibleReferenceText = bibleReferenceTextMemo;
     const bibleReferenceDisplay = useMemo(() => (showBibleVersion ? formatBibleReference(bibleReferenceText, bibleVersion) : bibleReferenceText), [showBibleVersion, bibleReferenceText, bibleVersion]);
     const isCurrentLineLong = stageDisplayLine.length > 65;
-    const isVisible = Boolean(isOutputOn && stageEnabled && currentLine !== null && lyrics.length > 0 && !isStageBlackout && !isStageLogo && !isStageCleared);
+    const isVisible = Boolean((preview || (isOutputOn && stageEnabled)) && currentLine !== null && lyrics.length > 0 && !isStageBlackout && !isStageLogo && !isStageCleared);
     const showWaitingForLyrics = Boolean(stageSettings.showWaitingForLyrics) && !isStageBlackout && !isStageLogo;
     const activeTicker = !isStageBlackout && !isStageLogo ? resolveTickerForOutput(tickerQueue, tickerActiveId, outputKey) : null;
 
@@ -956,6 +966,9 @@ const StageOutput = ({ outputKey = 'stage', displayName = 'Stage' }) => {
                 fontFamily: fontStyle,
             }}
         >
+            {(preview || (isOutputOn && stageEnabled)) && activeShowState === 'LIVE' && (
+                <LiveChangeGraphic key={liveChange?.id} change={liveChange} />
+            )}
             {isStageBlackout && (
                 <div data-testid="show-blackout" className="absolute inset-0 z-40 bg-black" aria-label="Blackout" />
             )}
