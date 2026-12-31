@@ -77,6 +77,15 @@ describe('server/mcpCore JSON-RPC protocol', () => {
     expect(promptsRes.result.prompts.length).toBeGreaterThanOrEqual(3);
   });
 
+  it('requires explicitly enabling Live Changes before accepting proposals', async () => {
+    const blocked = await handleMcpMessage({
+      jsonrpc: '2.0', id: 9, method: 'tools/call',
+      params: { name: 'get_live_change_context', arguments: { target: 'stream' } },
+    });
+    expect(blocked.result.isError).toBe(true);
+    expect(blocked.result.content[0].text).toMatch(/Experimental Features/);
+  });
+
   it('updates and resets app config and output settings via tools/call', async () => {
     const update = await handleMcpMessage({
       jsonrpc: '2.0',

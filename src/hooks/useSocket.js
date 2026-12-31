@@ -208,12 +208,13 @@ const useSocket = (role = 'output', authRole = null, enabled = true) => {
 
       await cleanupSocket();
 
+      const purpose = role === 'output' ? 'output1' : role;
       const socketOptions = {
         transports: ['polling', 'websocket'],
         timeout: 15000,
         reconnection: false,
         forceNew: true,
-        auth: { token },
+        auth: { token, purpose },
       };
 
       socketRef.current = io(socketUrl, socketOptions);
@@ -237,7 +238,7 @@ const useSocket = (role = 'output', authRole = null, enabled = true) => {
           handleAuthError,
           // Feature #03: the output surface this socket renders (output key,
           // including custom_* ids). The server heartbeat registry tracks it.
-          purpose: role === 'output' ? 'output1' : role,
+          purpose,
         });
       }
 

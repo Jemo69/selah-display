@@ -163,10 +163,10 @@ export function createLiveChanges(readTarget) {
       const targets = clients(record.target);
       if (!targets.length) throw new Error('No live renderer is connected for this output.');
       if (active(record.target)) throw new Error('Undo the active live change on this output first.');
-      record.endsAt = patch.kind === 'countdown' ? Date.now() + patch.seconds * 1000 : undefined;
       record.awaiting = new Set(targets.map(([socket]) => socket));
       record.acknowledged = new Set();
-      expire(record, record.minutes * 60_000);
+      expire(record, patch.kind === 'countdown' ? patch.seconds * 1000 : record.minutes * 60_000);
+      record.endsAt = patch.kind === 'countdown' ? record.expiresAt : undefined;
       awaitConfirmation(record);
       for (const [socket] of targets) socket.emit('liveChangeUpdate', payload(record));
       publish();

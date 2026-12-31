@@ -97,6 +97,8 @@ describe('temporary live display changes', () => {
     expect(changes.status(id).state).toBe('applying');
     late.emit('liveChangeRendered', { id, ok: true });
     expect(changes.status(id).confirmation.renderers).toBe(2);
+    late.emit('disconnect');
+    expect(changes.status(id).confirmation.renderers).toBe(1);
 
     const rejected = connect(changes, 'output1', 'stream');
     rejected.emit('liveChangeRenderer', view('stream'));
@@ -113,7 +115,11 @@ describe('temporary live display changes', () => {
     approval(id);
     changes.apply(id);
     const [{ endsAt, expiresAt }] = receive.mock.calls[0];
-    expect(expiresAt).toBeGreaterThanOrEqual(endsAt);
+    expect(expiresAt).toBe(endsAt);
+    stream.emit('liveChangeRendered', { id, ok: true });
+    vi.advanceTimersByTime(1800 * 1000);
+    expect(changes.status(id).state).toBe('expired');
+    expect(receive).toHaveBeenLastCalledWith(null);
   });
 
   it('rejects a stale font preview without updating the renderer', () => {
@@ -133,10 +139,13 @@ describe('temporary live display changes', () => {
     expect(() => changes.apply(id)).toThrow('LIVE');
     display.showState = 'LIVE';
     const handler = vi.fn();
+    const notice = vi.fn();
     stream.on('liveChangeUpdate', handler);
+    operator.on('liveChangeEnded', notice);
     changes.apply(id);
     vi.advanceTimersByTime(8001);
     expect(changes.status(id).state).toBe('failed');
+    expect(notice).toHaveBeenCalledWith(expect.objectContaining({ id, name: 'Service portal' }));
     expect(handler).toHaveBeenLastCalledWith(null);
     expect(display.showState).toBe('LIVE');
   });

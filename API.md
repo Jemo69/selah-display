@@ -504,8 +504,8 @@ the desktop control panel. It is off by default.
 5. Call `rollback_live_change` with the ID or use **Undo** in the control panel.
    The ID works after reconnecting to MCP. Use the target context to recover
    recent portal IDs by name. Unapplied previews expire after five minutes.
-   Applied changes expire after 15 minutes by default,
-   or when a longer countdown ends. A caller can specify 1–60 minutes.
+   Countdown portals close when their timer reaches zero. Other applied changes
+   expire after 15 minutes by default. A caller can specify 1–60 minutes.
    Turning off the experiment or restarting Selah clears active changes.
 
 
