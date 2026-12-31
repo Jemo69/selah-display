@@ -1,8 +1,8 @@
 import React, { useRef, useEffect, useCallback, useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { RefreshCw, FolderOpen, FileText, FilePlusCorner, Edit, ListMusic, Globe, Plus, Info, FileMusic, Play, ChevronDown, ChevronUp, Square, Sparkles, Volume2, VolumeX, Moon, Sun, Settings, BookText, BookOpen, Database, MoreHorizontal, PanelLeftClose, PanelLeftOpen, GripVertical, Maximize2, Minimize2, Trash2, AlertTriangle, X, Monitor, HeartPulse, GraduationCap } from 'lucide-react';
+import { RefreshCw, FolderOpen, FileText, FilePlusCorner, Edit, ListMusic, CalendarClock, Globe, Plus, Info, FileMusic, Play, ChevronDown, ChevronUp, Square, Sparkles, Volume2, VolumeX, Moon, Sun, Settings, BookText, BookOpen, Database, MoreHorizontal, PanelLeftClose, PanelLeftOpen, GripVertical, Maximize2, Minimize2, Trash2, AlertTriangle, X, Monitor, HeartPulse, GraduationCap } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import { useLyricsState, useOutputState, useOutputAutomationState, useOutput1Settings, useOutput2Settings, useStageSettings, useDarkModeState, useSetlistState, useIsDesktopApp, useAutoplaySettings, useIntelligentAutoplayState, useOutputRegistry, useSidebarState, useSettingsState, useHeaderState, useFreeNotesEnabled, useBibleVerseEditorEnabled, useShowControlState, useTickerState } from '../hooks/useStoreSelectors';
+import { useLyricsState, useOutputState, useOutputAutomationState, useOutput1Settings, useOutput2Settings, useStageSettings, useDarkModeState, useSetlistState, useIsDesktopApp, useAutoplaySettings, useIntelligentAutoplayState, useOutputRegistry, useSidebarState, useSettingsState, useHeaderState, useFreeNotesEnabled, useBibleVerseEditorEnabled, useShowControlState, useTickerState, useSchedulerEnabled } from '../hooks/useStoreSelectors';
 import { useControlSocket } from '../context/ControlSocketProvider';
 import { createLogger } from '../utils/logger.js';
 import { openLyricsFileThroughNavigator } from '../utils/fileNavigatorEvents';
@@ -107,6 +107,8 @@ const LyricDisplayApp = () => {
     const { settingsCollapsed, setSettingsCollapsed } = useSettingsState();
     const { headerCompact, setHeaderCompact } = useHeaderState();
     const [sidebarOverflowOpen, setSidebarOverflowOpen] = useState(false);
+    const { enabled: schedulerEnabled } = useSchedulerEnabled();
+    const [scheduleOpen, setScheduleOpen] = useState(false);
     const [isResizing, setIsResizing] = useState(false);
 
     const startResizing = useCallback((e) => {
@@ -1402,6 +1404,20 @@ const LyricDisplayApp = () => {
                                     </button>
                                 </Tooltip>
 
+                                {schedulerEnabled && (
+                                    <Tooltip content={<span>Open the service run-sheet clock (beta)</span>} side="bottom">
+                                        <button
+                                            className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-secondary"
+                                            onClick={() => setScheduleOpen((v) => !v)}
+                                            aria-expanded={scheduleOpen}
+                                            aria-controls="service-schedule-panel"
+                                        >
+                                            <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                                            <span>Schedule</span>
+                                        </button>
+                                    </Tooltip>
+                                )}
+
                                 <Tooltip content="Force refresh all output displays with current state" side="bottom">
                                     <button
                                         disabled={!isConnected || !isAuthenticated || !ready}
@@ -2059,7 +2075,7 @@ const LyricDisplayApp = () => {
 
                 {/* Service run-sheet clock (feature #01, beta) — self-gated by preference */}
                 <LazyBoundary>
-                    <SchedulePanel darkMode={!!darkMode} />
+                    <SchedulePanel darkMode={!!darkMode} open={scheduleOpen} onOpenChange={setScheduleOpen} />
                 </LazyBoundary>
 
                 {/* Online Bible Search & Import Modal (conditionally mounted
