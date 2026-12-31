@@ -66,6 +66,29 @@ describe('temporary live display changes', () => {
     expect(changes.context('stream').fontSize).toBe(96);
   });
 
+  it('hides and shows a confirmed change for its renderers without rolling it back', () => {
+    const id = propose();
+    approval(id);
+    changes.apply(id);
+    stream.emit('liveChangeRendered', { id, ok: true });
+    expect(changes.status(id).state).toBe('confirmed');
+
+    const seen = vi.fn();
+    stream.on('liveChangeUpdate', seen);
+    expect(changes.toggle(id).hidden).toBe(true);
+    expect(seen).toHaveBeenLastCalledWith(expect.objectContaining({ id, hidden: true }));
+    expect(changes.status(id).state).toBe('confirmed');
+
+    expect(changes.toggle(id).hidden).toBe(false);
+    expect(seen).toHaveBeenLastCalledWith(expect.objectContaining({ id, hidden: false }));
+
+    const previewId = propose({ kind: 'countdown', label: 'Later', seconds: 120 });
+    expect(() => changes.toggle(previewId)).toThrow(/confirmed/);
+
+    operator.emit('liveChangeToggle', { id });
+    expect(changes.status(id).hidden).toBe(true);
+  });
+
   it('ignores a registration for another output and unregisters on leave', () => {
     otherOutput.emit('liveChangeRenderer', view('stream'));
     expect(changes.context('stream').connectedRenderers).toHaveLength(1);

@@ -20,6 +20,7 @@ function Countdown({ label, endsAt, size = 48 }) {
 }
 
 export default function LiveChangeGraphic({ change }) {
+  if (change?.hidden) return null;
   if (change?.patch.kind === 'overlay') {
     return <ProjectedOverlay html={change.patch.html} reportLoad />;
   }
