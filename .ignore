@@ -1,0 +1,31 @@
+# Generated dependencies, builds, and local caches
+node_modules/
+server/node_modules/
+dist/
+out/
+build/
+.speech-smoke/
+uploads/
+
+# Non-source trees, screenshots, archives, and separate projects
+.workspace/
+shots/
+typescript-port/
+_minus_/
+lyricdisplay-ndi/
+
+# Flutter/mobile generated artifacts
+mobile/build/
+mobile/.dart_tool/
+mobile/android/.gradle/
+mobile/android/.kotlin/
+mobile/ios/Pods/
+
+# Lockfiles and large binary/model/media blobs
+*.lock
+package-lock.json
+*.bin
+*.onnx
+*.gguf
+*.ggml
+*.safetensors
