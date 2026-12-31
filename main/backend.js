@@ -4,6 +4,7 @@ import { resolveProductionPath } from './paths.js';
 import { backendBaseUrl } from './utils.js';
 import { app } from 'electron';
 import createMainLogger from './logger.js';
+import { handleUpdateRequest } from './updaterBridge.js';
 
 const log = createMainLogger('Backend');
 
@@ -49,6 +50,7 @@ export function startBackend() {
       env: {
         ...process.env,
         NODE_ENV: app.isPackaged ? 'production' : 'development',
+        SELAH_BACKEND_IPC: '1',
         SELAH_DATA_DIR: backendDataDir,
         // One log set for the whole app: main/logger.js and
         // main/diagnosticsLog.js write here, and the server's logger and
@@ -97,6 +99,16 @@ export function startBackend() {
     });
 
     backendProcess.on('message', async (msg) => {
+      if (msg?.selah === 'update-request') {
+        handleUpdateRequest(msg.action, msg.payload)
+          .then((result) => {
+            try { backendProcess?.send({ selah: 'update-reply', id: msg.id, ok: true, result }); } catch { }
+          })
+          .catch((error) => {
+            try { backendProcess?.send({ selah: 'update-reply', id: msg.id, ok: false, error: error?.message || String(error) }); } catch { }
+          });
+        return;
+      }
       if (msg?.status === 'error' && msg?.error === 'EADDRINUSE' && !isResolved) {
         log.error(`Backend failed: Port ${msg.port} is already in use`);
         isResolved = true;

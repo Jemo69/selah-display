@@ -608,3 +608,30 @@ describe('MCP self-approve policy', () => {
     expect(unknown.result.content[0].text).toMatch(/Unknown live change ID/);
   });
 });
+
+describe('app update over MCP', () => {
+  beforeEach(() => {
+    resetAppConfigSectionInternal('all');
+  });
+
+  it('lists the update tools and refuses outside the desktop app process', async () => {
+    const tools = (await handleMcpMessage({ jsonrpc: '2.0', id: 80, method: 'tools/list' })).result.tools;
+    const names = tools.map((tool) => tool.name);
+    expect(names).toContain('get_app_update');
+    expect(names).toContain('install_app_update');
+
+    const check = await handleMcpMessage({
+      jsonrpc: '2.0', id: 81, method: 'tools/call',
+      params: { name: 'get_app_update', arguments: {} },
+    });
+    expect(check.result.isError).toBe(true);
+    expect(check.result.content[0].text).toMatch(/running Selah desktop app/);
+
+    const noConfirm = await handleMcpMessage({
+      jsonrpc: '2.0', id: 82, method: 'tools/call',
+      params: { name: 'install_app_update', arguments: {} },
+    });
+    expect(noConfirm.result.isError).toBe(true);
+    expect(noConfirm.result.content[0].text).toMatch(/confirm: true/);
+  });
+});

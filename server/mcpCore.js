@@ -32,6 +32,7 @@ import {
   clearTickerInternal,
 } from './events.js';
 import { getActiveBible, getAllBibles, getActiveBibleId } from './bibleManager.js';
+import { requestUpdate } from './updateBridge.js';
 import { TICKER_MAX_TEXT_LENGTH, normalizeTickerTarget, hasVisibleTickerText } from '../shared/showControl.js';
 import {
   callMcpExtensionTool,
@@ -358,6 +359,34 @@ export const MCP_TOOLS = [
       'client clocks can drift from the server.',
     annotations: { readOnlyHint: true, idempotentHint: true },
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'get_app_update',
+    title: 'Check App Update',
+    description:
+      'Check the Selah update channel: current version, whether a newer build is available, ' +
+      'and whether it has downloaded. Read-only; answers from memory while a download runs.',
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'install_app_update',
+    title: 'Install App Update',
+    description:
+      'Download and install an available Selah update, then restart the app. Requires confirm: true. ' +
+      'The first call starts the download and returns status "downloading"; poll get_app_update until ' +
+      'downloaded is true, then call again to install and restart. Refuses while the show state is ' +
+      'LIVE unless force: true.',
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        confirm: { type: 'boolean', description: 'Must be true to install the update and restart Selah.' },
+        force: { type: 'boolean', description: 'Install even though the show state is LIVE (restarts mid-service).' },
+      },
+      required: ['confirm'],
+      additionalProperties: false,
+    },
   },
   {
     name: 'get_status',
@@ -715,6 +744,21 @@ export async function executeMcpTool(name, args = {}, context = {}) {
         timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         utcOffsetMinutes: -now.getTimezoneOffset(),
       };
+    }
+
+    case 'get_app_update': {
+      return requestUpdate('check');
+    }
+
+    case 'install_app_update': {
+      if (args?.confirm !== true) {
+        throw new Error('Pass confirm: true to install an update and restart Selah.');
+      }
+      const { showState } = getStatus();
+      if (showState === 'LIVE' && args?.force !== true) {
+        throw new Error('The show state is LIVE; installing restarts Selah mid-service. Set it to CLEAR first (set_show_state), or pass force: true.');
+      }
+      return requestUpdate('install', { confirm: true });
     }
 
     case 'get_status': {
