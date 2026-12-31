@@ -11,7 +11,7 @@ const log = createLogger('Socket');
 
 const LONG_BACKOFF_WARNING_MS = 4000;
 
-const useSocket = (role = 'output', authRole = null) => {
+const useSocket = (role = 'output', authRole = null, enabled = true) => {
   const socketRef = useRef(null);
   const reconnectTimeoutRef = useRef(null);
   const heartbeatIntervalRef = useRef(null);
@@ -339,6 +339,7 @@ const useSocket = (role = 'output', authRole = null) => {
   }, [clearBackoffWarning]);
 
   useEffect(() => {
+    if (!enabled) return;
     const staggerDelay = role === 'control' ? 0 : role === 'output1' ? 150 : 300;
 
     const startConnection = setTimeout(() => {
@@ -362,7 +363,7 @@ const useSocket = (role = 'output', authRole = null) => {
         logDebug(`Socket cleanup completed for ${clientId}`);
       });
     };
-  }, [connectSocket, stopHeartbeat, clientId, role, cleanupSocket]);
+  }, [connectSocket, stopHeartbeat, clientId, role, cleanupSocket, enabled]);
 
   const createEmitFunction = useCallback((eventName) => {
     return (...args) => {

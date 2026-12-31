@@ -34,6 +34,7 @@ const NewSongCanvas = lazy(() => import('./components/NewSongCanvas'));
 const DynamicOutputRoute = lazy(() => import('./pages/DynamicOutputRoute'));
 const LiteController = lazy(() => import('./pages/LiteController'));
 const ObsDock = lazy(() => import('./pages/ObsDock'));
+const LiveChangePreview = lazy(() => import('./pages/LiveChangePreview'));
 const Preview = lazy(() => import('./pages/Preview'));
 
 const Router = import.meta.env.MODE === 'development' ? BrowserRouter : HashRouter;
@@ -102,6 +103,7 @@ export default function App() {
                     </ControlSocketProvider>
                   } />
                   <Route path="/obs-dock" element={<ObsDock />} />
+                  <Route path="/live-change-preview" element={<LiveChangePreview />} />
                   <Route path="/preview" element={<Preview />} />
                   <Route path="/:outputName" element={<DynamicOutputRoute />} />
                 </Routes>

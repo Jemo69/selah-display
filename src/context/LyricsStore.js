@@ -331,6 +331,7 @@ const useLyricsStore = create(
       lyricContentSearchEnabled: true,
       // Service run-sheet clock (feature #01) — default OFF, beta.
       schedulerEnabled: false,
+      liveChangesEnabled: false,
       previewMultiview: defaultPreviewMultiview(),
       bibleVerseEditorEnabled: false,
       // Limited text scope for Bible search (experimental) — default OFF.
@@ -919,6 +920,7 @@ const useLyricsStore = create(
         freeNotesEnabled: state.freeNotesEnabled ?? false,
         lyricContentSearchEnabled: state.lyricContentSearchEnabled ?? true,
         schedulerEnabled: state.schedulerEnabled ?? false,
+        liveChangesEnabled: state.liveChangesEnabled ?? false,
         previewMultiview: normalizePreviewMultiview(state.previewMultiview),
         bibleVerseEditorEnabled: state.bibleVerseEditorEnabled ?? false,
         bibleTextScopeEnabled: state.bibleTextScopeEnabled ?? false,

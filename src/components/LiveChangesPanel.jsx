@@ -1,0 +1,124 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { useControlSocket } from '../context/ControlSocketProvider';
+import { buildPreviewFrameSrc } from '../utils/previewMultiview';
+
+function PreviewPair({ entry, onResult }) {
+  const before = useRef(null);
+  const after = useRef(null);
+  const { width, height } = entry.viewport;
+  const scale = Math.min(1, 405 / width, 260 / height);
+  const src = buildPreviewFrameSrc('live-change-preview');
+
+  useEffect(() => {
+    const views = [before.current?.contentWindow, after.current?.contentWindow];
+    const results = [];
+    const endsAt = Date.now() + (entry.patch.seconds ?? 0) * 1000;
+    const receive = (event) => {
+      if (event.origin !== window.location.origin || !event.source) return;
+      const index = views.indexOf(event.source);
+      if (index < 0) return;
+      if (event.data?.type === 'selah-live-change-preview-ready') {
+        const { id, target, patch, snapshot } = entry;
+        event.source.postMessage({
+          type: 'selah-live-change-preview', id, target, patch, snapshot, endsAt, candidate: index === 1,
+        }, event.origin);
+      } else if (event.data?.type === 'selah-live-change-preview-result' && event.data.id === entry.id) {
+        results[index] = event.data;
+        if (results[0] && results[1]) {
+          onResult({
+            id: entry.id, before: results[0].ok,
+            after: results[1].ok && results[0].text === results[1].text,
+            clear: results[1].clear, blackout: results[1].blackout,
+          });
+        }
+      }
+    };
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  }, [entry.id, onResult]);
+
+  return (
+    <div className="flex flex-wrap gap-4">
+      {[[before, 'Current output'], [after, 'Proposed output']].map(([ref, title]) => (
+        <figure key={title}>
+          <figcaption className="mb-1 text-sm">{title}</figcaption>
+          <div className="overflow-hidden border border-neutral-500 bg-neutral-800" style={{ width: width * scale + 2, height: height * scale + 2 }}>
+            <iframe ref={ref} title={title} src={src} className="block border-0"
+              style={{ width, height, transform: `scale(${scale})`, transformOrigin: 'top left' }} />
+          </div>
+        </figure>
+      ))}
+    </div>
+  );
+}
+
+export default function LiveChangesPanel() {
+  const { socket, isConnected } = useControlSocket();
+  const [entries, setEntries] = useState([]);
+  const [id, setId] = useState(null);
+  const dialog = useRef(null);
+
+  useEffect(() => {
+    if (!socket || !isConnected) return;
+    socket.on('liveChangeList', setEntries);
+    socket.emit('liveChangeSubscribe');
+    return () => socket.off('liveChangeList', setEntries);
+  }, [socket, isConnected]);
+
+  const reportPreview = React.useCallback((result) => socket?.emit('liveChangePreviewResult', result), [socket]);
+  const selected = isConnected && entries.find((entry) => entry.id === id);
+  useEffect(() => {
+    if (selected && dialog.current && !dialog.current.open) dialog.current.showModal();
+    else if (!selected && dialog.current?.open) dialog.current.close();
+  }, [selected]);
+
+  if (!isConnected || !entries.length) return null;
+  return (
+    <aside className="fixed bottom-4 right-4 z-40 rounded-lg border border-neutral-500 bg-neutral-900 p-2 text-white shadow-lg">
+      {entries.map((entry) => (
+        <div key={entry.id} className="flex items-center gap-3 p-1 text-sm">
+          <button type="button" className="rounded px-2 py-1 hover:bg-neutral-700" onClick={() => setId(entry.id)}>
+            {entry.state === 'confirmed' ? 'Live' : 'Review'} · {entry.name}
+          </button>
+          {['applying', 'confirmed'].includes(entry.state) && (
+            <button type="button" className="rounded px-2 py-1 hover:bg-neutral-700"
+              onClick={() => socket.emit('liveChangeUndo', { id: entry.id })}>Undo</button>
+          )}
+        </div>
+      ))}
+      <dialog ref={dialog} onClose={() => setId(null)}
+        className="m-auto max-h-[90vh] w-max max-w-[95vw] space-y-3 overflow-auto rounded-xl border border-neutral-500 bg-neutral-900 p-5 text-white backdrop:bg-black/60"
+        aria-label="Live change review">
+        {selected && (
+          <>
+            <h2 className="text-lg font-semibold">{selected.name}</h2>
+            <p className="text-sm">{selected.goal} · {selected.target}</p>
+            <p className="select-all break-all text-xs text-neutral-300">{selected.id}</p>
+            {['preview', 'verified', 'approved'].includes(selected.state) && (
+              <PreviewPair key={selected.id} entry={selected} onResult={reportPreview} />
+            )}
+            <p className="text-sm" role="status">
+              {selected.state === 'verified' && (selected.kind === 'stream_font_size'
+                ? `Text fits with the change. Before: ${selected.preview.before ? 'fits' : 'clipped'}. CLEAR and BLACKOUT passed.`
+                : 'The graphic rendered in preview. CLEAR and BLACKOUT hide it.')}
+              {selected.state === 'preview' && (selected.preview ? 'Preview checks failed. Discard this change or try a new proposal.' : 'Checking the preview…')}
+              {selected.state === 'approved' && 'Approved. Waiting for the agent to apply the change.'}
+              {selected.state === 'applying' && 'Waiting for the output to confirm…'}
+              {selected.state === 'confirmed' && 'Output confirmed. This change is temporary.'}
+            </p>
+            <div className="flex justify-end gap-3 text-sm">
+              <button type="button" onClick={() => dialog.current.close()}>Close</button>
+              <button type="button" onClick={() => socket.emit('liveChangeUndo', { id: selected.id })}>
+                {['applying', 'confirmed'].includes(selected.state) ? 'Undo' : 'Discard'}
+              </button>
+              {selected.state === 'verified' && (
+                <button type="button" className="rounded bg-blue-600 px-3 py-1"
+                  onClick={() => socket.emit('liveChangeApprove', { id: selected.id })}>Approve this preview</button>
+              )}
+            </div>
+          </>
+        )}
+      </dialog>
+    </aside>
+  );
+}
