@@ -59,7 +59,24 @@ export default function LiveChangesPanel() {
   useEffect(() => { toast.current = showToast; }, [showToast]);
   const [entries, setEntries] = useState([]);
   const [id, setId] = useState(null);
+  const [peek, setPeek] = useState(true);
+  const [hovered, setHovered] = useState(false);
   const dialog = useRef(null);
+
+  // The "Live · name" pill is a confirmation, not a chore: once every entry
+  // is confirmed there is nothing to act on, so the panel steps aside after
+  // a short read window. It returns the moment anything needs the operator
+  // or the pointer comes back to the corner.
+  const needsAttention = entries.some((entry) =>
+    ['preview', 'verified', 'approved', 'applying'].includes(entry.state));
+  useEffect(() => {
+    if (needsAttention || hovered || !entries.length) {
+      setPeek(true);
+      return undefined;
+    }
+    const timer = setTimeout(() => setPeek(false), 8000);
+    return () => clearTimeout(timer);
+  }, [needsAttention, hovered, entries.length]);
 
   useEffect(() => {
     if (!socket || !isConnected) {
@@ -86,7 +103,19 @@ export default function LiveChangesPanel() {
 
   if (!isConnected || !entries.length) return null;
   return (
-    <aside className="fixed bottom-4 right-4 z-40 rounded-lg border border-neutral-500 bg-neutral-900 p-2 text-white shadow-lg">
+    <>
+      <div
+        className={`fixed bottom-0 right-0 z-30 h-10 w-44 ${peek ? 'pointer-events-none' : ''}`}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        aria-label="Show live changes"
+      />
+      <aside
+        className="fixed bottom-4 right-4 z-40 rounded-lg border border-neutral-500 bg-neutral-900 p-2 text-white shadow-lg"
+        style={peek ? undefined : { display: 'none' }}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+      >
       {entries.map((entry) => (
         <div key={entry.id} className="flex items-center gap-3 p-1 text-sm">
           <button type="button" className="rounded px-2 py-1 hover:bg-neutral-700" onClick={() => setId(entry.id)}>
@@ -138,6 +167,7 @@ export default function LiveChangesPanel() {
           </>
         )}
       </dialog>
-    </aside>
+      </aside>
+    </>
   );
 }
