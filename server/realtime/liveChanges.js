@@ -199,6 +199,16 @@ export function createLiveChanges(readTarget) {
       return status(record);
     },
 
+    approve(id) {
+      const record = requireRecord(id);
+      if (record.state !== 'verified') {
+        throw new Error(`Only a verified preview can be approved (state "${record.state}").`);
+      }
+      record.state = 'approved';
+      publish();
+      return status(record);
+    },
+
     rollback(id) {
       const record = requireRecord(id);
       if (record.snapshot !== null) finish(record, 'rolled_back', 'The change was removed.');

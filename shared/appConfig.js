@@ -125,6 +125,7 @@ export function createDefaultAppConfig() {
       freeNotesEnabled: false,
       schedulerEnabled: false,
       liveChangesEnabled: false,
+      mcpSelfApprove: false,
       bibleVerseEditorEnabled: false,
       bibleTextScopeEnabled: false,
     },
@@ -362,6 +363,7 @@ export function sanitizeAppConfigSection(section, rawPatch, baseSection = null, 
       assignBool('freeNotesEnabled');
       assignBool('schedulerEnabled');
       assignBool('liveChangesEnabled');
+      assignBool('mcpSelfApprove');
       assignBool('bibleVerseEditorEnabled');
       assignBool('bibleTextScopeEnabled');
       break;

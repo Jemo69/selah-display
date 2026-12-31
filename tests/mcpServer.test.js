@@ -34,6 +34,7 @@ describe('shared/appConfig', () => {
   it('defaults mcp.enabled to true and speech.enabled to false', () => {
     const cfg = createDefaultAppConfig();
     expect(cfg.mcp).toEqual({ enabled: true, allowRemote: false });
+    expect(cfg.experimental.mcpSelfApprove).toBe(false);
     expect(cfg.speech.enabled).toBe(false);
     expect(cfg.speech.where).toBe('local');
   });
@@ -577,6 +578,32 @@ describe('live change visibility over MCP', () => {
       jsonrpc: '2.0', id: 52, method: 'tools/call',
       params: { name: 'toggle_live_change', arguments: { id: 'nope' } },
     });
+    expect(unknown.result.isError).toBe(true);
+    expect(unknown.result.content[0].text).toMatch(/Unknown live change ID/);
+  });
+});
+
+describe('MCP self-approve policy', () => {
+  beforeEach(() => {
+    resetAppConfigSectionInternal('all');
+  });
+
+  it('defaults off and gates approve_live_change until an operator enables it', async () => {
+    const tools = (await handleMcpMessage({ jsonrpc: '2.0', id: 69, method: 'tools/list' })).result.tools;
+    expect(tools.map((tool) => tool.name)).toContain('approve_live_change');
+
+    const call = (args, id) => handleMcpMessage({
+      jsonrpc: '2.0', id, method: 'tools/call',
+      params: { name: 'approve_live_change', arguments: args },
+    });
+
+    updateAppConfigInternal({ experimental: { liveChangesEnabled: true } });
+    const off = await call({ id: 'nope' }, 70);
+    expect(off.result.isError).toBe(true);
+    expect(off.result.content[0].text).toMatch(/mcpSelfApprove/);
+
+    updateAppConfigInternal({ experimental: { mcpSelfApprove: true } });
+    const unknown = await call({ id: 'nope' }, 71);
     expect(unknown.result.isError).toBe(true);
     expect(unknown.result.content[0].text).toMatch(/Unknown live change ID/);
   });
