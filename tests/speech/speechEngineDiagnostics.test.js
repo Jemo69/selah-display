@@ -27,11 +27,17 @@ const isWindows = process.platform === 'win32';
 const binaryName = isWindows ? 'whisper-cli.exe' : 'whisper-cli';
 
 describe('classifyBinaryFailure', () => {
-  it('recognises the Windows loader exit code for a missing import', () => {
+  it('returns a structured missing-runtime code without sending volunteers to hunt URLs', () => {
     const result = classifyBinaryFailure({ exitCode: 3221225785 });
-    expect(result.code).toBe('missing-vc-runtime');
-    expect(result.message).toMatch(/Visual C\+\+ Redistributable/);
-    expect(result.message).toMatch(/vc_redist/);
+    expect(result).toMatchObject({
+      code: 'missing-vc-runtime',
+      missingRuntime: 'msvc-redistributable',
+      remedyCode: 'install-vc-runtime',
+    });
+    expect(result.runtimeUrl).toMatch(/vc_redist/);
+    expect(result.message).toMatch(/Visual C\+\+ Runtime/);
+    expect(result.message).not.toMatch(/in-app repair/i);
+    expect(result.message).not.toMatch(/https?:\/\//);
   });
 
   it('recognises the signed form of the same code', () => {
@@ -55,7 +61,8 @@ describe('classifyBinaryFailure', () => {
   it('picks the redistributable for the running architecture', () => {
     expect(vcRuntimeUrl('x64')).toMatch(/vc_redist\.x64\.exe/);
     expect(vcRuntimeUrl('ia32')).toMatch(/vc_redist\.x86\.exe/);
-    expect(vcRuntimeUrl('arm64')).toMatch(/vc_redist\.x64\.exe/);
+    expect(vcRuntimeUrl('arm64')).toBe('https://aka.ms/vs/17/release/vc_redist.arm64.exe');
+    expect(vcRuntimeUrl('arm64')).toMatch(/vc_redist\.arm64\.exe/);
   });
 });
 
@@ -96,7 +103,8 @@ describe.runIf(!isWindows)('probeEngineBinary (POSIX scripts)', () => {
     const result = await probeEngineBinary({ binDir: dir });
     expect(result.ok).toBe(false);
     expect(result.code).toBe('missing-vc-runtime');
-    expect(result.message).toMatch(/vc_redist/);
+    expect(result.remedyCode).toBe('install-vc-runtime');
+    expect(result.message).not.toMatch(/https?:\/\//);
   });
 
   it('bounds a binary that never answers', async () => {

@@ -26,14 +26,20 @@ export const LARGE_MODEL_IDS = Object.freeze(
     .map((model) => model.id)
 );
 
-const BACKEND_LABELS = Object.freeze({ cuda: 'CUDA', vulkan: 'Vulkan', metal: 'Metal', cpu: 'CPU' });
+const BACKEND_LABELS = Object.freeze({
+  cuda: 'CUDA',
+  vulkan: 'Vulkan',
+  metal: 'Metal',
+  cpu: 'CPU',
+  unknown: 'Unknown',
+});
 
-/** Normalize a backend word; unknown/absent means CPU (the conservative default). */
+/** Normalize a backend word; an unreported/unrecognised backend stays 'unknown'. */
 export function normalizeBackend(backend) {
   const value = typeof backend === 'string' ? backend.trim().toLowerCase() : '';
   if (ACCELERATED_BACKENDS.includes(value)) return value;
   if (/^cpu$/.test(value)) return 'cpu';
-  return 'cpu';
+  return 'unknown';
 }
 
 /** Probe backend, only when the probe actually reported one as available. */
@@ -59,6 +65,18 @@ export function modelGuidance({ gpu = null, backend = null } = {}) {
     : probeBackendOf(gpu);
   const label = BACKEND_LABELS[detected] ?? 'CPU';
 
+  if (detected === 'unknown') {
+    return {
+      backend: 'unknown',
+      label: 'Unknown',
+      status: 'backend-unknown',
+      largeCandidates: false,
+      speedupClaimed: false,
+      reason:
+        'The engine has not reported which compute backend it uses yet, so larger voice models stay off until there is real evidence.',
+    };
+  }
+
   if (detected === 'cpu') {
     return {
       backend: 'cpu',
@@ -67,12 +85,12 @@ export function modelGuidance({ gpu = null, backend = null } = {}) {
       largeCandidates: false,
       speedupClaimed: false,
       reason:
-        'No verified GPU backend was selected. large-v3 and large-v3-turbo stay benchmark-gated: they are only suggested if this machine measures a real-time factor below 1.0.',
+        'No graphics-card engine was confirmed. The larger voice models stay off until this computer proves they can keep up with live speech.',
     };
   }
 
   const buildGap = (detected === 'metal' || detected === 'vulkan')
-    ? ' whisper.cpp b5454 has no CLI archive for this backend, so a local build is still needed before it can run.'
+    ? ' A local build is still needed before this backend can run here.'
     : '';
 
   return {
@@ -82,8 +100,8 @@ export function modelGuidance({ gpu = null, backend = null } = {}) {
     largeCandidates: true,
     speedupClaimed: false,
     reason:
-      `${label} was detected, so large-v3 and large-v3-turbo may be benchmarked here. ` +
-      `No speedup is claimed until the engine reports its backend and this machine measures it.${buildGap}`,
+      `${label} was detected, so the larger voice models may be tried here. ` +
+      `No speedup is assumed until the engine reports its backend and this machine proves it can keep up.${buildGap}`,
   };
 }
 
@@ -113,23 +131,29 @@ export function largeModelRecommendation({ result = null, gpu = null, rtfPassed 
   if (!rtfPassed) {
     return {
       allowed: false,
-      reason: `${result.modelId} did not pass the measured real-time-factor gate, so it cannot be recommended.`,
+      reason: `${result.modelId} was too slow to keep up with live speech, so it cannot be recommended.`,
     };
   }
 
   const expected = probeBackendOf(gpu);
   const actual = normalizeBackend(result.backend);
+  if (actual === 'unknown') {
+    return {
+      allowed: false,
+      reason: `${result.modelId} did not report which compute backend ran, so it cannot be recommended.`,
+    };
+  }
   if (ACCELERATED_BACKENDS.includes(expected) && actual === 'cpu') {
     return {
       allowed: false,
-      reason: `${result.modelId} ran on the CPU even though ${BACKEND_LABELS[expected]} was selected. That is a silent fallback, not a GPU result.`,
+      reason: `${result.modelId} ran on the CPU even though ${BACKEND_LABELS[expected]} was selected. That is a silent fallback, not a graphics-card result.`,
     };
   }
 
   return {
     allowed: true,
     reason:
-      `${result.modelId} is eligible because the engine reported ${BACKEND_LABELS[actual]} and this machine measured its speed. No generic GPU speedup was assumed.`,
+      `${result.modelId} is eligible because the engine reported ${BACKEND_LABELS[actual]} and this machine proved it can keep up. No generic graphics-card speedup was assumed.`,
   };
 }
 

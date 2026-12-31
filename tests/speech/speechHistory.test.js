@@ -445,6 +445,21 @@ describe('session round trip', () => {
     expect(summaries.find((s) => s.sessionId === 'svc-no-wer').werEstimate).toBeNull();
   });
 
+  it('preserves werEstimate: null instead of coercing it to 0 via Number(null)', async () => {
+    await store.beginSession({ sessionId: 'svc-null-wer', startedAt: 100 });
+    const ended = await store.endSession('svc-null-wer', { endedAt: 1000, werEstimate: null });
+    expect(ended.ok).toBe(true);
+    expect(ended.session.werEstimate).toBeNull();
+    expect((await store.getSession('svc-null-wer')).session.werEstimate).toBeNull();
+    expect((await store.listSessions()).find((s) => s.sessionId === 'svc-null-wer').werEstimate).toBeNull();
+
+    // A later measured estimate still fills in; clearing it back to null stays null.
+    await store.endSession('svc-null-wer', { endedAt: 2000, werEstimate: 0.25 });
+    expect((await store.getSession('svc-null-wer')).session.werEstimate).toBeCloseTo(0.25);
+    await store.endSession('svc-null-wer', { endedAt: 3000, werEstimate: null });
+    expect((await store.getSession('svc-null-wer')).session.werEstimate).toBeNull();
+  });
+
   it('lists newest first and returns not-found for unknown sessions', async () => {
     await writeSession(store, { sessionId: 'older', startedAt: 1000, segments: [] });
     await writeSession(store, { sessionId: 'newer', startedAt: 2000, segments: [] });
@@ -853,5 +868,96 @@ describe('speech:history:* IPC (electron mocked)', () => {
       code: 'invalid-argument',
       field: 'op',
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Integrity: restrictive permissions, serialized mutations, honest erase
+// ---------------------------------------------------------------------------
+
+describe('history integrity', () => {
+  it.runIf(process.platform !== 'win32')('uses 0700 dirs and 0600 session/export files', async () => {
+    const dir = makeTempDir();
+    const store = makeStore(dir);
+    await writeSession(store, { sessionId: 'perm-1', startedAt: 1000, segments: [segment()] });
+    await store.exportHistory({ format: 'text' });
+
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(path.join(dir, 'exports')).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(path.join(dir, 'perm-1.json')).mode & 0o777).toBe(0o600);
+    const exports = fs.readdirSync(path.join(dir, 'exports'));
+    expect(fs.statSync(path.join(dir, 'exports', exports[0])).mode & 0o777).toBe(0o600);
+  });
+
+  it('serializes concurrent read-modify-write appends without losing segments', async () => {
+    const dir = makeTempDir();
+    const store = makeStore(dir);
+    await store.beginSession({ sessionId: 'concurrent-1', startedAt: 1000 });
+    await Promise.all(
+      Array.from({ length: 12 }, (_, i) =>
+        store.appendSegment('concurrent-1', segment({ text: `segment ${i}` }))
+      )
+    );
+    const [summary] = await store.listSessions();
+    expect(summary.segmentCount).toBe(12);
+    const { session } = await store.getSession('concurrent-1');
+    expect(session.segments.map((s) => s.text).sort()).toEqual(
+      Array.from({ length: 12 }, (_, i) => `segment ${i}`).sort()
+    );
+  });
+
+  it('invalidate() clears cached inventory after an external erase', async () => {
+    const dir = makeTempDir();
+    const store = makeStore(dir);
+    await writeSession(store, { sessionId: 'ext-1', startedAt: 1000, segments: [segment()] });
+    expect((await store.listSessions()).length).toBe(1);
+
+    // An external erase (speech:uninstall) deletes the directory behind the store.
+    await fsp.rm(dir, { recursive: true, force: true });
+    store.invalidate();
+    expect(await store.listSessions()).toEqual([]);
+    expect((await store.getStatus()).storedBytes).toBe(0);
+    expect((await store.rescan()).size).toBe(0);
+  });
+
+  it('eraseAll() reports ok:false and actual reclaimed bytes when a file survives', async () => {
+    const dir = makeTempDir();
+    const store = makeStore(dir);
+    await writeSession(store, { sessionId: 'stubborn-1', startedAt: 1000, segments: [segment()] });
+    await writeSession(store, { sessionId: 'stubborn-2', startedAt: 2000, segments: [segment()] });
+    const before = (await store.getStatus()).storedBytes;
+
+    const survivor = path.join(dir, 'stubborn-2.json');
+    const savedContent = await fsp.readFile(survivor, 'utf8');
+    const realRm = fsp.rm;
+    const spy = vi.spyOn(fsp, 'rm').mockImplementation(async (target, options) => {
+      if (target === survivor) return realRm(target, options);
+      await realRm(target, options);
+      await fsp.mkdir(dir, { recursive: true });
+      await fsp.writeFile(survivor, savedContent);
+    });
+    try {
+      const result = await store.eraseAll();
+      expect(result.ok).toBe(false);
+      expect(result.remainingFiles).toBeGreaterThan(0);
+      expect(result.bytesReclaimed).toBeLessThan(before);
+      expect(result.bytesReclaimed).toBeGreaterThan(0);
+      expect(result.sessionsRemoved).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('renders a finite werEstimate in the text export', () => {
+    const text = renderTextExport([
+      {
+        sessionId: 'wer-1',
+        startedAt: 1_700_000_000_000,
+        werEstimate: 0.12,
+        segments: [{ text: ' blessed are the peacemakers ', providerId: 'whispercpp' }],
+      },
+    ]);
+    expect(text).toContain('WER: 0.12');
+    expect(text).not.toContain('WER: not benchmarked');
   });
 });

@@ -179,11 +179,11 @@ describe('main/logger file wiring', () => {
     mod.configureMainLogFile(dir);
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    mod.default('FileSinkProbe').error('exploded', new Error('disk on fire'));
+    mod.default('FileSinkProbe').error('exploded\r\nsecond line', new Error('disk on fire'));
     await mod.closeMainLogs();
 
     const content = readFileSync(path.join(dir, 'selah-main.log'), 'utf8');
-    expect(content).toContain('Error: disk on fire');
+    expect(content).toContain('exploded | second line Error: disk on fire');
     expect(content).not.toContain('{}');
     expect(content.split('\n').filter(Boolean)).toHaveLength(1); // stack folded onto one line
   });

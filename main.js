@@ -16,14 +16,33 @@ import { handleDisplayChange } from './main/displayDetection.js';
 import { performStartupSequence } from './main/startup.js';
 import { performCleanup } from './main/cleanup.js';
 import { createLoadingWindow } from './main/loadingWindow.js';
-import createMainLogger from './main/logger.js';
+import createMainLogger, { flushMainLogsSync, closeMainLogsSync } from './main/logger.js';
 import { registerSpeechIpc } from './main/speechIpc.js';
-import { registerDiagnosticsIpc, diagMain } from './main/diagnosticsLog.js';
+import { settleHistoryRecording } from './main/speechEngine.js';
+import {
+  registerDiagnosticsIpc,
+  diagMain,
+  flushDiagnosticsSync,
+  closeDiagnosticsSync,
+} from './main/diagnosticsLog.js';
+
+// The journal writers batch on an unref'd 1 s timer. Flush BOTH journals
+// synchronously before app.exit(1) — otherwise a fatal fault loses the very
+// lines that explain it (the writer's timer never fires before process death).
+const flushJournalsSync = () => {
+  try { flushDiagnosticsSync(); } catch { /* never becomes the crash */ }
+  try { flushMainLogsSync(); } catch { /* never becomes the crash */ }
+};
+const closeJournalsSync = () => {
+  try { closeDiagnosticsSync(); } catch { /* best effort on shutdown */ }
+  try { closeMainLogsSync(); } catch { /* best effort on shutdown */ }
+};
 
 // Main-process safety net: anything that escapes every handler still lands in
 // the diagnostics journal (message + stack head, never payload data) so Copy
-// logs can explain a main-process fault. Logging here must never throw, and
-// the process keeps its default crash semantics otherwise.
+// logs can explain a main-process fault. Journaling never swallows the crash:
+// flush to disk and exit non-zero afterwards so an unhandled fault cannot
+// leave a half-dead app.
 process.on('uncaughtException', (error) => {
   try {
     diagMain('error', 'main', 'uncaught exception', {
@@ -33,14 +52,29 @@ process.on('uncaughtException', (error) => {
   } catch {
     // The safety net must never become the crash.
   }
+  flushJournalsSync();
+  try {
+    app.exit(1);
+  } catch {
+    throw error;
+  }
 });
 process.on('unhandledRejection', (reason) => {
   try {
     diagMain('error', 'main', 'unhandled rejection', {
       error: reason instanceof Error ? reason.message : String(reason ?? '[empty]'),
+      stack: reason instanceof Error && reason.stack
+        ? String(reason.stack).split('\n').slice(0, 8).join('\n')
+        : null,
     });
   } catch {
     // The safety net must never become the crash.
+  }
+  flushJournalsSync();
+  try {
+    app.exit(1);
+  } catch {
+    throw reason;
   }
 });
 
@@ -145,11 +179,9 @@ const describePermissionDecision = (kind, permission, decision, origin) => {
   log.info(`Permission ${kind} denied (${permission}): ${decision.reason}${origin ? ` origin=${origin}` : ''}`);
 };
 
-const installPermissionHandlers = () => {
+const installHandlersForSession = (targetSession, label) => {
   try {
-    const defaultSession = session.defaultSession;
-
-    defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
       let allowed = false;
       try {
         const decision = decidePermission({
@@ -166,7 +198,7 @@ const installPermissionHandlers = () => {
       callback(allowed);
     });
 
-    defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    targetSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
       try {
         const decision = decidePermission({
           permissionName: permission,
@@ -181,7 +213,28 @@ const installPermissionHandlers = () => {
       }
     });
 
-    log.info('Session permission handlers installed (media scoped to control window only)');
+    log.info(`Session permission handlers installed (${label}; media scoped to control window only)`);
+  } catch (error) {
+    log.error(`Failed to install session permission handlers (${label}):`, error);
+  }
+};
+
+const installPermissionHandlers = () => {
+  try {
+    const defaultSession = session.defaultSession;
+    if (defaultSession) installHandlersForSession(defaultSession, 'default');
+    // The in-app browser uses its own persistent partition; without handlers
+    // there too, any renderer in that partition loses the same permission gate.
+    if (typeof session.fromPartition === 'function') {
+      try {
+        const browserSession = session.fromPartition('persist:selah-browser');
+        if (browserSession && browserSession !== defaultSession) {
+          installHandlersForSession(browserSession, 'persist:selah-browser');
+        }
+      } catch (error) {
+        log.warn('In-app browser session permission handlers unavailable:', error);
+      }
+    }
   } catch (error) {
     log.error('Failed to install session permission handlers:', error);
   }
@@ -388,18 +441,53 @@ app.on('window-all-closed', () => {
   }
 });
 
+let speechQuitSettling = false;
+let speechQuitSettled = false;
+
 app.on('before-quit', (event) => {
   app.isQuitting = true;
+  flushJournalsSync();
   performCleanup();
-  // Live Sermon Assist: SIGTERM the engine (SIGKILL escalated by the
-  // supervisor) before the process goes away. No-op when nothing is running.
+  if (speechQuitSettled) return;
+  if (speechQuitSettling) {
+    // A second app.quit() while the first is draining speech teardown would
+    // otherwise proceed immediately and skip the history flush.
+    event.preventDefault?.();
+    return;
+  }
+  // Live Sermon Assist: stop the engine and await the final history flush
+  // (bounded, so a stuck disk can never hang the app exit) before quitting.
+  speechQuitSettling = true;
   try {
-    speechIpc?.stop('quit');
+    const flush = Promise.resolve()
+      .then(() => speechIpc?.stop('quit'))
+      .then(() => settleHistoryRecording())
+      .catch((error) => log.warn('Failed to settle speech history on quit:', error?.message || error));
+    event.preventDefault?.();
+    // Align with the supervisor's 3000 ms child-exit bound plus the history
+    // flush, so engine teardown and the final transcript write can finish.
+    let quitTimer = null;
+    const bounded = new Promise((resolve) => {
+      quitTimer = setTimeout(() => { quitTimer = null; resolve(); }, 3500);
+      quitTimer.unref?.();
+    });
+    Promise.race([flush, bounded]).finally(() => {
+      if (quitTimer) {
+        clearTimeout(quitTimer);
+        quitTimer = null;
+      }
+      speechQuitSettling = false;
+      speechQuitSettled = true;
+      flushJournalsSync();
+      app.quit();
+    });
   } catch (error) {
+    speechQuitSettling = false;
     log.warn('Failed to stop speech engine on quit:', error?.message || error);
   }
 });
 
 app.on('will-quit', () => {
   performCleanup();
+  closeJournalsSync();
 });

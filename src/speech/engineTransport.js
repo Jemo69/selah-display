@@ -97,6 +97,22 @@ import { diagInfo, diagWarn } from '../utils/diagnosticsLog';
 export const WS_TOKEN_PARAM = 'token';
 
 /**
+ * Query parameter carrying the operator's spoken-locale override on the
+ * WebSocket upgrade, mirroring the engine transport's query parsing.
+ */
+export const WS_LANG_PARAM = 'lang';
+
+/** BCP-47-like locale tag — no whitespace, separators or query metacharacters. */
+const VALID_LOCALE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
+
+/** A validated `&lang=...` suffix, or '' when no override is set. */
+function speechLocaleQuery() {
+  const raw = useSpeechStore.getState().speechLocale;
+  const locale = typeof raw === 'string' ? raw.trim() : '';
+  return VALID_LOCALE.test(locale) ? `&${WS_LANG_PARAM}=${encodeURIComponent(locale)}` : '';
+}
+
+/**
  * The bounded upstream queue: 300 frames = 30 seconds of contract
  * audio (one 100 ms frame per tick). A loopback WebSocket opens in
  * milliseconds, so this is four orders of magnitude of headroom;
@@ -159,6 +175,69 @@ function clearRemoteHealth() {
   } catch {
     /* no store available: nothing to clear */
   }
+}
+
+/**
+ * An unexpected socket close is a disconnected engine, not a quiet counter
+ * increment. Surface it once so the rail stops claiming to listen while PCM
+ * frames are being dropped.
+ */
+function noteUnexpectedClose(code) {
+  try {
+    const store = useSpeechStore.getState();
+    if (store.status !== 'idle') {
+      store.setStatus('error');
+      store.setLastError(
+        'The connection to the speech engine was lost. Stop and resume Sermon Assist to reconnect.'
+      );
+    }
+  } catch {
+    /* no store available: nothing to report */
+  }
+  diagWarn('engine', 'socket closed unexpectedly', { code });
+}
+
+/**
+ * Build a validated health payload from a remote engine's contract messages.
+ * `ready` and `stats` are already through validateMessage() before reaching
+ * here; only the fields this UI trusts are copied, and `backend: 'unknown'`
+ * never passes as a real engine.
+ *
+ * The contract's `ready` carries NO `backend` field, while the LAN health
+ * probe has already verified one. Report `'unknown'` there and the verified
+ * backend is overwritten with an unproven value, failing `isRealEngine` closed
+ * and blanking every suggestion lane until `stats` happens to arrive. So a
+ * message that omits the backend inherits the prior probe's verified one.
+ */
+function healthFromRemoteMessage(message, priorHealth = null) {
+  if (!message || (message.t !== 'ready' && message.t !== 'stats')) return null;
+  const reported = typeof message.backend === 'string' ? message.backend.trim() : '';
+  const prior = typeof priorHealth?.backend === 'string' ? priorHealth.backend.trim() : '';
+  const backend =
+    reported && reported !== 'unknown'
+      ? reported
+      : prior && prior !== 'unknown'
+        ? prior
+        : 'unknown';
+  return {
+    remote: true,
+    status: 'ok',
+    backend,
+    ...(typeof message.model === 'string' && message.model ? { model: message.model } : {}),
+    ...(typeof message.sampleRate === 'number' ? { sampleRate: message.sampleRate } : {}),
+    ...(typeof message.rtf === 'number' ? { rtf: message.rtf } : {}),
+    ...(typeof message.memoryMb === 'number' ? { memoryMb: message.memoryMb } : {}),
+    ...(typeof message.wordTimestamps === 'boolean'
+      ? { wordTimestamps: message.wordTimestamps }
+      : typeof priorHealth?.wordTimestamps === 'boolean'
+        ? { wordTimestamps: priorHealth.wordTimestamps }
+        : {}),
+    ...(typeof message.biasSupport === 'boolean'
+      ? { biasSupport: message.biasSupport }
+      : typeof priorHealth?.biasSupport === 'boolean'
+        ? { biasSupport: priorHealth.biasSupport }
+        : {}),
+  };
 }
 
 /**
@@ -236,6 +315,46 @@ export function createEngineTransport({ onMessage, WebSocketImpl } = {}) {
    * not kill the engine a newer start() is already bringing up.
    */
   let session = 0;
+  /**
+   * Configuration of the live engine session. A second start() with a
+   * different model/provider cannot be answered "already-running": audio would
+   * keep going to the old engine under the new label.
+   */
+  let activeConfig = null;
+
+  /**
+   * Synchronously close and detach the live socket, drop its backlog, and
+   * return its state to idle. Shared by stop() and by a failed re-arm: a
+   * throwing `speech.start` must not leave a zombie socket that send() still
+   * feeds PCM frames.
+   *
+   * @returns {boolean} was the closed socket a remote engine?
+   */
+  function teardownSocket() {
+    const active = socket;
+    const wasRemote = dialedRemote;
+    socket = null;
+    dialedRemote = false;
+    if (wasRemote) clearRemoteHealth();
+    state = 'idle';
+    activeConfig = null;
+    dropped += queue.length;
+    queue = [];
+    if (active) {
+      // Detach first: no handler may run during or after close(),
+      // and nothing dangles on a socket nobody references.
+      active.onopen = null;
+      active.onmessage = null;
+      active.onerror = null;
+      active.onclose = null;
+      try {
+        active.close();
+      } catch {
+        /* already gone */
+      }
+    }
+    return wasRemote;
+  }
 
   /**
    * The bridge's start: invoke `speech:start`, then dial the
@@ -271,8 +390,14 @@ export function createEngineTransport({ onMessage, WebSocketImpl } = {}) {
     }
 
     const speech = speechBridge();
-    if (!speech || typeof speech.start !== 'function') {
+    if (!speech) {
       return finishStart({ ok: false, reason: 'no-speech-bridge' });
+    }
+    if (typeof speech.start !== 'function') {
+      // An Electron window whose preload omitted `.start` is NOT a browser
+      // build: opening the mic here would capture audio with no engine and
+      // silently drop every frame. Fail closed.
+      return finishStart({ ok: false, reason: 'missing-speech-start' });
     }
 
     // Enter 'connecting' BEFORE the invoke: the first start
@@ -281,6 +406,26 @@ export function createEngineTransport({ onMessage, WebSocketImpl } = {}) {
     // bounded queue instead of being dropped.
     session += 1;
     const alreadyDialing = state === 'connecting' || state === 'open';
+    const configKey = JSON.stringify({
+      modelId: payload.modelId ?? null,
+      providerId: payload.providerId ?? null,
+      where: payload.where ?? null,
+      engineMode: payload.engineMode ?? null,
+      cloudProviderId: payload.cloudProviderId ?? null,
+      cloudModelId: payload.cloudModelId ?? null,
+      networkEndpoint: payload.networkEndpoint ?? null,
+    });
+    if (alreadyDialing && configKey !== activeConfig) {
+      // Refuse rather than return "already-running": the operator changed the
+      // engine and must not keep sending audio to the old one. Stop the old
+      // session first so the next arm starts cleanly.
+      try {
+        await stop();
+      } catch {
+        /* best effort; caller still refuses the arm */
+      }
+      return finishStart({ ok: false, reason: 'engine-config-changed' });
+    }
     const myGeneration = generation;
     if (!alreadyDialing) state = 'connecting';
 
@@ -288,15 +433,21 @@ export function createEngineTransport({ onMessage, WebSocketImpl } = {}) {
     try {
       reply = await speech.start(payload);
     } catch {
-      state = 'idle';
-      dropped += queue.length;
-      queue = [];
+      // A failed start — throwing or refusing — must never leave a zombie
+      // socket accepting PCM frames from a session main no longer owns, nor
+      // leave `startedEngine` claiming a speech:stop is owed.
+      teardownSocket();
+      startedEngine = false;
+      if (!alreadyDialing && myGeneration === generation) session -= 1;
       return finishStart({ ok: false, reason: 'speech-start-failed' });
     }
     if (!reply || reply.ok !== true) {
-      state = 'idle';
-      dropped += queue.length;
-      queue = [];
+      // Same teardown as the thrown branch: while re-arming an already-dialed
+      // engine, a non-throwing {ok:false} refusal closes the existing socket,
+      // detaches its listeners, clears the queue, and releases the stop guard.
+      teardownSocket();
+      startedEngine = false;
+      if (!alreadyDialing && myGeneration === generation) session -= 1;
       // Forward main's error detail (e.g. the probe's VC++ remedy): the
       // caller surfaces it, so a refused start keeps its actionable message
       // instead of collapsing to a bare reason string.
@@ -337,6 +488,7 @@ export function createEngineTransport({ onMessage, WebSocketImpl } = {}) {
       queue = [];
       return finishStart(verdict);
     }
+    activeConfig = configKey;
     return finishStart({ ok: true, reason: verdict.reason });
   }
 
@@ -391,7 +543,7 @@ export function createEngineTransport({ onMessage, WebSocketImpl } = {}) {
       `${endpoint.trim().replace(/\/+$/, '')
         .replace(/^http:/i, 'ws:')
         .replace(/^https:/i, 'wss:')}` +
-      `${path}?${WS_TOKEN_PARAM}=${encodeURIComponent(token)}`;
+      `${path}?${WS_TOKEN_PARAM}=${encodeURIComponent(token)}${speechLocaleQuery()}`;
 
     try {
       socket = new SocketCtor(wsUrl);
@@ -438,8 +590,14 @@ export function createEngineTransport({ onMessage, WebSocketImpl } = {}) {
       }
       if (typeof onMessage === 'function') onMessage(message);
       // A remote engine has no IPC relay. Feed validated messages to the
-      // rail's runtime subscriber instead of inventing a second path.
-      if (dialedRemote) dispatchRemoteMessage(message);
+      // rail's runtime subscriber instead of inventing a second path, and
+      // derive remote health from the contract's ready/stats messages.
+      if (dialedRemote) {
+        const store = useSpeechStore.getState();
+        const remoteHealth = healthFromRemoteMessage(message, store.health);
+        if (remoteHealth) store.setHealth(remoteHealth);
+        dispatchRemoteMessage(message);
+      }
     };
 
     socket.onerror = () => {
@@ -452,8 +610,10 @@ export function createEngineTransport({ onMessage, WebSocketImpl } = {}) {
       dropped += queue.length;
       queue = [];
       state = 'idle';
+      activeConfig = null;
       socket = null;
       if (dialedRemote) clearRemoteHealth();
+      noteUnexpectedClose(lastErrorCode);
     };
 
     return { ok: true, reason: 'dialed' };
@@ -486,27 +646,7 @@ export function createEngineTransport({ onMessage, WebSocketImpl } = {}) {
       return outcome;
     };
     const mySession = session;
-    const active = socket;
-    const wasRemote = dialedRemote;
-    socket = null;
-    dialedRemote = false;
-    if (wasRemote) clearRemoteHealth();
-    state = 'idle';
-    dropped += queue.length;
-    queue = [];
-    if (active) {
-      // Detach first: no handler may run during or after close(),
-      // and nothing dangles on a socket nobody references.
-      active.onopen = null;
-      active.onmessage = null;
-      active.onerror = null;
-      active.onclose = null;
-      try {
-        active.close();
-      } catch {
-        /* already gone */
-      }
-    }
+    teardownSocket();
 
     if (!startedEngine) return finishStop({ ok: true, stopped: false });
     startedEngine = false;
@@ -535,6 +675,36 @@ export function createEngineTransport({ onMessage, WebSocketImpl } = {}) {
       // Fail soft: the engine supervisor also tears down on
       // app quit and on its own crash paths.
       return finishStop({ ok: false, reason: 'speech-stop-failed' });
+    }
+  }
+
+  /**
+   * Immediate teardown for destructive operations (a confirmed erase): close
+   * the socket synchronously, clear the queue and the startedEngine guard, and
+   * ask main to stop the engine now — no flush grace, because the engine files
+   * are about to be deleted. Bumps `generation` and `session` so an in-flight
+   * start cannot dial afterwards and a pending stop() grace wait cannot issue
+   * a duplicate speech:stop. Idempotent; never throws.
+   *
+   * @returns {Promise<{ ok: boolean, stopped?: boolean, reason?: string }>}
+   */
+  async function abort() {
+    generation += 1;
+    session += 1;
+    teardownSocket();
+    const wasStarted = startedEngine;
+    startedEngine = false;
+    activeConfig = null;
+    if (!wasStarted) return { ok: true, stopped: false };
+    const speech = speechBridge();
+    if (!speech || typeof speech.stop !== 'function') {
+      return { ok: true, stopped: true };
+    }
+    try {
+      await speech.stop();
+      return { ok: true, stopped: true };
+    } catch {
+      return { ok: false, reason: 'speech-stop-failed' };
     }
   }
 
@@ -585,7 +755,7 @@ export function createEngineTransport({ onMessage, WebSocketImpl } = {}) {
   /** Is the socket open right now? */
   const isOpen = () => state === 'open';
 
-  return { start, stop, send, getDiagnostics, isOpen };
+  return { start, stop, abort, send, getDiagnostics, isOpen };
 }
 
 // One engine transport per app: every useAudioCapture instance shares

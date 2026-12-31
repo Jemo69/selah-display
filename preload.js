@@ -351,20 +351,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     delete: (id) => ipcRenderer.invoke('bible:delete', { id }),
     parseString: (content, fileName) => ipcRenderer.invoke('bible:parse-string', { content, fileName })
   },
-  // Live Sermon Assist (Phase 2): the engine-control surface.
-  //   live  start / stop / get-state, plus install and select-model — the
-  //         resumable model downloader (progress on speech:progress,
-  //         republished state on speech:install-state) and digest-verified
-  //         model selection. install accepts { modelId } to start/join a
-  //         download and { modelId, cancel:true } to cancel it.
-  //   stub  uninstall (Phase 6 erase) and benchmark (Phase 3) — real
-  //         argument shapes, documented { ok:false, code:'not-implemented' }
-  //         replies until those phases land.
-  //   history (Decision D9 / Phase 4): browse / search / export / erase the
-  //         local transcript history, plus `append` — the write path the
-  //         supervisor will call directly once its module may be edited.
-  //         `list` replies with summaries only (no segment text); only
-  //         `get` and the bounded excerpts of `search` return content.
+  // Sermon Assist engine controls, diagnostics, and transcript history.
   diagnostics: {
     // The detailed journal: renderer entries (timings, counts, outcomes —
     // never transcript/audio/token text; the diagnostics module redacts

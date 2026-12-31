@@ -420,7 +420,7 @@ describe('GET /api/logs/stream (SSE)', () => {
     expect(all()).toContain('"level":"WARN"');
     const drainedEvent = chunks.find((c) => c.includes('last line before rotation'));
     expect(drainedEvent).toContain('"source":"main"');
-    expect(all()).toContain('new generation');
+    await waitFor(() => all().includes('new generation'));
     req.emit('close');
   });
 

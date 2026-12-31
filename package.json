@@ -123,14 +123,18 @@
       "speech-engine/**/*",
       "!speech-engine/models/**",
       "!speech-engine/bin/**",
-      "!speech-engine/test/**"
+      "!speech-engine/test/**",
+      "!speech-engine/test.entry.js"
     ],
     "asarUnpack": [
       "dist/**/*",
       "server/**/*",
       "preload.js",
       "shared/**/*",
-      "speech-engine/**/*"
+      "speech-engine/**/*",
+      "!speech-engine/scripts/**",
+      "!speech-engine/test/**",
+      "!speech-engine/test.entry.js"
     ],
     "extraResources": [
       {

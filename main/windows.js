@@ -3,6 +3,7 @@ import path from 'path';
 import { isDev, resolveProductionPath, appRoot } from './paths.js';
 import createMainLogger from './logger.js';
 import { backendBaseUrl } from './utils.js';
+import { isAllowedAppUrl, isAllowedExternalUrl } from './ipcSecurity.js';
 
 const log = createMainLogger('Windows');
 
@@ -80,9 +81,25 @@ export function createWindow(route = '/', options = {}) {
     console.error('[Renderer] render process gone:', details);
   });
 
+  const openExternal = (url) => {
+    if (isAllowedExternalUrl(url)) {
+      shell.openExternal(url).catch(() => log.warn('Could not open external URL'));
+    }
+  };
+
   win.webContents.setWindowOpenHandler(({ url }) => {
-    try { shell.openExternal(url); } catch (e) { log.error('Failed to open external URL:', url, e); }
+    openExternal(url);
     return { action: 'deny' };
+  });
+
+  win.webContents.on('will-navigate', (event, url) => {
+    if (isAllowedAppUrl(url)) return;
+    event.preventDefault();
+    openExternal(url);
+  });
+
+  win.webContents.on('will-redirect', (event, url) => {
+    if (!isAllowedAppUrl(url)) event.preventDefault();
   });
 
   // Honor PORT so custom-port boots (dogfood, side-by-side instances) load

@@ -189,12 +189,19 @@ async function exists(target) {
 export async function removePathStep({ id, target, bytes = 0 }) {
   try {
     await fs.rm(target, { recursive: true, force: true });
-    return { id, ok: true, removed: true, bytes };
   } catch (error) {
     // A CODE only. The path could contain a username, and a message could
     // quote it.
-    return { id, ok: false, removed: false, bytes: 0, code: error?.code ?? error?.name ?? 'error' };
+    const code = error?.code ?? error?.name ?? 'error';
+    const stillThere = await exists(target);
+    return { id, ok: false, removed: false, bytes: 0, code: stillThere ? 'erase-incomplete' : code };
   }
+  // `force: true` suppresses ENOENT, but a path that still exists (locked
+  // executable, permission denial) must never be billed as reclaimed.
+  if (await exists(target)) {
+    return { id, ok: false, removed: false, bytes: 0, code: 'erase-incomplete' };
+  }
+  return { id, ok: true, removed: true, bytes };
 }
 
 /**

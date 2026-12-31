@@ -19,7 +19,7 @@
 
 const MAX_ENTRIES = 2000;
 
-/** Keys whose values must never reach any log, at any depth. */
+/** Canonical key names (lowercase, alphanumeric only) whose values never reach any log. */
 const REDACTED_KEYS = new Set([
   'text',
   'transcript',
@@ -33,15 +33,51 @@ const REDACTED_KEYS = new Set([
   'pcm',
   'wav',
   'token',
-  'engineToken',
+  'enginetoken',
+  'accesstoken',
+  'refreshtoken',
+  'idtoken',
+  'apikey',
+  'key',
+  'jwt',
   'secret',
   'password',
   'authorization',
-  'verseText',
+  'versetext',
   'content',
   'body',
   'payload',
 ]);
+
+/**
+ * Safe, non-secret suffixes: these describe a secret (a count, length, type,
+ * status, …) rather than carrying its value. Checked before the generic
+ * token/secret/key suffix rule so diagnostics can still report e.g.
+ * `tokenCount` or `safeKeyCounter` without redacting useful numbers.
+ */
+const SAFE_KEY_SUFFIXES =
+  /(?:count|length|size|bytes|chars|type|kind|status|present|configured|required|enabled|available|source|hint|prefix|id|name|label|url|bits|version|attempts|failures|errors|masked|expiresat|ttl)$/;
+
+const isRedactedKey = (key) => {
+  const canonical = String(key).toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (REDACTED_KEYS.has(canonical)) return true;
+  if (SAFE_KEY_SUFFIXES.test(canonical)) return false;
+  return /(?:token|secret|key|jwt|password|authorization)$/.test(canonical);
+};
+
+const SECRET_IN_TEXT =
+  /\b([A-Za-z0-9_-]*(?:api[_-]?key|apikey|key|jwt|token|secret|password|authorization))\b(?:\\?")?\s*[:=]\s*(?:\\?"([^"\\]*(?:\\.[^"\\]*)*)\\?"|\\?'([^'\\]*(?:\\.[^'\\]*)*)\\?'|([^\s,;}\]]+))/gi;
+const JWT_IN_TEXT = /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g;
+const BEARER_IN_TEXT = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const SK_KEY_IN_TEXT = /\bsk-[A-Za-z0-9_-]{4,}\b/g;
+
+const scrubText = (value) =>
+  String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(BEARER_IN_TEXT, 'Bearer [redacted]')
+    .replace(SK_KEY_IN_TEXT, '[redacted]')
+    .replace(SECRET_IN_TEXT, '$1=[redacted]')
+    .replace(JWT_IN_TEXT, '[redacted]');
 
 const summarizeValue = (value) => {
   if (typeof value === 'string') return `[redacted ${value.length} chars]`;
@@ -60,7 +96,7 @@ const sanitizeDetail = (value, depth = 0) => {
   if (value && typeof value === 'object') {
     const out = {};
     for (const [key, entry] of Object.entries(value)) {
-      if (REDACTED_KEYS.has(key)) {
+      if (isRedactedKey(key)) {
         out[key] = summarizeValue(entry);
       } else {
         try {
@@ -72,8 +108,12 @@ const sanitizeDetail = (value, depth = 0) => {
     }
     return out;
   }
-  if (typeof value === 'string' && value.length > 2000) {
-    return `${value.slice(0, 2000)}… [truncated ${value.length - 2000} chars]`;
+  if (typeof value === 'string') {
+    const clean = scrubText(value);
+    if (clean.length > 2000) {
+      return `${clean.slice(0, 2000)}… [truncated ${clean.length - 2000} chars]`;
+    }
+    return clean;
   }
   return value;
 };
@@ -111,8 +151,8 @@ export const diag = (level, category, message, details) => {
       seq: (sequence += 1),
       ts: new Date().toISOString(),
       level,
-      category: String(category || 'app'),
-      message: String(message || ''),
+      category: scrubText(String(category || 'app')),
+      message: scrubText(String(message || '')),
       ...(details && typeof details === 'object' ? { details: sanitizeDetail(details) } : null),
     };
     entries.push(entry);
