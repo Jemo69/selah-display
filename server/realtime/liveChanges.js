@@ -12,12 +12,22 @@ function parseChange(target, patch) {
       throw new Error('Supply non-empty overlay HTML of at most 64000 characters.');
     case 'countdown': {
       const size = patch.size ?? 48;
-      if (typeof patch.label === 'string' && patch.label.trim() && patch.label.length <= 100
-        && Number.isInteger(patch.seconds) && patch.seconds >= 5 && patch.seconds <= 3600
-        && Number.isInteger(size) && size >= 32 && size <= 240) {
-        return { kind: patch.kind, label: patch.label.trim(), seconds: patch.seconds, size };
+      const label = typeof patch.label === 'string' ? patch.label.trim() : '';
+      let seconds = patch.seconds;
+      if (patch.endsAt !== undefined) {
+        if (!Number.isFinite(patch.endsAt)) {
+          throw new Error('endsAt must be an epoch timestamp in milliseconds.');
+        }
+        // The server clock converts the absolute target to a duration, so
+        // client/server clock drift cannot skew the countdown.
+        seconds = Math.ceil((patch.endsAt - Date.now()) / 1000);
       }
-      throw new Error('Supply a countdown label up to 100 characters, seconds between 5 and 3600, and an optional size between 32 and 240.');
+      if (label && label.length <= 100
+        && Number.isInteger(seconds) && seconds >= 5 && seconds <= 43200
+        && Number.isInteger(size) && size >= 32 && size <= 240) {
+        return { kind: patch.kind, label, seconds, size };
+      }
+      throw new Error('Supply a countdown label up to 100 characters, seconds or endsAt between 5 and 43200, and an optional size between 32 and 240.');
     }
     case 'stream_font_size':
       if (target === 'stream' && Number.isInteger(patch.fontSize) && patch.fontSize >= 12 && patch.fontSize <= 200) {
@@ -123,8 +133,8 @@ export function createLiveChanges(readTarget) {
       const countdownMinutes = patch.kind === 'countdown' ? Math.ceil(patch.seconds / 60) : 0;
       minutes ??= Math.max(15, countdownMinutes);
       if (minutes < countdownMinutes) throw new Error('The portal must last at least as long as the countdown.');
-      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) {
-        throw new Error('minutes must be an integer between 1 and 60.');
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 720) {
+        throw new Error('minutes must be an integer between 1 and 720.');
       }
       const lineText = typeof snapshot.line === 'string' ? snapshot.line : snapshot.line?.displayText;
       if (patch.kind === 'stream_font_size' && (!lineText?.trim() || !snapshot.settings.streamBandEnabled)) {

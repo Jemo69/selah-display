@@ -154,6 +154,29 @@ describe('server/mcpCore JSON-RPC protocol', () => {
     expect(parsed.sections).toEqual(APP_CONFIG_SECTIONS);
   });
 
+  it('reports the server clock and offers endsAt in the countdown schema', async () => {
+    const before = Date.now();
+    const res = await handleMcpMessage({
+      jsonrpc: '2.0', id: 35, method: 'tools/call',
+      params: { name: 'get_server_time', arguments: {} },
+    });
+    expect(res.result.isError).toBe(false);
+    const t = res.result.structuredContent;
+    expect(t.epochMs).toBeGreaterThanOrEqual(before);
+    expect(t.epochMs).toBeLessThanOrEqual(Date.now());
+    expect(new Date(t.iso).getTime()).toBe(t.epochMs);
+    expect(typeof t.timezone).toBe('string');
+    expect(t.utcOffsetMinutes).toBe(-new Date().getTimezoneOffset());
+
+    const tools = (await handleMcpMessage({ jsonrpc: '2.0', id: 36, method: 'tools/list' })).result.tools;
+    const preview = tools.find((tool) => tool.name === 'preview_live_change');
+    const countdown = preview.inputSchema.properties.change.oneOf
+      .find((schema) => schema.properties.kind.const === 'countdown');
+    expect(countdown.properties.endsAt.description).toMatch(/server-clock/);
+    expect(countdown.properties.seconds.maximum).toBe(43200);
+    expect(preview.inputSchema.properties.minutes.maximum).toBe(720);
+  });
+
   it('proxies an installed extension tool and gates install to loopback callers', async () => {
     await setExtensionsEnabled(true);
     const extension = await installMcpExtension({

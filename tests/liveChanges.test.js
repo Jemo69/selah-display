@@ -172,4 +172,37 @@ describe('temporary live display changes', () => {
       change: { kind: 'countdown', label: 'x', seconds: 60, size: 999 },
     })).toThrow(/size between 32 and 240/);
   });
+
+  it('derives countdown seconds from an endsAt epoch on the server clock', () => {
+    const id = changes.preview({
+      target: 'stream',
+      goal: 'Countdown to midnight',
+      change: { kind: 'countdown', label: 'Midnight', endsAt: Date.now() + 7200 * 1000 },
+    }).id;
+    approval(id);
+    const receive = vi.fn();
+    stream.on('liveChangeUpdate', receive);
+    changes.apply(id);
+    expect(receive.mock.calls[0][0].patch.seconds).toBe(7200);
+    expect(() => changes.preview({
+      target: 'stream', goal: 'Already past',
+      change: { kind: 'countdown', label: 'Late', endsAt: Date.now() - 1000 },
+    })).toThrow(/seconds or endsAt between 5 and 43200/);
+    expect(() => changes.preview({
+      target: 'stream', goal: 'Too long',
+      change: { kind: 'countdown', label: 'All day', seconds: 50000 },
+    })).toThrow(/43200/);
+  });
+
+  it('allows a 12-hour overlay lease and rejects longer ones', () => {
+    const id = changes.preview({
+      target: 'stream', goal: 'NYE overlay', minutes: 720,
+      change: { kind: 'overlay', html: '<div>HAPPY NEW YEAR</div>' },
+    }).id;
+    expect(changes.status(id).state).toBe('preview');
+    expect(() => changes.preview({
+      target: 'stream', goal: 'Forever', minutes: 999,
+      change: { kind: 'overlay', html: '<div>x</div>' },
+    })).toThrow(/between 1 and 720/);
+  });
 });
