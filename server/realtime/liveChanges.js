@@ -10,12 +10,15 @@ function parseChange(target, patch) {
         return { kind: patch.kind, html: patch.html };
       }
       throw new Error('Supply non-empty overlay HTML of at most 64000 characters.');
-    case 'countdown':
+    case 'countdown': {
+      const size = patch.size ?? 48;
       if (typeof patch.label === 'string' && patch.label.trim() && patch.label.length <= 100
-        && Number.isInteger(patch.seconds) && patch.seconds >= 5 && patch.seconds <= 3600) {
-        return { kind: patch.kind, label: patch.label.trim(), seconds: patch.seconds };
+        && Number.isInteger(patch.seconds) && patch.seconds >= 5 && patch.seconds <= 3600
+        && Number.isInteger(size) && size >= 32 && size <= 240) {
+        return { kind: patch.kind, label: patch.label.trim(), seconds: patch.seconds, size };
       }
-      throw new Error('Supply a countdown label up to 100 characters and seconds between 5 and 3600.');
+      throw new Error('Supply a countdown label up to 100 characters, seconds between 5 and 3600, and an optional size between 32 and 240.');
+    }
     case 'stream_font_size':
       if (target === 'stream' && Number.isInteger(patch.fontSize) && patch.fontSize >= 12 && patch.fontSize <= 200) {
         return { kind: patch.kind, fontSize: patch.fontSize };

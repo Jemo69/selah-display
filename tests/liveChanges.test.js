@@ -149,4 +149,27 @@ describe('temporary live display changes', () => {
     expect(handler).toHaveBeenLastCalledWith(null);
     expect(display.showState).toBe('LIVE');
   });
+
+  it('carries a countdown size through preview and apply, and rejects bad sizes', () => {
+    const id = changes.preview({
+      target: 'stream',
+      goal: 'Large countdown for the lobby',
+      change: { kind: 'countdown', label: 'Service starts in', seconds: 300, size: 120 },
+    }).id;
+    approval(id);
+    const receive = vi.fn();
+    stream.on('liveChangeUpdate', receive);
+    changes.apply(id);
+    expect(receive.mock.calls[0][0].patch).toMatchObject({
+      kind: 'countdown', label: 'Service starts in', seconds: 300, size: 120,
+    });
+    expect(() => changes.preview({
+      target: 'stream', goal: 'Too small',
+      change: { kind: 'countdown', label: 'x', seconds: 60, size: 10 },
+    })).toThrow(/size between 32 and 240/);
+    expect(() => changes.preview({
+      target: 'stream', goal: 'Too big',
+      change: { kind: 'countdown', label: 'x', seconds: 60, size: 999 },
+    })).toThrow(/size between 32 and 240/);
+  });
 });
