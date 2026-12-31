@@ -13,7 +13,7 @@
  * behind a "learn more", because a privacy feature that hides its own limits
  * is worse than no privacy feature — it manufactures trust it cannot back up.
  */
-import React, { useState } from 'react';
+import React from 'react';
 import useSpeechStore from '../../context/SpeechStore';
 import EraseSermonAssistCard from './EraseSermonAssistCard';
 // From shared/, NOT main/: the disclosure must travel with the behaviour, and
@@ -27,11 +27,13 @@ import { REDACTION_LIMITS } from '../../../shared/speech/redaction.js';
  * @param {(message: string) => void} [props.onErase] not used by the panel itself
  */
 const SermonAssistSafetyPanel = ({ darkMode = true, cardClass, titleClass, limits = null, guardrail = null }) => {
+  const networkMode = useSpeechStore((state) => state.where === 'network');
   const historyEnabled = useSpeechStore((state) => state.historyEnabled);
   const setHistoryEnabled = useSpeechStore((state) => state.setHistoryEnabled);
+  const redactionEnabled = useSpeechStore((state) => state.redactionEnabled);
+  const setRedactionEnabled = useSpeechStore((state) => state.setRedactionEnabled);
   const noticeDismissed = useSpeechStore((state) => state.guardrailNoticeDismissed);
   const dismissGuardrailNotice = useSpeechStore((state) => state.dismissGuardrailNotice);
-  const [redactionEnabled, setRedactionEnabled] = useState(true);
 
   const card = cardClass ?? 'rounded-xl border p-5 space-y-4';
   const title = titleClass ?? 'text-[11px] font-bold uppercase tracking-wider';
@@ -55,11 +57,27 @@ const SermonAssistSafetyPanel = ({ darkMode = true, cardClass, titleClass, limit
                   produced "4.8 GB MB". */}
               <Limit label="Memory ceiling" value={formatMb(limits.memoryMb)} hint="of this computer" />
               <Limit label="Installed" value={formatMb(limits.totalMemMb)} hint="total memory" />
-              <Limit label="CPU ceiling" value={`${Math.round(limits.cpuFraction * 100)}%`} hint="of all cores" />
-              <Limit label="Cores" value={String(limits.cpuCount)} hint="detected" />
+              <Limit
+                label="CPU ceiling"
+                value={typeof limits.cpuFraction === 'number' && Number.isFinite(limits.cpuFraction)
+                  ? `${Math.round(limits.cpuFraction * 100)}%`
+                  : '—'}
+                hint="of all cores"
+              />
+              <Limit
+                label="Cores"
+                value={typeof limits.cpuCount === 'number' && Number.isFinite(limits.cpuCount)
+                  ? String(limits.cpuCount)
+                  : '—'}
+                hint="detected"
+              />
               <Limit
                 label="Times suspended"
-                value={String(guardrail?.trips ?? 0)}
+                value={guardrail?.trips == null
+                  ? '0'
+                  : typeof guardrail.trips === 'number' && Number.isFinite(guardrail.trips)
+                    ? String(guardrail.trips)
+                    : '—'}
                 hint="this session"
               />
             </dl>
@@ -67,9 +85,12 @@ const SermonAssistSafetyPanel = ({ darkMode = true, cardClass, titleClass, limit
             {/* Why the number is what it is. A limit with no reason looks
                 arbitrary, and an arbitrary limit is one a user will raise. */}
             <p className={`text-xs ${muted}`} data-testid="safety-limits-rationale">
-              The memory limit is {Math.round(limits.memoryFraction * 100)}% of this machine
-              {limits.memoryMb !== limits.memoryMbByFraction
-                ? `, capped at ${formatMb(limits.memoryMbCeiling)} MB`
+              {typeof limits.memoryFraction === 'number' && Number.isFinite(limits.memoryFraction)
+                ? `The memory limit is ${Math.round(limits.memoryFraction * 100)}% of this machine`
+                : 'The memory limit is calculated for this machine'}
+              {limits.memoryMb !== limits.memoryMbByFraction &&
+              typeof limits.memoryMbCeiling === 'number' && Number.isFinite(limits.memoryMbCeiling)
+                ? `, capped at ${formatMb(limits.memoryMbCeiling)}`
                 : ''}
               . It is calculated from this computer rather than fixed, because an 8 GB laptop and a
               64 GB desktop need different limits.
@@ -129,14 +150,16 @@ const SermonAssistSafetyPanel = ({ darkMode = true, cardClass, titleClass, limit
           <input
             type="checkbox"
             data-testid="safety-history-toggle"
-            checked={Boolean(historyEnabled)}
+            checked={!networkMode && Boolean(historyEnabled)}
+            disabled={networkMode}
             onChange={(event) => setHistoryEnabled(event.target.checked)}
           />
           <span>
             <span className="font-semibold">Save transcripts after each service</span>
             <p className={`${muted} mt-0.5`}>
-              On by default, so you can search a service later. Turn it off and nothing is written
-              at all — the transcript exists only while you are using it.
+              {networkMode
+                ? 'Network mode streams a live transcript without saving it on this computer.'
+                : 'On by default so you can search a service later. Turn it off and nothing is written to this computer.'}
             </p>
           </span>
         </label>
@@ -145,7 +168,7 @@ const SermonAssistSafetyPanel = ({ darkMode = true, cardClass, titleClass, limit
           <input
             type="checkbox"
             data-testid="safety-redaction-toggle"
-            checked={redactionEnabled}
+            checked={Boolean(redactionEnabled)}
             onChange={(event) => setRedactionEnabled(event.target.checked)}
           />
           <span>

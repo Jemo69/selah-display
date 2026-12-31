@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { modelsForProvider } from 'shared/speech';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('SpeechStore');
@@ -84,6 +85,7 @@ export const speechDefaults = () => ({
     showEngineErrors: true, // engine error banner in the rail, default ON — the operator can hide it
   },
   historyEnabled: true, // D9: transcript history ON BY DEFAULT
+  redactionEnabled: true, // personal details removed before saving, ON BY DEFAULT
 
   // Phase 3 benchmark results. PERSISTED, because plan 9.4 requires them to
   // "persist in useSpeechStore and be re-readable forever, so a re-benchmark is
@@ -137,9 +139,13 @@ const PERSISTED_KEYS = [
   'networkEndpoint',
   // Phase 3. Null means "decide at runtime from the browser locale".
   'speechLocale',
+  // Phase 7. The quote PROVIDER is a preference; consent is per service and
+  // deliberately NOT persisted (see speechDefaults).
+  'quoteProviderId',
   'audio',
   'ui',
   'historyEnabled',
+  'redactionEnabled',
   // Phase 3. Sanitised below rather than trusted: a blob is untrusted input,
   // and a hand-edited result row must not be able to put arbitrary strings
   // into the panel.
@@ -189,6 +195,10 @@ const sanitizeStoredState = (input) => {
     typeof out.speechLocale === 'string' || out.speechLocale === null
       ? out.speechLocale
       : defaults.speechLocale;
+  out.quoteProviderId =
+    typeof out.quoteProviderId === 'string' || out.quoteProviderId === null
+      ? out.quoteProviderId
+      : defaults.quoteProviderId;
   out.networkEndpoint =
     typeof out.networkEndpoint === 'string' || out.networkEndpoint === null
       ? out.networkEndpoint
@@ -222,10 +232,12 @@ const sanitizeStoredState = (input) => {
           measured: row.measured === true,
           reason: typeof row.reason === 'string' ? row.reason.slice(0, 400) : '',
           engineKind: typeof row.engineKind === 'string' ? row.engineKind.slice(0, 64) : null,
-          wer: finiteOrNull(row.wer),
-          rtf: finiteOrNull(row.rtf),
-          cpuPercent: finiteOrNull(row.cpuPercent),
-          rssMb: finiteOrNull(row.rssMb),
+          // A row that was never measured has no metrics, whatever numbers a
+          // hand-edited blob claims.
+          wer: row.measured === true ? finiteOrNull(row.wer) : null,
+          rtf: row.measured === true ? finiteOrNull(row.rtf) : null,
+          cpuPercent: row.measured === true ? finiteOrNull(row.cpuPercent) : null,
+          rssMb: row.measured === true ? finiteOrNull(row.rssMb) : null,
           at: typeof row.at === 'number' && Number.isFinite(row.at) ? row.at : null,
         }))
     : defaults.benchmarkResults;
@@ -246,6 +258,10 @@ const sanitizeStoredState = (input) => {
     typeof out.historyEnabled === 'boolean'
       ? out.historyEnabled
       : defaults.historyEnabled;
+  out.redactionEnabled =
+    typeof out.redactionEnabled === 'boolean'
+      ? out.redactionEnabled
+      : defaults.redactionEnabled;
 
   return out;
 };
@@ -264,7 +280,18 @@ const useSpeechStore = create(
         set({ where: VALID_WHERE.includes(where) ? where : 'local' }),
       setEngineMode: (engineMode) =>
         set({ engineMode: VALID_ENGINE_MODE.includes(engineMode) ? engineMode : 'prod' }),
-      setProviderId: (providerId) => set({ providerId }),
+      setProviderId: (providerId) =>
+        set((state) => {
+          if (providerId === state.providerId) return {};
+          const models = modelsForProvider(providerId);
+          const modelId =
+            providerId === 'osondevice' || models.length === 0
+              ? state.modelId
+              : models.some((model) => model.id === state.modelId)
+                ? state.modelId
+                : (models.find((model) => model.default === true) ?? models[0]).id;
+          return { providerId, modelId };
+        }),
       setModelId: (modelId) => set({ modelId }),
       setCloudProviderId: (cloudProviderId) =>
         set({
@@ -296,8 +323,17 @@ const useSpeechStore = create(
         set((state) => {
           if (!result || typeof result.modelId !== 'string') return state;
           const rest = state.benchmarkResults.filter((row) => row.modelId !== result.modelId);
+          const measured = result.measured === true;
           return {
-            benchmarkResults: [...rest, { ...result }],
+            benchmarkResults: [
+              ...rest,
+              {
+                ...result,
+                measured,
+                wer: measured ? finiteOrNull(result.wer) : null,
+                rtf: measured ? finiteOrNull(result.rtf) : null,
+              },
+            ],
             // Remember which engine produced these, so results from a since-
             // upgraded engine can be told apart instead of silently mixed.
             benchmarkEngineVersion:
@@ -322,6 +358,8 @@ const useSpeechStore = create(
       setUI: (partial) => set((state) => ({ ui: { ...state.ui, ...partial } })),
       setHistoryEnabled: (historyEnabled) =>
         set({ historyEnabled: Boolean(historyEnabled) }),
+      setRedactionEnabled: (redactionEnabled) =>
+        set({ redactionEnabled: Boolean(redactionEnabled) }),
 
       // --- spoken locale (Phase 3) -----------------------------------------
       // `null` is a meaningful value, not a reset: it hands the decision back
@@ -330,9 +368,11 @@ const useSpeechStore = create(
       setQuoteProviderId: (quoteProviderId) =>
         set({
           quoteProviderId: typeof quoteProviderId === 'string' ? quoteProviderId : null,
-          // A new provider invalidates the previous consent. Consent to send
-          // text to one provider is not consent to send it to another.
+          // A new provider invalidates the previous consent AND key readiness.
+          // Consent to send text to one provider is not consent to send it to
+          // another, and a verified key for one is not evidence for the next.
           quoteConsented: false,
+          quoteKeyReady: false,
         }),
       setQuoteConsented: (quoteConsented) => set({ quoteConsented: Boolean(quoteConsented) }),
       setQuoteKeyReady: (quoteKeyReady) => set({ quoteKeyReady: Boolean(quoteKeyReady) }),
@@ -371,9 +411,12 @@ const useSpeechStore = create(
         modelId: state.modelId,
         cloudProviderId: state.cloudProviderId,
         networkEndpoint: state.networkEndpoint,
+        speechLocale: state.speechLocale,
+        quoteProviderId: state.quoteProviderId,
         audio: state.audio,
         ui: state.ui,
         historyEnabled: state.historyEnabled,
+        redactionEnabled: state.redactionEnabled,
         // Phase 3: results persist so a re-benchmark is always deliberate
         // (plan 9.4), and survive a restart so the machine does not re-measure
         // the whole catalog on every launch. `benchmarkRunningId` is
@@ -410,7 +453,5 @@ const useSpeechStore = create(
 );
 
 log.info('SpeechStore initialized');
-
-if (typeof window !== 'undefined') window.__speechStore = useSpeechStore;
 
 export default useSpeechStore;

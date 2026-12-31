@@ -32,22 +32,25 @@ describe('the plan examples, verbatim', () => {
     expect(suggestion.confidence).toBeCloseTo(THRESHOLDS.detectors.spoken);
   });
 
-  it('"first Peter five" -> 1 Peter 5 (detector 1)', () => {
+  it('"first Peter five" -> chapter-only 1 Peter 5, never auto-verse-1', () => {
     const suggestion = detectVerse('first Peter five');
     expect(suggestion.detector).toBe('spoken');
-    expect(suggestion.verse).toMatchObject({ book: '1 Peter', chapter: 5, verse: 1 });
-    expect(suggestion.verse.reference).toBe('1 Peter 5:1');
+    expect(suggestion.verse).toMatchObject({ book: '1 Peter', chapter: 5, verse: null, chapterOnly: true });
+    expect(suggestion.verse.reference).toBe('1 Peter 5');
+    expect(suggestion.confirmRequired).toBe(true);
+    expect(suggestion.confidence).toBeLessThan(0.6);
   });
 
   it('"forty two" -> nothing (digits without a book are not a reference)', () => {
     expect(detectVerse('forty two')).toBeNull();
   });
 
-  it('"Psalms twenty three" -> Psalm 23:1 (detector 2 — the table owns the plural)', () => {
+  it('"Psalms twenty three" -> chapter-only Psalm 23 (detector 2 — the table owns the plural)', () => {
     const suggestion = detectVerse('Psalms twenty three');
     expect(suggestion.detector).toBe('alias');
-    expect(suggestion.verse).toMatchObject({ book: 'Psalm', chapter: 23, verse: 1 });
-    expect(suggestion.verse.reference).toBe('Psalm 23:1');
+    expect(suggestion.verse).toMatchObject({ book: 'Psalm', chapter: 23, verse: null, chapterOnly: true });
+    expect(suggestion.verse.reference).toBe('Psalm 23');
+    expect(suggestion.confirmRequired).toBe(true);
   });
 
   it('spoken ranges: "sixteen through eighteen" inside a reference -> 16–18', () => {
@@ -73,7 +76,8 @@ describe('detector ordering: strict, first that fires wins', () => {
       searchResults: [fuzzyHit({ reference: 'Psalm 23:1', score: 0.99 })],
     });
     expect(suggestion.detector).toBe('spoken');
-    expect(suggestion.verse.reference).toBe('Psalm 23:1');
+    expect(suggestion.verse.reference).toBe('Psalm 23');
+    expect(suggestion.confirmRequired).toBe(true);
   });
 
   it('a transcript matching only detector 2 wins via 2, never reaching 3', () => {
@@ -83,7 +87,7 @@ describe('detector ordering: strict, first that fires wins', () => {
       searchResults: [fuzzyHit()],
     });
     expect(suggestion.detector).toBe('alias');
-    expect(suggestion.verse).toMatchObject({ book: 'Revelation', chapter: 22, verse: 1 });
+    expect(suggestion.verse).toMatchObject({ book: 'Revelation', chapter: 22, verse: null });
     expect(suggestion.ambiguous).toBe(false);
   });
 

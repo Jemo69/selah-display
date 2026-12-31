@@ -108,6 +108,10 @@ afterEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('deriveSuggestions', () => {
+  // A real engine's health payload. deriveSuggestions fails closed unless an
+  // engine has proved a non-canned backend, so tests that expect cards supply it.
+  const REAL_HEALTH = { backend: 'whispercpp' };
+
   it('lane 1: the newest segment ranks current / match / after', () => {
     const out = deriveSuggestions({
       segments: [segment('that saved a wretch like me')],
@@ -116,6 +120,7 @@ describe('deriveSuggestions', () => {
       lanes: LYRIC_LANES,
       dismissed: [],
       note: null,
+      health: REAL_HEALTH,
     });
 
     expect(out.gateReason).toBe('');
@@ -134,6 +139,7 @@ describe('deriveSuggestions', () => {
       lanes: LYRIC_LANES,
       dismissed: [],
       note,
+      health: REAL_HEALTH,
     });
 
     expect(out.gateReason).toBe('');
@@ -152,6 +158,7 @@ describe('deriveSuggestions', () => {
       lanes: LYRIC_LANES,
       dismissed: [],
       note: null,
+      health: REAL_HEALTH,
     });
     expect(out.verse).not.toBeNull();
     expect(out.verse.verse.reference).toBe('Isaiah 45:2');
@@ -182,6 +189,7 @@ describe('deriveSuggestions', () => {
     expect(out.lyric).toBeNull();
     expect(out.verse).toBeNull();
     expect(out.note).toBeNull();
+    expect(out.quote).toBeNull();
   });
 
   it('a canned engine reports no gate reason — nothing was rejected by a gate', () => {
@@ -208,23 +216,37 @@ describe('deriveSuggestions', () => {
       lanes: LYRIC_LANES,
       dismissed: [],
       note: null,
-      health: { backend: 'whispercpp' },
+      health: REAL_HEALTH,
     });
 
     expect(out.verse.verse.reference).toBe('John 3:16');
   });
 
-  it('no health payload at all is treated as "not proven canned"', () => {
-    const out = deriveSuggestions({
+  it('fails closed on absent, unknown, or whitespace-padded canned health', () => {
+    const note = appendFinalSegment(createSermonNote({ now: 1 }), segment('the Lord is my shepherd'));
+    const base = {
       segments: [segment('John 3:16 for God so loved the world')],
       lyrics: LYRICS,
       selectedIndex: 0,
       lanes: LYRIC_LANES,
       dismissed: [],
-      note: null,
-    });
-
-    expect(out.verse.verse.reference).toBe('John 3:16');
+      note,
+    };
+    for (const health of [
+      undefined,
+      null,
+      {},
+      { backend: 'unknown' },
+      { backend: ' Fake ' },
+      { backend: 'FAKE' },
+    ]) {
+      const out = deriveSuggestions({ ...base, health });
+      expect(out.lyric, JSON.stringify(health)).toBeNull();
+      expect(out.verse, JSON.stringify(health)).toBeNull();
+      expect(out.note, JSON.stringify(health)).toBeNull();
+      expect(out.quote, JSON.stringify(health)).toBeNull();
+      expect(out.gateReason, JSON.stringify(health)).toBe('');
+    }
   });
 
   it('a failing gate blanks every lane — and the reason is text-free', () => {
@@ -235,11 +257,13 @@ describe('deriveSuggestions', () => {
       lanes: LYRIC_LANES,
       dismissed: [],
       note: null,
+      health: REAL_HEALTH,
     });
 
     expect(out.lyric).toBeNull();
     expect(out.verse).toBeNull();
     expect(out.note).toBeNull();
+    expect(out.quote).toBeNull();
     expect(out.gateReason).toBe('flagged as no speech by the model');
     // The reason never carries anything that was said.
     expect(out.gateReason).not.toContain('John');
@@ -256,6 +280,7 @@ describe('deriveSuggestions', () => {
       lanes: LYRIC_LANES,
       dismissed: [],
       note: null,
+      health: REAL_HEALTH,
     });
 
     expect(out.gateReason).toBe('');
@@ -272,12 +297,31 @@ describe('deriveSuggestions', () => {
       lanes: OFF_LANES,
       dismissed: [],
       note: appendFinalSegment(createSermonNote({ now: 1 }), segment('a note line')),
+      health: REAL_HEALTH,
     });
 
     expect(out.lyric).toBeNull();
     expect(out.verse).toBeNull();
     expect(out.note).toBeNull();
     expect(OFF_LANES.every((lane) => lane.reason.trim().length > 0)).toBe(true);
+  });
+
+  it('a gate-discarded reference in the tail cannot resurrect as a verse card', () => {
+    const out = deriveSuggestions({
+      segments: [
+        segment('John 3:16 for God so loved the world', { noSpeechProb: 0.95 }),
+        segment('Amen.'),
+      ],
+      lyrics: LYRICS,
+      selectedIndex: 0,
+      lanes: LYRIC_LANES,
+      dismissed: [],
+      note: null,
+      health: REAL_HEALTH,
+    });
+
+    expect(out.gateReason).toBe('');
+    expect(out.verse).toBeNull();
   });
 
   it('a dismissed reference never comes back as a card', () => {
@@ -288,6 +332,7 @@ describe('deriveSuggestions', () => {
       lanes: LYRIC_LANES,
       dismissed: ['John 3:16'],
       note: null,
+      health: REAL_HEALTH,
     });
 
     expect(out.verse).toBeNull();
@@ -307,11 +352,25 @@ describe('capabilitiesForProviderId', () => {
     expect(lyric.reason.trim().length).toBeGreaterThan(0);
   });
 
-  it('word timestamps on leaves the lyric lane enabled and silent', () => {
-    const lanes = capabilitiesForProviderId({ where: 'local', providerId: 'whispercpp' });
-    const lyric = lanes.find((lane) => lane.id === 'lyric');
+  it('live engine health can turn on capabilities the static catalog withholds', () => {
+    const withHealth = capabilitiesForProviderId(
+      { where: 'local', providerId: 'whispercpp' },
+      { wordTimestamps: true, biasSupport: true }
+    );
+    const lyric = withHealth.find((lane) => lane.id === 'lyric');
     expect(lyric.enabled).toBe(true);
     expect(lyric.reason).toBe('');
+    // Without live health, the catalog's conservative default stays in force.
+    const cold = capabilitiesForProviderId({ where: 'local', providerId: 'whispercpp' });
+    expect(cold.find((lane) => lane.id === 'lyric').enabled).toBe(false);
+  });
+
+  it('network mode resolves provider capabilities by providerId, not the cloud table', () => {
+    const lanes = capabilitiesForProviderId(
+      { where: 'network', providerId: 'whispercpp', cloudProviderId: null },
+      { wordTimestamps: true, biasSupport: true }
+    );
+    expect(lanes.find((lane) => lane.id === 'lyric').enabled).toBe(true);
   });
 
   it('an unknown provider turns every lane off, each with a reason', () => {
@@ -366,6 +425,22 @@ describe('capabilitiesForProviderId', () => {
   it('the cloud axis is read from cloudProviderId when where is cloud', () => {
     const lanes = capabilitiesForProviderId({ where: 'cloud', cloudProviderId: 'custom' });
     expect(lanes.find((lane) => lane.id === 'lyric').enabled).toBe(false);
+  });
+
+  it('resolves openai and openrouter cloud capabilities without disabling every lane', () => {
+    for (const cloudProviderId of ['openai', 'openrouter']) {
+      const lanes = capabilitiesForProviderId({ where: 'cloud', cloudProviderId });
+      expect(lanes.find((lane) => lane.id === 'lyric').enabled, cloudProviderId).toBe(false);
+      expect(lanes.find((lane) => lane.id === 'lyric').reason, cloudProviderId).toMatch(/word/i);
+      expect(lanes.find((lane) => lane.id === 'verse').enabled, cloudProviderId).toBe(true);
+      expect(lanes.find((lane) => lane.id === 'note').enabled, cloudProviderId).toBe(true);
+    }
+    // Live capabilities from the cloud engine still win over the static defaults.
+    const withHealth = capabilitiesForProviderId(
+      { where: 'cloud', cloudProviderId: 'openai' },
+      { wordTimestamps: true, biasSupport: true }
+    );
+    expect(withHealth.find((lane) => lane.id === 'lyric').enabled).toBe(true);
   });
 });
 

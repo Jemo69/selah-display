@@ -13,16 +13,17 @@
  * credentials differ. So the difference between providers is data, not code —
  * which is also what makes adding a fifth one a data change.
  *
- * THE CALLER OWNS CONSENT. `requestQuote` does NOT check whether the operator
- * agreed; `assertMaySend()` in shared/speech/quotePolicy.js does, and it is the
- * renderer's job to call it first. That split is deliberate — a consent check
- * buried inside a fetch wrapper is a consent check that gets skipped the first
- * time someone reaches for the wrapper directly.
+ * CONSENT IS ENFORCED AT THE FETCH BOUNDARY. `assertMaySend()` in
+ * shared/speech/quotePolicy.js is checked inside `requestQuote()` before any
+ * `fetch()` — the same policy string the opt-in UI renders. A consent check
+ * that lives only in the caller is a consent check skipped the first time
+ * someone reaches for this wrapper directly.
  *
  * NO AUDIO IS EVER SENT. Only the transcript tail the operator opted into
  * sharing, and only while the lane is on.
  */
 
+import { assertMaySend } from '../../shared/speech/quotePolicy.js';
 import {
   QUOTE_RESPONSE_SCHEMA,
   QUOTE_SYSTEM_PROMPT,
@@ -164,13 +165,19 @@ export function buildRequest(providerId, text, options = {}) {
  * @param {string} [options.apiKey]
  * @param {string} [options.model]
  * @param {number} [options.minConfidence]
+ * @param {boolean} [options.consented] explicit per-service consent
+ * @param {boolean} [options.providerReady] key saved / local model present
  * @param {AbortSignal} [options.signal]
  * @returns {Promise<{type:string, content:string, confidence:number}|null>}
  */
 export async function requestQuote(options = {}) {
-  const { providerId, text, apiKey, model, minConfidence, signal } = options;
+  const { providerId, text, apiKey, model, minConfidence, consented, providerReady, signal } = options;
 
-  if (!providerId || providerId === 'none') return null;
+  // Fail closed before building or sending a request. No consent, no egress —
+  // regardless of what any caller passes.
+  if (!assertMaySend({ providerId, consented: consented === true, providerReady: providerReady === true }).ok) {
+    return null;
+  }
   if (typeof text !== 'string' || text.trim().length === 0) return null;
 
   const request = buildRequest(providerId, text, { apiKey, model });

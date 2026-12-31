@@ -6,7 +6,7 @@
  * pretending a failed run was a good one.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -101,7 +101,7 @@ describe('ModelBenchmarkPanel', () => {
   it('states the CPU benchmark gate when no GPU probe answered', () => {
     render(<ModelBenchmarkPanel />);
     expect(screen.getByTestId('benchmark-gpu-guidance')).toHaveTextContent(/Backend: CPU/);
-    expect(screen.getByTestId('benchmark-gpu-guidance')).toHaveTextContent(/benchmark-gated/);
+    expect(screen.getByTestId('benchmark-gpu-guidance')).toHaveTextContent(/larger voice models stay off/i);
   });
 
   it('states CUDA evidence without claiming a speedup', async () => {
@@ -115,8 +115,8 @@ describe('ModelBenchmarkPanel', () => {
       expect(screen.getByTestId('benchmark-gpu-guidance')).toHaveTextContent(/Backend: CUDA/);
     });
     const guidance = screen.getByTestId('benchmark-gpu-guidance');
-    expect(guidance).toHaveTextContent(/large-v3 and large-v3-turbo may be benchmarked/);
-    expect(guidance).toHaveTextContent(/No speedup is claimed/);
+    expect(guidance).toHaveTextContent(/larger voice models may be tried/i);
+    expect(guidance).toHaveTextContent(/No speedup is assumed/i);
   });
 
   it('offers Run on every catalog model', () => {
@@ -434,6 +434,86 @@ describe('ModelBenchmarkPanel', () => {
     expect(button).toHaveAttribute('title', expect.stringMatching(/TEST engine/i));
     fireEvent.click(button);
     expect(autoSelectModel).not.toHaveBeenCalled();
+  });
+
+  it('allows a manual Run when the engine is stopped (status idle)', async () => {
+    const benchmark = installBridge(async () => ({ ok: true, ...UNMEASURED }));
+    useSpeechStore.getState().setStatus('idle');
+    render(<ModelBenchmarkPanel />);
+
+    const run = screen.getByTestId('benchmark-run-large-v3');
+    expect(run).toBeEnabled();
+    fireEvent.click(run);
+    await waitFor(() => expect(screen.getByTestId('benchmark-unmeasured-large-v3')).toBeInTheDocument());
+    expect(benchmark).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'large-v3' }));
+  });
+
+  it('cancels an in-flight benchmark and clears benchmarkRunningId on unmount', async () => {
+    let resolveRun;
+    const benchmark = vi.fn(async () => new Promise((resolve) => { resolveRun = resolve; }));
+    window.electronAPI = { speech: { benchmark } };
+    const { unmount } = render(<ModelBenchmarkPanel />);
+
+    fireEvent.click(screen.getByTestId('benchmark-run-large-v3'));
+    await waitFor(() => expect(useSpeechStore.getState().benchmarkRunningId).toBe('large-v3'));
+    expect(screen.getByTestId('benchmark-cancel-large-v3')).toBeInTheDocument();
+
+    unmount();
+    expect(useSpeechStore.getState().benchmarkRunningId).toBeNull();
+    await waitFor(() => expect(benchmark).toHaveBeenCalledWith({ modelId: 'large-v3', cancel: true }));
+
+    // Remounting offers Run again instead of a permanently disabled panel.
+    installBridge(async () => ({ ok: true, ...UNMEASURED }));
+    render(<ModelBenchmarkPanel />);
+    expect(screen.getByTestId('benchmark-run-large-v3')).toBeEnabled();
+    resolveRun?.({ ok: true, ...UNMEASURED });
+  });
+
+  it('keeps auto-select marked running across unmount/remount until main settles', async () => {
+    let resolveAuto;
+    const autoSelectModel = installAutoBridge(
+      () => new Promise((resolve) => { resolveAuto = resolve; })
+    );
+    const { unmount } = render(<ModelBenchmarkPanel />);
+    fireEvent.click(screen.getByTestId('benchmark-auto-select-button'));
+    await waitFor(() => expect(screen.getByTestId('auto-select-progress')).toBeInTheDocument());
+
+    // Main still owns the run after the settings panel unmounts.
+    unmount();
+    render(<ModelBenchmarkPanel />);
+    const remounted = screen.getByTestId('benchmark-auto-select-button');
+    expect(remounted).toBeDisabled();
+    expect(screen.getByTestId('auto-select-progress')).toBeInTheDocument();
+    expect(autoSelectModel).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveAuto?.({ ok: true, code: 'selected', results: [], decision: { modelId: null, reason: 'No results' } });
+    });
+    await waitFor(() => expect(screen.queryByTestId('auto-select-progress')).toBeNull());
+    expect(remounted).toBeEnabled();
+  });
+
+  it('shows a visible notice when useSuggested or cancel IPC rejects', async () => {
+    useSpeechStore.getState().recordBenchmarkResult(MEASURED('large-v3-turbo-q8_0', 0.046, 0.5));
+    window.electronAPI = {
+      speech: {
+        selectModel: vi.fn(async () => { throw new Error('select exploded'); }),
+        benchmark: vi.fn(async () => { throw new Error('cancel exploded'); }),
+      },
+    };
+    render(<ModelBenchmarkPanel />);
+
+    fireEvent.click(screen.getByTestId('benchmark-use-suggested'));
+    await waitFor(() => {
+      expect(screen.getByTestId('benchmark-notice')).toHaveTextContent(/could not be selected/i);
+    });
+    expect(screen.getByTestId('benchmark-use-suggested')).toBeEnabled();
+
+    act(() => useSpeechStore.getState().setBenchmarkRunning('large-v3'));
+    fireEvent.click(screen.getByTestId('benchmark-cancel-large-v3'));
+    await waitFor(() => {
+      expect(screen.getByTestId('benchmark-notice')).toHaveTextContent(/could not be cancelled/i);
+    });
   });
 
   it('persists results but never runtime state', () => {

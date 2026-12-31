@@ -19,6 +19,7 @@ import {
   onRemoteEngineMessage,
 } from '../../src/speech/engineTransport';
 import useSpeechStore, { speechDefaults } from '../../src/context/SpeechStore';
+import { capabilitiesForProviderId, deriveSuggestions } from '../../src/hooks/useSpeechRuntime';
 
 /** A recording stand-in for the browser's native WebSocket. */
 class FakeWebSocket {
@@ -469,7 +470,7 @@ describe('engineTransport', () => {
     });
   });
 
-  it('a remote ready without backend preserves the probe health', async () => {
+  it('a remote ready without backend preserves the probe health and still yields suggestion cards', async () => {
     installBridge(vi.fn(async () => ({
       ok: true,
       engine: {
@@ -500,6 +501,16 @@ describe('engineTransport', () => {
     const health = useSpeechStore.getState().health;
     expect(health).toMatchObject({ remote: true, backend: 'whispercpp', model: 'tiny.en' });
 
+    const lanes = capabilitiesForProviderId({ where: 'network', providerId: 'whispercpp' }, health);
+    const out = deriveSuggestions({
+      segments: [{ t: 'final', sessionId: 's1', text: 'that saved a wretch like me', tStartMs: 0, tEndMs: 1000 }],
+      lyrics: ['Amazing grace how sweet the sound', 'that saved a wretch like me'],
+      selectedIndex: 0,
+      lanes,
+      health,
+    });
+    expect(out.lyric?.match?.index).toBe(1);
+    expect(out.quote).toBeNull();
   });
 
   it('a throwing speech.start while already dialing detaches the zombie socket', async () => {

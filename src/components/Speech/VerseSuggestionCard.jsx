@@ -139,6 +139,7 @@ const VerseSuggestionCard = ({ darkMode = false, suggestion = null, sessionId = 
   const candidateKey = candidates.join('|');
 
   const [options, setOptions] = useState(null); // null = still resolving
+  const [loadError, setLoadError] = useState(false);
   const [index, setIndex] = useState(0);
   const [feedback, setFeedback] = useState('');
 
@@ -152,16 +153,23 @@ const VerseSuggestionCard = ({ darkMode = false, suggestion = null, sessionId = 
     if (!referenceKey) return undefined;
     let alive = true;
     setOptions(null);
+    setLoadError(false);
     setIndex(0);
     setFeedback('');
 
     const names = verse ? [verse.book, ...candidates] : [];
     listVerseTranslations(verse, names)
       .then((list) => {
-        if (alive) setOptions(list);
+        if (alive) {
+          setLoadError(false);
+          setOptions(list);
+        }
       })
       .catch(() => {
-        if (alive) setOptions([]);
+        if (alive) {
+          setLoadError(true);
+          setOptions([]);
+        }
       });
 
     return () => {
@@ -183,7 +191,7 @@ const VerseSuggestionCard = ({ darkMode = false, suggestion = null, sessionId = 
 
   const muted = darkMode ? 'text-gray-400' : 'text-gray-500';
   const canSend = Boolean(payload);
-  const canStage = options === null || options.length > 0;
+  const canStage = !loadError && (options === null || options.length > 0);
 
   const cycleTranslation = () => {
     if (!options || options.length < 2) {
@@ -278,12 +286,18 @@ const VerseSuggestionCard = ({ darkMode = false, suggestion = null, sessionId = 
         </p>
       ) : null}
 
-      <p data-testid="verse-translation" className={`text-[11px] ${muted}`}>
+      <p
+        data-testid="verse-translation"
+        data-error={String(loadError)}
+        className={`text-[11px] ${muted}`}
+      >
         {resolving
           ? 'Resolving this reference against your installed translations…'
           : current
             ? `Resolved from ${current.bibleName}`
-            : 'Not found in any installed translation.'}
+            : loadError
+              ? 'Could not read your installed translations. Try again.'
+              : 'Not found in any installed translation.'}
       </p>
 
       {!resolving && current ? (

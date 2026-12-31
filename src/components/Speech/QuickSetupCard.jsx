@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, CheckCircle2, ChevronDown, Loader2, Mic } from 'lucide-react';
 import useSpeechStore from '../../context/SpeechStore';
 import { loadBenchmarkClip } from '../../speech/benchmarkClip.js';
-import { getModel } from '../../../shared/speech/index.js';
+import { getModel, getProvider } from '../../../shared/speech/index.js';
 import {
   friendlyError,
   setupCandidates,
@@ -24,6 +24,19 @@ import {
  */
 const bridge = () => (typeof window === 'undefined' ? null : window.electronAPI?.speech ?? null);
 
+const currentPlatform = () => {
+  if (typeof navigator === 'undefined') return null;
+  try {
+    const haystack = `${navigator.userAgent || ''} ${navigator.platform || ''}`.toLowerCase();
+    if (haystack.includes('mac')) return 'mac';
+    if (haystack.includes('win')) return 'win';
+    if (haystack.includes('linux') || haystack.includes('x11')) return 'linux';
+  } catch {
+    return null;
+  }
+  return null;
+};
+
 const PRIMARY =
   'inline-flex items-center justify-center gap-2 rounded-md bg-[#7DDBD3] px-4 py-2 text-sm font-semibold text-[#111231] hover:bg-[#42B7A7] disabled:opacity-60 disabled:cursor-not-allowed';
 const readInstallState = (state) => ({
@@ -34,7 +47,26 @@ const readInstallState = (state) => ({
   installedIds: (state?.installState?.installed ?? []).map((entry) => entry.id),
 });
 
+const noInstallProvider = (id) => getProvider(id)?.needsNoInstall === true;
+
+/** A joined download reply is NOT a completed download (main dedupes tasks). */
+const joinedDownload = (reply) =>
+  reply?.alreadyRunning === true || reply?.state === 'downloading';
+
+/** The honest plan when the provider uses the OS's built-in speech service. */
+const noInstallPlan = (plan) => ({
+  ...plan,
+  steps: [
+    { id: 'check', label: 'Checking this computer' },
+    { id: 'select', label: 'Finishing setup' },
+  ],
+  modelId: null,
+  modelName: 'the built-in OS speech service',
+  sizeNote: 'Nothing to download — this computer already has a built-in speech service.',
+});
+
 const QuickSetupCard = ({ darkMode = true }) => {
+  const providerId = useSpeechStore((state) => state.providerId);
   const [phase, setPhase] = useState('idle');
   const [plan, setPlan] = useState(null);
   const [step, setStep] = useState(null);
@@ -63,7 +95,7 @@ const QuickSetupCard = ({ darkMode = true }) => {
     ]).then(([state, gpu]) => {
       if (!alive) return;
       const install = readInstallState(state);
-      setPlan(setupPlan({ gpu, ...install }));
+      setPlan(setupPlan({ gpu, platform: currentPlatform(), ...install }));
     }).catch(() => {
       // Unknown install state is fine. The button still works and rechecks.
     });
@@ -99,7 +131,7 @@ const QuickSetupCard = ({ darkMode = true }) => {
     const detailCode = result?.detailCode ?? result?.code;
     setPhase('error');
     setError({
-      message: friendlyError(friendlyCode),
+      message: result?.friendlyMessage ?? friendlyError(friendlyCode),
       detail: [detailCode, result?.message].filter(Boolean).join(': '),
     });
     setProgress(null);
@@ -108,7 +140,18 @@ const QuickSetupCard = ({ darkMode = true }) => {
   const run = useCallback(async () => {
     if (phase === 'running') return;
     const speech = bridge();
-    const required = ['getState', 'installEngine', 'testEngine', 'install', 'selectModel', 'autoSelectModel', 'setSetupLock'];
+    if (plan?.unsupportedPlatform) {
+      setError({
+        message: 'Local transcription setup is not available on macOS in this build. Cloud, Network, and Practice still work.',
+        detail: 'unsupported-platform',
+      });
+      setPhase('error');
+      return;
+    }
+    const noInstall = noInstallProvider(providerId);
+    const required = noInstall
+      ? ['getState', 'setSetupLock']
+      : ['getState', 'installEngine', 'testEngine', 'install', 'selectModel', 'autoSelectModel', 'setSetupLock'];
     if (!speech || required.some((name) => typeof speech[name] !== 'function')) {
       fail({ code: 'network-unavailable' });
       return;
@@ -147,13 +190,48 @@ const QuickSetupCard = ({ darkMode = true }) => {
 
       const state = await speech.getState();
       if (!mountedRef.current) return;
-      let current = setupPlan({ gpu, ...readInstallState(state) });
+      let current = setupPlan({ gpu, platform: currentPlatform(), ...readInstallState(state) });
       setPlan(current);
+      if (current.unsupportedPlatform) {
+        fail({
+          code: 'unsupported-platform',
+          friendlyMessage: 'Local transcription setup is not available on macOS in this build. Cloud, Network, and Practice still work.',
+          message: 'Local transcription setup is not available on macOS in this build. Cloud, Network, and Practice still work.',
+        });
+        return;
+      }
+
+      // A nothing-to-install provider (e.g. Windows OS on-device) needs no
+      // whisper binary, no whisper model download, and no measured model
+      // selection. Skipping all three is the whole point of the provider.
+      if (noInstall) {
+        if (!done('select')) return;
+        const store = useSpeechStore.getState();
+        store.setWhere('local');
+        store.setEngineMode('prod');
+        if (!getProvider(store.providerId)) store.setProviderId('whispercpp');
+        store.setEnabled(true);
+        store.setLastError(null);
+        store.setStatus('idle');
+        store.requestAutoStart();
+        setPhase('done');
+        stepRef.current = null;
+        setStep(null);
+        return;
+      }
 
       if (current.needsEngine && done('engine')) {
         const installed = await speech.installEngine({ replace: current.engineInstalled === true });
         if (!mountedRef.current) return;
         if (installed?.ok === false) { fail(installed); return; }
+        if (joinedDownload(installed)) {
+          fail({
+            friendlyMessage: 'A speech engine download is already in progress. Wait for it to finish, then try setup again.',
+            detailCode: 'already-running',
+            message: 'engine download already running',
+          });
+          return;
+        }
 
         // Re-plan from the backend the installer actually produced. This is
         // the fix for the dangerous case: CUDA was detected but the installer
@@ -163,13 +241,22 @@ const QuickSetupCard = ({ darkMode = true }) => {
         const afterInstall = readInstallState(afterState);
         current = setupPlan({
           gpu,
-          engineInstalled: true,
+          platform: currentPlatform(),
+          engineInstalled: installed?.ok === true || afterInstall.engineInstalled,
           engineBackend: installed?.backend ?? afterInstall.engineBackend,
           engineSelectionCode: installed?.selection?.code ?? afterInstall.engineSelectionCode,
           engineCudaVersion: installed?.cudaVersion ?? afterInstall.engineCudaVersion,
           installedIds: afterInstall.installedIds,
         });
         setPlan(current);
+        if (current.unsupportedPlatform) {
+          fail({
+            code: 'unsupported-platform',
+            friendlyMessage: 'Local transcription setup is not available on macOS in this build. Cloud, Network, and Practice still work.',
+            message: 'Local transcription setup is not available on macOS in this build. Cloud, Network, and Practice still work.',
+          });
+          return;
+        }
       }
 
       if (!done('test')) return;
@@ -203,6 +290,14 @@ const QuickSetupCard = ({ darkMode = true }) => {
           const downloaded = await speech.install({ modelId });
           if (!mountedRef.current) return;
           if (downloaded?.ok === false) { fail(downloaded); return; }
+          if (joinedDownload(downloaded)) {
+            fail({
+              friendlyMessage: 'A voice model is already downloading. Wait for it to finish, then try setup again.',
+              detailCode: 'already-running',
+              message: `model download already running: ${modelId}`,
+            });
+            return;
+          }
           installedModels.add(modelId);
         }
       }
@@ -216,9 +311,10 @@ const QuickSetupCard = ({ darkMode = true }) => {
         return;
       }
       if (!mountedRef.current) return;
+      const localProviderId = getProvider(providerId) ? providerId : 'whispercpp';
       const measured = await speech.autoSelectModel({
         clip,
-        providerId: 'whispercpp',
+        providerId: localProviderId,
         where: 'local',
         engineMode: 'prod',
         fromSetup: true,
@@ -254,7 +350,9 @@ const QuickSetupCard = ({ darkMode = true }) => {
       // microphone; this component never calls getUserMedia itself.
       const store = useSpeechStore.getState();
       store.setWhere('local');
-      store.setProviderId('whispercpp');
+      // Preserve an explicit local provider choice (including OS on-device);
+      // only repair a stale cloud provider id left over from another mode.
+      if (!getProvider(store.providerId)) store.setProviderId('whispercpp');
       store.setEngineMode('prod');
       store.setModelId(chosen);
       store.setEnabled(true);
@@ -274,17 +372,20 @@ const QuickSetupCard = ({ darkMode = true }) => {
         await speech.setSetupLock(false).catch(() => {});
       }
     }
-  }, [fail, phase]);
+  }, [fail, phase, plan?.unsupportedPlatform, providerId]);
+
+  const noInstall = noInstallProvider(providerId);
+  const viewPlan = noInstall && plan ? noInstallPlan(plan) : plan;
 
   const steps = useMemo(() => {
-    if (!plan) return [];
-    const index = plan.steps.findIndex((item) => item.id === step);
-    return plan.steps.map((item, position) => ({
+    if (!viewPlan) return [];
+    const index = viewPlan.steps.findIndex((item) => item.id === step);
+    return viewPlan.steps.map((item, position) => ({
       ...item,
       state: phase === 'done' || (index >= 0 && position < index) ? 'done'
         : index === position ? 'current' : 'pending',
     }));
-  }, [plan, phase, step]);
+  }, [viewPlan, phase, step]);
 
   const card = darkMode
     ? 'rounded-xl border border-[#282946] bg-[#1A1C40] p-5'
@@ -305,13 +406,13 @@ const QuickSetupCard = ({ darkMode = true }) => {
                 Sermon Assist is set up
               </h3>
               <p className={`text-sm leading-relaxed ${body}`}>
-                Using {plan?.modelName ?? 'the voice model'}. Starting now.
+                Using {viewPlan?.modelName ?? 'the voice model'}. Starting now.
                 If your computer asks for microphone access, choose Allow. If it cannot start,
                 Sermon Assist shows the reason in the rail.
               </p>
             </div>
           </div>
-          <p className={`text-xs ${subtle}`}>{plan?.deviceNote}</p>
+          <p className={`text-xs ${subtle}`}>{viewPlan?.deviceNote}</p>
         </>
       ) : (
         <>
@@ -400,11 +501,25 @@ const QuickSetupCard = ({ darkMode = true }) => {
               type="button"
               className={PRIMARY}
               onClick={run}
-              disabled={phase === 'running' || !starterModelsAreInCatalog()}
+              disabled={phase === 'running' || (!noInstall && !starterModelsAreInCatalog()) || viewPlan?.unsupportedPlatform === true}
+              title={
+                viewPlan?.unsupportedPlatform
+                  ? 'Local transcription setup is not available on macOS in this build.'
+                  : noInstall || starterModelsAreInCatalog()
+                    ? undefined
+                    : 'Setup is temporarily unavailable: a starter voice model is missing from this build.'
+              }
               data-testid="speech-quick-setup-start"
             >
               {phase === 'error' ? 'Try setup again' : 'Set up Sermon Assist'}
             </button>
+            {viewPlan?.unsupportedPlatform || (!noInstall && !starterModelsAreInCatalog()) ? (
+              <p className={`text-xs ${subtle}`} data-testid="speech-quick-setup-unavailable">
+                {viewPlan?.unsupportedPlatform
+                  ? 'Local transcription setup is not available on macOS in this build. Cloud, Network, and Practice still work.'
+                  : 'Setup is temporarily unavailable in this build: a starter voice model is missing.'}
+              </p>
+            ) : null}
             <button
               type="button"
               className={`text-xs font-semibold ${link}`}
@@ -418,9 +533,11 @@ const QuickSetupCard = ({ darkMode = true }) => {
 
           {showWhat ? (
             <div className={`space-y-1 text-xs leading-relaxed ${body}`} data-testid="speech-quick-setup-what">
-              <p>{plan?.deviceNote ?? 'Selah checks this computer before choosing anything.'}</p>
-              <p>{plan?.sizeNote ?? 'The downloads are verified before anything is installed.'}</p>
-              <p>Voice model: {plan?.modelName ?? 'chosen for this computer'}.</p>
+              <p>{viewPlan?.deviceNote ?? 'Selah checks this computer before choosing anything.'}</p>
+              <p>{viewPlan?.sizeNote ?? 'The downloads are verified before anything is installed.'}</p>
+              {noInstall ? null : (
+                <p>Voice model: {viewPlan?.modelName ?? 'chosen for this computer'}.</p>
+              )}
             </div>
           ) : null}
         </>

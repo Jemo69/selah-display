@@ -392,10 +392,11 @@ export function matchReference(normalizedText, isKnownBook) {
  *   [1] book part   [2] chapter   [3] verse after : . or ,
  *   [4] verse after a space      [5] range end after -
  *
- * A chapter with no verse resolves to verse 1 — the plan's own example
- * ("Psalms twenty three" -> Psalm 23:1) establishes that convention.
- * A chapter span with no verse ("Psalm 23-24") keeps the chapter and drops
- * the range rather than inventing a verse span.
+ * A chapter with no verse does NOT invent verse 1: "Psalm 23" is a chapter
+ * citation, not a verse, and auto-completing it to Psalm 23:1 at high
+ * confidence put the wrong verse one tap from the sanctuary screens.
+ * `verse: null` + `chapterOnly: true` lets the caller ask for confirmation
+ * rather than guessing.
  *
  * @param {string} normalizedText
  * @param {(bookPart: string) => boolean} isKnownBook
@@ -420,5 +421,5 @@ export function parseReference(normalizedText, isKnownBook) {
     return { bookPart, chapter, verse, endVerse: Number.isFinite(endVerse) ? endVerse : null };
   }
 
-  return { bookPart, chapter, verse: 1, endVerse: null };
+  return { bookPart, chapter, verse: null, endVerse: null, chapterOnly: true };
 }

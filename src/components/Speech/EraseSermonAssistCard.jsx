@@ -27,6 +27,7 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import useSpeechStore from '../../context/SpeechStore';
+import { teardownSpeechSessionForErase } from '../../hooks/useSpeechRuntime';
 
 const bridge = () => (typeof window === 'undefined' ? null : window.electronAPI?.speech ?? null);
 
@@ -37,8 +38,14 @@ const bridge = () => (typeof window === 'undefined' ? null : window.electronAPI?
  * @param {boolean} [props.darkMode=true]
  * @param {string} [props.cardClass]
  * @param {string} [props.titleClass]
+ * @param {() => void} [props.onConfirmedErase] session teardown before uninstall
  */
-const EraseSermonAssistCard = ({ darkMode = true, cardClass, titleClass }) => {
+const EraseSermonAssistCard = ({
+  darkMode = true,
+  cardClass,
+  titleClass,
+  onConfirmedErase = teardownSpeechSessionForErase,
+}) => {
   const clearBenchmarkResults = useSpeechStore((state) => state.clearBenchmarkResults);
   const benchmarkResults = useSpeechStore((state) => state.benchmarkResults) ?? [];
 
@@ -72,13 +79,13 @@ const EraseSermonAssistCard = ({ darkMode = true, cardClass, titleClass }) => {
   }`;
 
   /** Walk the disk. Read-only — a preview must not be able to delete anything. */
-  const loadPreview = useCallback(async () => {
+  const loadPreview = useCallback(async (clearError = true) => {
     const speech = bridge();
     if (!speech || typeof speech.uninstall !== 'function') {
       setPreviewError('Erase is only available in the desktop app.');
       return;
     }
-    setPreviewError(null);
+    if (clearError) setPreviewError(null);
     try {
       const reply = await speech.uninstall({ confirm: false });
       if (!mountedRef.current) return;
@@ -105,27 +112,40 @@ const EraseSermonAssistCard = ({ darkMode = true, cardClass, titleClass }) => {
     if (!speech || typeof speech.uninstall !== 'function') return;
 
     setBusy(true);
+    // Close the microphone and the renderer-owned WebSocket BEFORE main
+    // removes the engine files. Without this, a shared laptop can keep
+    // streaming audio to a remote engine after "erase everything" reports
+    // success. Only a confirmed click reaches here; preview/cancel never do.
     try {
-      const reply = await speech.uninstall({ confirm: true });
-      if (!mountedRef.current) return;
-
-      // Clear our own half. `rendererCleanup` is main's declaration of what it
-      // could not do; acting on a name main invented would be trusting a
-      // string, so this is an explicit local action instead.
-      clearBenchmarkResults();
-
-      setConfirming(false);
-      setResult(reply);
-      setPreview(null);
-      await loadPreview();
+      onConfirmedErase();
+    } catch {
+      // Teardown must never block the erase itself.
+    }
+    // Clear persisted renderer results before reporting success, too.
+    clearBenchmarkResults();
+    let reply = null;
+    try {
+      reply = await speech.uninstall({ confirm: true });
+      if (reply?.ok === false && mountedRef.current) {
+        setPreviewError(reply.message ?? 'The erase could not be completed.');
+      }
     } catch {
       if (mountedRef.current) {
         setPreviewError('The erase could not be completed.');
       }
     } finally {
-      if (mountedRef.current) setBusy(false);
+      // Clear our own half EVEN WHEN the filesystem erase failed, so a partial
+      // erase does not leave measured results describing deleted models.
+      clearBenchmarkResults();
+      if (mountedRef.current) {
+        setConfirming(false);
+        if (reply) setResult(reply);
+        setPreview(null);
+        void loadPreview(false);
+        setBusy(false);
+      }
     }
-  }, [clearBenchmarkResults, loadPreview]);
+  }, [clearBenchmarkResults, loadPreview, onConfirmedErase]);
 
   const nothingToRemove = preview && preview.exists === false;
 
@@ -217,7 +237,7 @@ const EraseSermonAssistCard = ({ darkMode = true, cardClass, titleClass }) => {
       {result ? (
         <div
           className={`rounded-lg border p-3 text-xs leading-relaxed ${
-            result.errorCount > 0 ? 'text-amber-300' : ''
+            result.ok === false || result.errorCount > 0 ? 'text-amber-300' : ''
           } ${border}`}
           data-testid="erase-result"
           role="status"
