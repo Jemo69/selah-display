@@ -106,10 +106,13 @@ export function setupNativeTheme(mainWindow, menuAPI) {
 export async function handleBackendStartupError(error, requestRendererModal) {
   log.error('Failed to start backend:', error);
 
-  if (error.message === 'PORT_IN_USE') {
+  if (error.message.startsWith('PORT_IN_USE')) {
+    const rawPort = error.message.slice('PORT_IN_USE:'.length);
+    const port = /^\d+$/.test(rawPort) ? rawPort : '4000';
+    const suggestion = Number(port) < 65535 ? Number(port) + 1 : 4001;
     dialog.showErrorBox(
-      'Application Already Running',
-      'Selah is already running. Only one instance can run at a time.\n\nPlease close the other instance or check your system tray.'
+      'Port Already In Use',
+      `Another Selah instance (or another program) is already using port ${port}.\n\nClose it, or start this instance with a different PORT, for example PORT=${suggestion}.`
     );
     app.quit();
     return null;

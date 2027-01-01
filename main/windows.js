@@ -2,7 +2,7 @@ import { BrowserWindow, shell } from 'electron';
 import path from 'path';
 import { isDev, resolveProductionPath, appRoot } from './paths.js';
 import createMainLogger from './logger.js';
-import { backendBaseUrl } from './utils.js';
+import { backendBaseUrl, devServerBaseUrl } from './utils.js';
 import { isAllowedAppUrl, isAllowedExternalUrl } from './ipcSecurity.js';
 
 const log = createMainLogger('Windows');
@@ -103,16 +103,19 @@ export function createWindow(route = '/', options = {}) {
   });
 
   // Honor PORT so custom-port boots (dogfood, side-by-side instances) load
-  // their own backend instead of whatever holds 4000.
+  // their own backend instead of whatever holds 4000. The dev URL follows
+  // VITE_PORT (via devServerBaseUrl) so a second instance loads its OWN vite
+  // server, never the first one's on 5174.
   const backendBase = backendBaseUrl();
   if (isDev) {
-    const devUrl = `http://localhost:5174${route}`;
+    const devBase = devServerBaseUrl();
+    const devUrl = `${devBase}${route}`;
     // When launched as a built app (`npm run build` + `npm run electron`) the
-    // Vite dev server on 5174 is not running. The backend process already
+    // Vite dev server is not running. The backend process already
     // serves the built bundle from dist/, so fall back to it instead of
     // leaving a blank window.
     win.webContents.once('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
-      if (!validatedURL.startsWith('http://localhost:5174')) {
+      if (!validatedURL.startsWith(devBase)) {
         return;
       }
       log.warn(`Dev server unreachable (${errorDescription}); falling back to backend UI on ${backendBase}`);

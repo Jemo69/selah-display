@@ -435,6 +435,21 @@ npm run build            # Production build
 npm run electron-pack    # Package Electron app
 ```
 
+### Running multiple dev instances
+
+Every port is an environment variable, so a second instance runs beside the first:
+
+```bash
+PORT=4001 VITE_PORT=5185 npm run electron-dev
+```
+
+- `PORT` sets the backend port (default 4000). The Vite proxy, the renderer, and the QR code follow it.
+- `VITE_PORT` sets the Vite dev-server port (default 5174). Electron loads this port, and the wait script polls it.
+- `LD_SPEECH_PORT` sets the speech engine port (default 4731). Set it when the second instance uses Sermon Assist.
+- `SELAH_MDNS_NAME` names this instance on the network when both instances advertise.
+
+In development a custom `PORT` also moves the data directory to `Selah-dev-<port>` in your config folder (`~/.config` on Linux, `AppData` on Windows). The second instance starts with its own settings and database, and the two instances get separate single-instance locks. Leave every variable unset for the normal single-instance setup; nothing changes.
+
 ### Contributing
 1. Fork the repository
 2. Create a feature branch

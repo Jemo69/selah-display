@@ -42,6 +42,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getLocalIPs: () => ipcRenderer.invoke('get-local-ips'),
   getSystemFonts: () => ipcRenderer.invoke('fonts:list'),
   getPlatform: () => process.platform,
+  // PORT this instance's backend binds (same rule as main/utils.js
+  // backendBaseUrl). A built bundle cannot recover it, so custom-PORT boots
+  // and side-by-side dev instances read the port from here instead of a
+  // build-time constant. Undefined env degrades to the default 4000.
+  backendPort: (() => {
+    const port = Number(process.env.PORT);
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : 4000;
+  })(),
   getAppVersion: () => ipcRenderer.invoke('app:get-version'),
   windowControls: {
     minimize: () => ipcRenderer.invoke('window:minimize'),

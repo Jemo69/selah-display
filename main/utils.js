@@ -1,5 +1,6 @@
 import { networkInterfaces } from 'os';
 import dgram from 'dgram';
+import { resolveBackendPort, resolveVitePort } from '../shared/devPorts.js';
 
 function getActiveIP() {
     return new Promise((resolve) => {
@@ -43,9 +44,14 @@ export async function getLocalIPAddress() {
 // fork inherits process.env (see main/backend.js), so PORT is authoritative;
 // default 4000 preserves every existing install, shortcut, and QR payload.
 export function backendBaseUrl() {
-    const raw = Number(process.env.PORT);
-    const port = Number.isInteger(raw) && raw > 0 && raw < 65536 ? raw : 4000;
-    return `http://127.0.0.1:${port}`;
+    return `http://127.0.0.1:${resolveBackendPort(process.env)}`;
+}
+
+// Single source of truth for this instance's Vite dev server (VITE_PORT,
+// default 5174). main/windows.js loads this URL in dev, so Electron and the
+// wait script always follow the port vite.config.js actually binds.
+export function devServerBaseUrl() {
+    return `http://localhost:${resolveVitePort(process.env)}`;
 }
 
 const isTailscaleAddress = (addr = '') => {

@@ -114,7 +114,8 @@ export function startBackend() {
         isResolved = true;
         clearTimeout(fatalTimer);
         clearInterval(pollTimer);
-        reject(new Error('PORT_IN_USE'));
+        // Carry the port so the startup dialog can name it and suggest a free one.
+        reject(new Error(`PORT_IN_USE:${msg.port}`));
         return;
       }
 

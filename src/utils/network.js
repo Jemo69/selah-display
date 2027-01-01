@@ -9,6 +9,13 @@ const parsePort = (value) => {
 
 const defaultPort = parsePort(import.meta.env.VITE_SERVER_PORT) ?? 4000;
 
+// Electron's bridge reports the PORT this instance's backend binds. It wins
+// over the build-time constant, which cannot know a custom-PORT boot or
+// which side-by-side instance loaded this page.
+const resolveDefaultPort = () =>
+  (typeof window !== 'undefined' ? parsePort(window.electronAPI?.backendPort) : null) ??
+  defaultPort;
+
 const isLocalHostname = (hostname = '') => {
   const normalized = hostname.toLowerCase();
   if (!normalized) return false;
@@ -83,7 +90,7 @@ const toLoopbackOrigin = (origin, port, forceIPv4Loopback = false) => {
   }
 };
 
-export const resolveBackendOrigin = (port = defaultPort) => {
+export const resolveBackendOrigin = (port = resolveDefaultPort()) => {
   const envUrl = (import.meta.env.VITE_SOCKET_SERVER_URL ?? '').trim();
   const envOrigin = envUrl ? normalizeOrigin(envUrl) : '';
   const envHost = parseHostname(envOrigin);
@@ -112,23 +119,19 @@ export const resolveBackendOrigin = (port = defaultPort) => {
     const browserHost = browserUrl.hostname;
     const browserIsLocal = isLocalHostname(browserHost);
 
-    // If we're in the browser and loaded from the Vite dev server, connect
-    // directly to the backend. Avoid Socket.IO through Vite's proxy because it
-    // can time out/close websocket upgrades in this Electron+Bun dev setup.
+    // If we're in the browser and loaded from a local page that is not the
+    // backend itself (the Vite dev server on any VITE_PORT, for example),
+    // connect straight to the backend. Avoid Socket.IO through Vite's proxy
+    // because it can time out/close websocket upgrades in this Electron+Bun
+    // dev setup.
     if (browserIsLocal || hasElectronBridge) {
-        if (browserPort === '5174') {
-          const resolved = `${browserUrl.protocol}//${browserHost}:${port}`;
-          log.debug('Resolved backend origin (Vite dev)', { origin: resolved });
-          return resolved;
-        }
-        
         // If it's already on the expected port (or default 4000), return it
         if (browserPort === String(port) || (!browserPort && (port === 80 || port === 443))) {
           log.debug('Resolved backend origin (same port)', { origin: browserOrigin });
           return browserOrigin;
         }
 
-        // If it's a local address but on a different port, try the same host with our target port
+        // Local page on a different port (a dev server): remap to the backend.
         const resolved = `${browserUrl.protocol}//${browserHost}:${port}`;
         log.debug('Resolved backend origin (local remap)', { origin: resolved });
         return resolved;
@@ -150,7 +153,7 @@ export const resolveBackendOrigin = (port = defaultPort) => {
   return fallback;
 };
 
-export const resolveBackendUrl = (path = '/', port = defaultPort) => {
+export const resolveBackendUrl = (path = '/', port = resolveDefaultPort()) => {
   const origin = resolveBackendOrigin(port);
   if (!path) return origin;
   const normalizedOrigin = normalizeOrigin(origin);
