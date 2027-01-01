@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import useSetlistLoader from '../SetlistModal/useSetlistLoader';
+import { useSetlistAdd, buildSetlistEntry } from '../useSetlistAdd';
 import { createLogger, logDebug, logError } from '../../utils/logger';
 
 const log = createLogger('ElectronListeners');
@@ -15,14 +16,17 @@ export const useElectronListeners = ({
   emitSetlistClear
 }) => {
   const loadSetlist = useSetlistLoader({ setlistFiles, setSetlistFiles, emitSetlistAdd, emitSetlistClear });
+  const addToSetlist = useSetlistAdd();
 
+  // A file opened from outside the app lands in the setlist. It never takes
+  // over the stage: the operator picks the moment to click it up.
   useEffect(() => {
     if (!window?.electronAPI?.onOpenLyricsFromPath) return;
     const off = window.electronAPI.onOpenLyricsFromPath(async (payload) => {
-      await processLoadedLyrics(payload || {});
+      await addToSetlist([buildSetlistEntry(payload || {})]);
     });
     return () => { try { off?.(); } catch { } };
-  }, [processLoadedLyrics]);
+  }, [addToSetlist]);
 
   useEffect(() => {
     if (!window?.electronAPI?.onOpenLyricsFromPathError) return;
@@ -39,11 +43,17 @@ export const useElectronListeners = ({
   useEffect(() => {
     const listener = (e) => {
       const payload = e?.detail || {};
-      processLoadedLyrics(payload);
+      // A search hit — with or without a matched line — opens on the control
+      // panel; only a plain open builds the setlist.
+      if (payload.searchJump || payload.fromSearch) {
+        processLoadedLyrics(payload);
+        return;
+      }
+      addToSetlist([buildSetlistEntry(payload)]);
     };
     window.addEventListener('lyrics-opened', listener);
     return () => window.removeEventListener('lyrics-opened', listener);
-  }, [processLoadedLyrics]);
+  }, [processLoadedLyrics, addToSetlist]);
 
   useEffect(() => {
     const handler = () => setEasyWorshipModalOpen(true);
