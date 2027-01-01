@@ -35,6 +35,7 @@ Thank you for helping build Selah. This guide captures the conventions the codeb
 
 ## Testing and Verification
 - Quick smoke before PRs: load a `.txt` and `.lrc`, verify translation grouping, toggle outputs on/off, open Output1/Output2 windows, and ensure lines sync across outputs and stage.
+- For headless Electron smoke tests on Linux, run `SELAH_HEADLESS_DEV=1 bun run electron-dev`. This uses the separate `Selah-headless-dev` profile and its encrypted credential files, so a desktop keyring prompt cannot stall backend startup. Stop the test instance after capture to free its dev ports.
 - Check setlist flows: add/remove/reorder up to 50 items, load from `.ldset`, and confirm server reflects changes (watch Socket.IO logs).
 - Autoplay: test interval-based and timestamp-based modes, including stopping/starting while connected clients remain synced.
 - Backgrounds: upload an image and a short video, confirm rendering on outputs and cleanup of older assets.

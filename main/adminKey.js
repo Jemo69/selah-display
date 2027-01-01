@@ -2,17 +2,15 @@
 import fs from 'fs';
 import path from 'path';
 import { EventEmitter } from 'events';
-import { getDefaultConfigDir, decryptJson } from '../server/secretManager.js';
+import { app } from 'electron';
+import { getDefaultConfigDir, decryptJson, usesHeadlessDevSecrets } from '../server/secretManager.js';
 import createMainLogger from './logger.js';
 
 const log = createMainLogger('AdminKey');
 
-let keytar = null;
-try {
-  ({ default: keytar } = await import('keytar').catch(() => ({ default: null })));
-} catch {
-  keytar = null;
-}
+const keytar = !app.isPackaged && usesHeadlessDevSecrets()
+  ? null
+  : (await import('keytar').catch(() => null))?.default;
 
 const SERVICE_NAME = 'Selah';
 const ACCOUNT_NAME = 'server-secrets';

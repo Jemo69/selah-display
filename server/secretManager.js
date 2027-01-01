@@ -7,12 +7,15 @@ import createServerLogger from './logger.js';
 
 const log = createServerLogger('SecretManager');
 
-let keytar = null;
-try {
-  ({ default: keytar } = await import('keytar').catch(() => ({ default: null })));
-} catch {
-  keytar = null;
+export function usesHeadlessDevSecrets() {
+  return process.env.NODE_ENV === 'development'
+    && process.env.SELAH_HEADLESS_DEV === '1'
+    && Boolean(process.env.CONFIG_PATH);
 }
+
+const keytar = usesHeadlessDevSecrets()
+  ? null
+  : (await import('keytar').catch(() => null))?.default;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
