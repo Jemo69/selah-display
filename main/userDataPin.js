@@ -18,6 +18,15 @@ export const CURRENT_BRAND_DIR = 'Selah';
 export const LEGACY_BRAND_DIRS = ['LyricDisplay', 'lyric-display-app'];
 
 export function pinUserDataDirectory() {
+  if (!app.isPackaged && process.env.SELAH_HEADLESS_DEV === '1') {
+    const target = path.join(app.getPath('appData'), 'Selah-headless-dev');
+    fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+    app.setPath('userData', target);
+    process.env.NODE_ENV = 'development';
+    process.env.CONFIG_PATH = path.join(target, 'config');
+    return target;
+  }
+
   try {
     const appData = app.getPath('appData');
     const target = path.join(appData, CURRENT_BRAND_DIR);
