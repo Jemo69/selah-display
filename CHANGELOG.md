@@ -47,6 +47,25 @@
 - **No new runtime dependencies, and no model files.** The recognition engine is a separate, zero-dependency package that is *not* in the installer; the six invariants that guarantee this are enforced by tests that now gate every build.
 - **Not usable end to end yet.** The engine ships a contract-conformant fake engine today. The native whisper.cpp binding is not yet published, so a fresh install can configure and inspect the feature but cannot yet produce a transcript. This entry stays in `[Unreleased]` until that lands.
 
+## [7.5.0] - 2026-12-31
+
+### Added
+
+- **MCP live changes for display outputs (#134, #144, #145, #146, #147, #148):** an AI assistant can stage a temporary change — countdown, text, media — on any output from the MCP server, size it and stamp it against the server clock (skew-proof end times, 12-hour leases), approve it through a policy-gated `approve_live_change` backed by a verified preview, hide or show it without rolling it back, and let the live-changes panel step aside once nothing needs attention.
+- **App updates over MCP (#149):** `get_app_update` and `install_app_update` report and install releases over the fork IPC, so an assistant can answer "is there an update?" and apply it.
+- **Weak-model input for live changes (#150):** case, string numbers, and long text from any model land correctly, so a weak model never has to guess the format.
+- **Sermon Assist hardening (#112, #113, #114):** hardened engine package with drivers, WS transport, and pinned model catalog; hardened main-process lifecycle with erase fencing, logging, and IPC security; hardened renderer with erase teardown, worker correlation, and macOS guards.
+- **Schedule trigger beside Setlist (#151):** the run-sheet trigger moved from a floating pill to the control panel next to Setlist.
+
+### Performance
+
+- **Wire and server (#129, #130, #131, #132, #133):** HTTP and Socket.IO responses compress and hashed assets cache; schedule ticks send compact deltas instead of full snapshots; connect state, output setlist payloads, and appConfig broadcasts are deduplicated; REST responses use ETag/304 revalidation with an optional bibles skip; the mobile controller drops its redundant connect emit and bible catalog fetch.
+
+### Changed
+
+- **Test and CI gates (#139, #140, #143):** Vitest split into node and jsdom projects, the remaining suite gates every push, and workflow concurrency cancels superseded runs.
+- **Server dependencies aligned with the root package (#141); agent docs: repo map (#137), IPC channel and preload API map (#138), `.ignore` for noisy search dirs (#136).**
+
 ## [7.4.0] - 2026-12-29
 
 ### Added
