@@ -248,6 +248,14 @@ const McpSettingsSection = ({ darkMode }) => {
     [stdioScriptPath]
   );
 
+  const setupInstructions = `Set up the Selah MCP server in my AI client. Use the JSON copied from Selah Preferences > MCP Server as the starting configuration. Find the correct configuration location for this client and merge the selah entry without removing existing servers. Restart or reload the client, then list the Selah MCP tools to verify the connection.
+
+Same computer: Keep Selah running and use ${httpUrl}. localhost and 127.0.0.1 refer to the computer running the agent.
+
+Another computer: Connect both computers to the same trusted network or an authorized private network. In Selah Preferences > MCP Server, enable Allow LAN / Remote MCP Clients. Replace localhost or 127.0.0.1 in the copied URL with the Selah computer's reachable network IP or hostname, keeping the port and /mcp path. Get a current token using Get token in Selah and include it as the Bearer token in the JSON. Built-in HTTP is unencrypted; use a trusted encrypted tunnel or HTTPS proxy for remote credentials.
+
+Treat the token as an admin credential and do not print or commit it. If it expires, ask me to get a new token in Selah; an expired token alone cannot authorize a replacement. For automatic renewal with the stdio bridge, follow docs/mcp-agent-setup.md and use an admin key stored securely.`;
+
   const copyValue = async (key, value, label, fallbackMessage = 'Select and copy the snippet manually.') => {
     try {
       await navigator.clipboard.writeText(value);
@@ -256,6 +264,17 @@ const McpSettingsSection = ({ darkMode }) => {
       showToast({ title: `${label} copied`, message: 'Paste into your AI client MCP configuration.', variant: 'success' });
     } catch {
       showToast({ title: 'Copy failed', message: fallbackMessage, variant: 'error' });
+    }
+  };
+
+  const copyAdminKey = async () => {
+    try {
+      const key = await window.electronAPI?.getAdminKey?.();
+      if (!key) throw new Error('Admin key unavailable');
+      await navigator.clipboard.writeText(key);
+      showToast({ title: 'Admin key copied', message: 'Share it only with a trusted operator or agent.', variant: 'success' });
+    } catch {
+      showToast({ title: 'Could not copy admin key', message: 'Open Selah on the computer running the server and try again.', variant: 'error' });
     }
   };
 
@@ -512,6 +531,21 @@ const McpSettingsSection = ({ darkMode }) => {
             {tokenState.error}
           </p>
         ) : null}
+      </div>
+
+      <div className={`rounded-xl border p-4 space-y-3 ${darkMode ? 'bg-[#282946]/40 border-[#282946]' : 'bg-white border-gray-200'}`}>
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className={`text-sm font-medium ${darkMode ? 'text-white' : 'text-gray-900'}`}>Set up with an AI agent</div>
+            <p className={`text-xs mt-0.5 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>Copy these instructions and the JSON below for your agent.</p>
+            <p className={`text-xs mt-1 ${darkMode ? 'text-gray-400' : 'text-gray-500'}`}>For automatic token renewal, copy the admin key on the computer running Selah. It grants broad access; share it only with someone you trust.</p>
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={() => copyValue('setup', setupInstructions, 'Agent setup instructions')} className="h-7 px-2.5 text-xs shrink-0">
+            {copiedKey === 'setup' ? 'Copied' : 'Copy setup instructions'}
+          </Button>
+        </div>
+        <Button type="button" variant="outline" size="sm" onClick={copyAdminKey}>Copy admin key</Button>
+        <pre className={`rounded-lg border p-3 text-[11px] whitespace-pre-wrap ${darkMode ? 'bg-gray-950 border-gray-800 text-gray-200' : 'bg-gray-50 border-gray-200 text-gray-800'}`}>{setupInstructions}</pre>
       </div>
 
       <div className={`rounded-xl border p-4 space-y-3 ${darkMode ? 'bg-[#282946]/40 border-[#282946]' : 'bg-white border-gray-200'}`}>

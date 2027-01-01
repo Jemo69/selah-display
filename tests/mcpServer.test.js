@@ -555,6 +555,66 @@ describe('HTTP /mcp transport and stdio bridge (server/mcp.js)', () => {
     expect(lines[1].result.structuredContent.config.interface.darkMode).toBe(true);
     expect(getAppConfigSnapshot().interface.darkMode).toBe(true);
   });
+  it('renews a rejected token with the admin key and retries once', async () => {
+    const app = express();
+    app.use(express.json());
+    const attempts = [];
+    app.post('/api/auth/token', (req, res) => {
+      expect(req.body.adminKey).toBe('correct-key');
+      res.json({ token: 'new-token' });
+    });
+    app.post('/mcp', (req, res) => {
+      attempts.push(req.get('authorization'));
+      if (req.get('authorization') !== 'Bearer new-token') return res.status(401).json({ error: 'expired' });
+      return res.json({ jsonrpc: '2.0', id: req.body.id, result: { ok: true } });
+    });
+    const authServer = http.createServer(app);
+    await new Promise((resolve) => authServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${authServer.address().port}`;
+    const child = spawn(process.execPath, [path.join(repoRoot, 'server', 'mcp.js')], {
+      env: { ...process.env, SELAH_URL: url, SELAH_MCP_URL: `${url}/mcp`, SELAH_API_TOKEN: 'expired-token', SELAH_ADMIN_KEY: 'correct-key' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    try {
+      const reply = new Promise((resolve, reject) => {
+        child.stdout.once('data', (chunk) => resolve(JSON.parse(chunk.toString())));
+        child.once('error', reject);
+      });
+      child.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })}\n`);
+      expect(await reply).toEqual({ jsonrpc: '2.0', id: 1, result: { ok: true } });
+      expect(attempts).toEqual(['Bearer expired-token', 'Bearer new-token']);
+    } finally {
+      child.kill();
+      await new Promise((resolve) => authServer.close(resolve));
+    }
+  });
+
+  it('does not exchange an expired token without an admin key', async () => {
+    const app = express();
+    app.use(express.json());
+    let authRequests = 0;
+    app.post('/api/auth/token', (_req, res) => { authRequests += 1; res.status(403).end(); });
+    app.post('/mcp', (req, res) => res.status(401).json({ jsonrpc: '2.0', id: req.body.id, error: { code: -32000, message: 'Invalid or expired token' } }));
+    const authServer = http.createServer(app);
+    await new Promise((resolve) => authServer.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${authServer.address().port}`;
+    const child = spawn(process.execPath, [path.join(repoRoot, 'server', 'mcp.js')], {
+      env: { ...process.env, SELAH_URL: url, SELAH_MCP_URL: `${url}/mcp`, SELAH_API_TOKEN: 'expired-token', SELAH_ADMIN_KEY: '' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    try {
+      const reply = new Promise((resolve, reject) => {
+        child.stdout.once('data', (chunk) => resolve(JSON.parse(chunk.toString())));
+        child.once('error', reject);
+      });
+      child.stdin.end(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })}\n`);
+      expect((await reply).error.message).toBe('Invalid or expired token');
+      expect(authRequests).toBe(0);
+    } finally {
+      child.kill();
+      await new Promise((resolve) => authServer.close(resolve));
+    }
+  });
 });
 
 describe('live change visibility over MCP', () => {
