@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { X, Smartphone, Wifi, Copy, RefreshCw, Info, Link } from 'lucide-react';
 import { Button } from "@/components/ui/button";
 import { resolveBackendUrl } from "../utils/network";
+import { DEFAULT_VITE_PORT, DEFAULT_BACKEND_PORT } from 'shared/devPorts.js';
 import useToast from '../hooks/useToast';
 import { createLogger } from '../utils/logger.js';
 
@@ -32,15 +33,15 @@ const QRCodeDialog = ({ isOpen, onClose, darkMode }) => {
     return () => { mountedRef.current = false; };
   }, []);
 
-  // The page is served from the backend itself (packaged app or custom
-  // PORT boot), so its port IS the port the phone must dial — not a
-  // build-time constant. Dev keeps 5174 (Vite proxies /api to the backend).
+  // The page's own port is what the phone must dial: the backend serves its
+  // port directly, and the Vite dev server (VITE_PORT) proxies /api. Fallbacks
+  // mirror the defaults in shared/devPorts.js for the rare empty-port page.
   const port = (() => {
     try {
       const locPort = window.location?.port;
-      if (locPort && locPort !== '5174') return locPort;
+      if (locPort) return locPort;
     } catch { /* non-browser */ }
-    return import.meta.env.DEV ? '5174' : '4000';
+    return import.meta.env.DEV ? String(DEFAULT_VITE_PORT) : String(DEFAULT_BACKEND_PORT);
   })();
   const urlBase = `http://${localIP}:${port}/`;
 

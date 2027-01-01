@@ -11,11 +11,20 @@
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveBackendPort, hasCustomBackendPort } from '../shared/devPorts.js';
 
 /** Current brand's directory under appData. */
 export const CURRENT_BRAND_DIR = 'Selah';
 /** Previous brand directories, most recent first. */
 export const LEGACY_BRAND_DIRS = ['LyricDisplay', 'lyric-display-app'];
+
+// In development a non-default PORT marks a second side-by-side instance.
+// Its own directory gives it a separate single-instance lock (Electron keys
+// that lock on userData) and keeps two backends off one database.
+function devInstanceSuffix() {
+  if (app.isPackaged || !hasCustomBackendPort(process.env)) return '';
+  return `-dev-${resolveBackendPort(process.env)}`;
+}
 
 export function pinUserDataDirectory() {
   if (!app.isPackaged && process.env.SELAH_HEADLESS_DEV === '1') {
@@ -29,8 +38,15 @@ export function pinUserDataDirectory() {
 
   try {
     const appData = app.getPath('appData');
-    const target = path.join(appData, CURRENT_BRAND_DIR);
+    const suffix = devInstanceSuffix();
+    const target = path.join(appData, CURRENT_BRAND_DIR + suffix);
     if (fs.existsSync(target)) {
+      app.setPath('userData', target);
+      return target;
+    }
+    // A side-by-side dev instance starts clean. Adopting a legacy directory
+    // here would move the default instance's data into the second instance.
+    if (suffix) {
       app.setPath('userData', target);
       return target;
     }

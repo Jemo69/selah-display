@@ -56,13 +56,15 @@ const PreviewOutputsModal = ({ darkMode }) => {
     }, []);
 
     useEffect(() => {
-        const isDev = window.location.port === '5174';
+        // The dev server's port is whatever loaded this page (VITE_PORT), so
+        // a side-by-side instance previews against its own server. A built
+        // bundle is served by the backend and uses hash routes.
+        const baseUrl = window.location.origin;
 
-        if (isDev) {
-            setOutput1Url('http://localhost:5174/output1?preview=true');
-            setOutput2Url('http://localhost:5174/output2?preview=true');
+        if (import.meta.env.DEV) {
+            setOutput1Url(`${baseUrl}/output1?preview=true`);
+            setOutput2Url(`${baseUrl}/output2?preview=true`);
         } else {
-            const baseUrl = window.location.origin;
             setOutput1Url(`${baseUrl}/#/output1?preview=true`);
             setOutput2Url(`${baseUrl}/#/output2?preview=true`);
         }
