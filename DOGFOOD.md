@@ -1,3 +1,44 @@
+# DOGFOOD — Load a file straight into the setlist, not the stage
+
+Date: 2027-01-01 — branch `feat/setlist-load-file`, PR #156.
+
+## Scores per surface (minimum, never average)
+
+| Surface | Score | Evidence |
+|---|---|---|
+| Plain file open files itself instead of taking the stage | 10/10 | Fresh `bun run build` (7.43s) booted headless, backend on :4177. Navigator → `Amazing Grace.txt` → Open: `shots/setlist-dogfood-05-setlist-after.png` shows `Setlist Songs … (1/50)` with the song filed, while `document.body` has no lyric line (`wretch` absent) — the stage never moved. |
+| Duplicate load is a calm note, not a red error | 10/10 | Opening the same file again: body text ends `Already in setlist` / `Amazing Grace`, count stays `(1/50)` (`shots/setlist-dogfood-09-toast-captured.png`, `-08-count.png`). Client pre-check fired; no `setlistError` from the server. |
+| Search hit still opens on the control panel | 10/10 | Content search `barren` → 1 result → Open: `shots/setlist-dogfood-14-search-hit-staged.png` shows `SONG Guide Me` staged with the matched line highlighted and `Result 1 of 1`; DOM has `Jehovah` and no `wretch`, and the setlist is still `(1/50)` with only Amazing Grace. |
+| Setlist keeps its contract | 10/10 | Header reads `Add up to 50 lyric files to setlist (1/50)` after every operation; no stage takeover, no double-filed song, no lost item. |
+| Suites + CI | 10/10 | 7 diff suites + neighbour: 56 passed. Full `bun run test`: 2769 passed, 1 environmental (`git check-ignore` under `.workspace/`). PR #156: all 9 checks green, including `Invariants and engine conformance`. |
+| Jury | 10/10 | Round 10 unanimous: deepseek 10/10, subq 10/10, gemini 10/10 (3 families, fresh context each round, 10 rounds total). |
+
+**Overall = 10/10 (minimum).** Two channels per claim: renderer DOM/text assertions plus fresh CDP screenshots of the built bundle, and the test suites above.
+
+## Bug class
+
+**No new product bug found in this run.** The trap hit was observational: the panel had been switched into Bible mode, so the staged song was absent from `document.body.innerText` while present in the DOM — an assertion on staged lyrics reads false until the panel is back in Song mode. Sibling sites: any check over `LyricsList`/panel text must exit Bible mode first (`Songs` tab + `Song` toggle) or it will score a correct load as a failure.
+
+## Tests
+
+- 56/56 across the seven suites in the diff plus `FileNavigatorModal.test.jsx`.
+- Full suite 2769 passed / 1 environmental failure; PR #156 CI 9/9 green on `db627ef`.
+- Eight mutation checks, each restored and green: `searchJump` branch, `setlistFiles` in deps, `showToast` in deps, `useToast` memoization, confirmation ordering, query-time selection clearing, stale-preview guard, `dropSelection` counter bump.
+
+## Gaps
+
+1. Native "Browse files…" dialog selection is not driven live — headless Xvfb maps no native windows (same documented gap as earlier runs). The indexed-list path was driven instead, which is the flow this change routes.
+2. Captures came from the renderer via CDP `Page.captureScreenshot`: boaz/scrot/xwd return blank or `X_GetImage BadMatch` against this Electron build under Xvfb (`--disable-gpu`, `--disable-gpu-compositing`, `--disable-transparent-visuals` all tried). The 7s MP4 is assembled from those stills with ffmpeg, not a live mouse recording.
+3. `tesseract` is missing on this machine, so boaz `find`/`assert_text` are unavailable; DOM assertions were used instead.
+
+## Commits / PR
+
+- `db627ef` feat(setlist): load a file straight into the setlist, not the stage
+- PR #156: https://github.com/Jemo69/selah-display/pull/156
+  - video: https://pub-a14e3233c63f4fe79257ff018c886e81.r2.dev/pr-156/1798862653961-setlist-load-flow.mp4
+
+---
+
 # DOGFOOD — Bible search index: build once, persist across launches
 
 Date: 2026-12-17 — branch `perf/bible-search-index-cache`, PR #107.

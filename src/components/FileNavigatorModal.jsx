@@ -55,8 +55,19 @@ export default function FileNavigatorModal({ darkMode = false }) {
   const searchTimerRef = useRef(null);
   const searchCounterRef = useRef(0);
   const previewTimerRef = useRef(null);
+  const previewCounterRef = useRef(0);
   const statusRef = useRef(null);
   const listRef = useRef(null);
+
+  // One owner for "this selection is gone": dropping it also cancels the
+  // preview it was fetching, so a late resolution cannot repaint the pane with
+  // a file that is no longer selected.
+  const dropSelection = useCallback(() => {
+    setSelected(null);
+    setPreview(null);
+    previewCounterRef.current++;
+    if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+  }, []);
 
   const { enabled: lyricSearchEnabled, setEnabled: setLyricSearchEnabled } = useLyricContentSearchEnabled();
 
@@ -73,12 +84,11 @@ export default function FileNavigatorModal({ darkMode = false }) {
     setOpen(false);
     setResults([]);
     setBrowse(null);
-    setSelected(null);
-    setPreview(null);
+    dropSelection();
     setQuery('');
     setMode('browse');
     setActionError('');
-  }, []);
+  }, [dropSelection]);
 
   const refreshState = useCallback(async () => {
     try {
@@ -95,8 +105,7 @@ export default function FileNavigatorModal({ darkMode = false }) {
   const runBrowse = useCallback(async (directoryPath) => {
     if (!directoryPath) return;
     setActionError('');
-    setSelected(null);
-    setPreview(null);
+    dropSelection();
     try {
       const result = await window.electronAPI.fileNavigator.browse(directoryPath);
       if (result?.success) {
@@ -108,7 +117,7 @@ export default function FileNavigatorModal({ darkMode = false }) {
     } catch (error) {
       setActionError(error?.message || 'Could not browse that folder');
     }
-  }, []);
+  }, [dropSelection]);
 
   const runSearch = useCallback(async (value) => {
     const queryText = String(value || '').trim();
@@ -164,6 +173,10 @@ export default function FileNavigatorModal({ darkMode = false }) {
 
   const handleQueryChange = (value) => {
     setQuery(value);
+    // A selection only means something inside the list it was picked from.
+    // Dropping it here keeps a stale browse item from being tagged fromSearch
+    // (and staged) when Open is pressed after a query is typed.
+    dropSelection();
     if (searchTimerRef.current) clearTimeout(searchTimerRef.current);
     if (String(value || '').trim()) {
       searchTimerRef.current = setTimeout(() => runSearch(value), 120);
@@ -176,24 +189,26 @@ export default function FileNavigatorModal({ darkMode = false }) {
 
   const handleSelectItem = useCallback(async (item) => {
     if (item.kind === 'folder') {
-      setSelected(null);
-      setPreview(null);
+      // runBrowse drops the selection and its pending preview.
       runBrowse(item.filePath);
       return;
     }
     setSelected(item);
     setPreview(null);
     if (previewTimerRef.current) clearTimeout(previewTimerRef.current);
+    const previewId = ++previewCounterRef.current;
     previewTimerRef.current = setTimeout(async () => {
       try {
         const result = await window.electronAPI.fileNavigator.preview(item.filePath);
+        // A newer selection, or a selection that was dropped, owns the pane now.
+        if (previewId !== previewCounterRef.current) return;
         if (result?.success || result?.available !== false) {
           setPreview(result || { available: false, content: '' });
         } else {
           setPreview(null);
         }
       } catch {
-        setPreview(null);
+        if (previewId === previewCounterRef.current) setPreview(null);
       }
     }, 200);
   }, [runBrowse]);
@@ -301,8 +316,15 @@ export default function FileNavigatorModal({ darkMode = false }) {
       if (result?.success) {
         const complete = pendingRef.current?.onComplete;
         pendingRef.current = null;
-        complete?.({ canceled: false, filePath: selected.filePath, payload: withSearchJump(result, selected) });
-        setOpen(false);
+        // A search-mode open is a search hit even when no line matched, so the
+        // control panel stages it instead of filing it into the setlist.
+        const payload = mode === 'search'
+          ? { ...withSearchJump(result, selected), fromSearch: true }
+          : withSearchJump(result, selected);
+        complete?.({ canceled: false, filePath: selected.filePath, payload });
+        // Full reset, not just close: a later reopen with no indexed root must
+        // not offer this session's stale search results again.
+        closePanel();
       } else {
         setActionError(result?.error || 'Could not load the selected lyrics file');
       }

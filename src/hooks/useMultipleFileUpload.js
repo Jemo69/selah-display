@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import { createLogger } from '../utils/logger';
 import { parseLyricsFileAsync } from '../utils/asyncLyricsParser';
 import { useSetlistState } from './useStoreSelectors';
-import { useControlSocket } from '../context/ControlSocketProvider';
+import { useSetlistAdd, MAX_FILE_SIZE_MB, MAX_FILE_SIZE_BYTES, SETLIST_FULL_MESSAGE } from './useSetlistAdd';
 import useToast from './useToast';
 import { detectArtistFromFilename } from '../utils/artistDetection';
 import useLyricsStore from '../context/LyricsStore';
@@ -10,12 +10,9 @@ import useLyricsStore from '../context/LyricsStore';
 const log = createLogger('MultiFileUpload');
 
 const useMultipleFileUpload = () => {
-  const { setlistFiles, isSetlistFull, getAvailableSetlistSlots } = useSetlistState();
-  const { emitSetlistAdd } = useControlSocket();
+  const { getAvailableSetlistSlots } = useSetlistState();
+  const addToSetlist = useSetlistAdd();
   const { showToast } = useToast();
-
-  const MAX_FILE_SIZE_MB = 2;
-  const MAX_FILE_SIZE_BYTES = MAX_FILE_SIZE_MB * 1024 * 1024;
 
   const handleMultipleFileUpload = useCallback(async (files) => {
     try {
@@ -27,7 +24,7 @@ const useMultipleFileUpload = () => {
       if (availableSlots === 0) {
         showToast({
           title: 'Setlist full',
-          message: 'Cannot add files. Setlist has reached maximum capacity (50 files).',
+          message: SETLIST_FULL_MESSAGE,
           variant: 'error'
         });
         return false;
@@ -139,15 +136,8 @@ const useMultipleFileUpload = () => {
         return false;
       }
 
-      const emitted = emitSetlistAdd(processedFiles);
-      if (!emitted) {
-        showToast({
-          title: 'Failed to add to setlist',
-          message: 'Unable to add files. Check your connection and try again.',
-          variant: 'error'
-        });
-        return false;
-      }
+      const added = await addToSetlist(processedFiles);
+      if (!added) return false;
 
       if (failedFiles.length > 0 || validFiles.length > filesToAdd) {
         let message = '';
@@ -180,7 +170,7 @@ const useMultipleFileUpload = () => {
       });
       return false;
     }
-  }, [emitSetlistAdd, getAvailableSetlistSlots, showToast]);
+  }, [addToSetlist, getAvailableSetlistSlots, showToast]);
 
   return handleMultipleFileUpload;
 };

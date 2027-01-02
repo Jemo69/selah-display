@@ -8,7 +8,6 @@ import { createLogger } from '../utils/logger.js';
 import { openLyricsFileThroughNavigator } from '../utils/fileNavigatorEvents';
 
 const logger = createLogger('LyricDisplayApp');
-import useFileUpload from '../hooks/useFileUpload';
 import useMultipleFileUpload from '../hooks/useMultipleFileUpload';
 import useSetlistLoader from '../hooks/SetlistModal/useSetlistLoader';
 import AuthStatusIndicator from './AuthStatusIndicator';
@@ -38,7 +37,6 @@ import { sanitizeParallelPayload } from '../utils/bibleParallel.js';
 import { slugifyOutputName, isReservedOutputSlug } from '../utils/outputs';
 import { runAllOutputActions } from '../utils/outputAutomation';
 import { parseLrcContent } from '../../shared/lyricsParsing.js';
-import { parseScheduleDocument } from '../../shared/scheduleMath.js';
 import { orderBibleMetadata, searchBibleExperimental } from 'shared/bible';
 import { useAutoplayManager } from '../hooks/useAutoplayManager';
 import { useSyncOutputs } from '../hooks/useSyncOutputs';
@@ -48,6 +46,7 @@ import { useElectronListeners } from '../hooks/LyricDisplayApp/useElectronListen
 import { useLyricsHotReload } from '../hooks/useLyricsHotReload';
 import { useResponsiveWidth } from '../hooks/LyricDisplayApp/useResponsiveWidth';
 import { useDragAndDrop } from '../hooks/LyricDisplayApp/useDragAndDrop';
+import { routePickedFile } from '../hooks/LyricDisplayApp/routePickedFile';
 import useBibleStore from '../context/BibleStore';
 import OnboardingModal from './Onboarding/OnboardingModal';
 import SpotlightTour from './Onboarding/SpotlightTour';
@@ -489,7 +488,6 @@ const LyricDisplayApp = () => {
         else if (socket && socket.connected) socket.emit('contentModeUpdate', { mode: 'freenote', bibleVersion: '', fileName: title });
     }, [autoTurnOnOutput, isOutputOn, setOutputState, setLyrics, setLyricsFileName, setRawLyricsContent, selectLine, applyModeTemplates, emitFreeNoteLoaded, socket, emitLyricsLoad, emitLineUpdate, emitFileNameUpdate, emitContentModeUpdate, showToast]);
 
-    const handleFileUpload = useFileUpload();
     const handleMultipleFileUpload = useMultipleFileUpload();
     const loadSetlist = useSetlistLoader({ setlistFiles, setSetlistFiles, emitSetlistAdd, emitSetlistClear });
 
@@ -591,11 +589,8 @@ const LyricDisplayApp = () => {
 
     const hasLyrics = lyrics && lyrics.length > 0;
     const { isDragging, dragFileCount, handleDragEnter, handleDragLeave, handleDragOver, handleDrop } = useDragAndDrop({
-        handleFileUpload,
         handleMultipleFileUpload,
         loadSetlist,
-        clearSearch,
-        trackAction,
         showToast
     });
 
@@ -902,32 +897,15 @@ const LyricDisplayApp = () => {
     const handleFileChange = async (event) => {
         const file = event.target.files?.[0];
         if (!file) return;
+        // Clearing the input lets the same file be chosen again once it has
+        // been removed from the setlist.
+        event.target.value = '';
 
-        const fileName = file.name.toLowerCase();
-        if (fileName.endsWith('.ldset')) {
-            await loadSetlist(file);
-            return;
-        }
-        // Run-sheet files (.ldsch) go to the scheduler panel, not the lyric loader.
-        if (fileName.endsWith('.ldsch')) {
-            try {
-                const parsed = parseScheduleDocument(await file.text());
-                if (parsed.ok) {
-                    window.dispatchEvent(new CustomEvent('schedule-file-load', { detail: { parsed } }));
-                } else {
-                    showToast({ title: 'Run-sheet not loaded', message: parsed.error, variant: 'error' });
-                }
-            } catch {
-                showToast({ title: 'Run-sheet not loaded', message: 'Could not read that .ldsch file.', variant: 'error' });
-            }
-            return;
-        }
-
-        const success = await handleFileUpload(file);
-        if (success) {
-            clearSearch();
-            trackAction('song_loaded');
-        }
+        return routePickedFile(file, {
+            loadSetlist,
+            addFiles: handleMultipleFileUpload,
+            showToast,
+        });
     };
 
     const handleLineSelect = (index) => {

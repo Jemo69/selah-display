@@ -4,11 +4,8 @@ import { createLogger } from '../../utils/logger';
 const log = createLogger('DragDrop');
 
 export const useDragAndDrop = ({
-  handleFileUpload,
   handleMultipleFileUpload,
   loadSetlist,
-  clearSearch,
-  trackAction,
   showToast
 }) => {
   const [isDragging, setIsDragging] = useState(false);
@@ -88,17 +85,10 @@ export const useDragAndDrop = ({
       return;
     }
 
-    if (lyricFiles.length === 1) {
-      const success = await handleFileUpload(lyricFiles[0]);
-      if (success) {
-        clearSearch();
-        trackAction('song_loaded');
-      }
-      return;
-    }
-
+    // One file or many: a drop builds the setlist, it never takes over the
+    // stage. Songs reach the stage by being clicked in the setlist.
     await handleMultipleFileUpload(lyricFiles);
-  }, [handleFileUpload, handleMultipleFileUpload, loadSetlist, clearSearch, trackAction, showToast]);
+  }, [handleMultipleFileUpload, loadSetlist, showToast]);
 
   return {
     isDragging,
